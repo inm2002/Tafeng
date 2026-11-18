@@ -1,0 +1,51 @@
+踏风 · 第三方署名
+
+地图数据
+
+© OpenStreetMap contributors。道路、地名等 OpenStreetMap 数据采用 Open Database License 1.0（ODbL）。在线标准地图由 OpenFreeMap 提供矢量瓦片，使用 OpenMapTiles 数据结构。Natural Earth 底图数据属于公有领域。
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+https://openfreemap.org/
+https://openmaptiles.org/
+https://www.naturalearthdata.com/about/terms-of-use/
+
+杭州西湖离线地图
+
+踏风团队使用 OpenFreeMap 的 OpenMapTiles 矢量瓦片自行绘制道路、水系、绿地和地名，制作了 212 张栅格图像。制图署名为「踏风 · jin inm、Codex」，地图图像采用 CC BY 4.0。基础数据署名为「OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors」，其中 OpenStreetMap 数据采用 ODbL 1.0。应用附带的 west-lake.mbtiles 为西湖局部的 WebP 瓦片，数据快照为 20261101_080013_pt。导入的其他地图包按各自的元数据署名。
+https://creativecommons.org/licenses/by/4.0/
+https://openfreemap.org/tos/
+
+在线地图样式
+
+踏风的日间和夜间地图取自 OpenFreeMap Positron / Dark。踏风调整了中文地名、文字层级、日夜配色和道路样式。OpenFreeMap Styles 项目采用 MIT。Positron 样式代码采用 BSD 3-Clause，视觉设计采用 CC BY 4.0。CartoDB Basemaps 原设计由 Stamen 和 Paul Norman 为 CartoDB Inc. 制作，采用 CC BY 3.0。版权归 CartoDB Inc.、MapTiler.com、OpenMapTiles 贡献者及各原作者所有。在线字形和图标由 OpenFreeMap 提供，来源详见「OpenFreeMap」许可。
+https://github.com/hyperknot/openfreemap-styles
+https://github.com/openmaptiles/positron-gl-style
+https://github.com/CartoDB/CartoDB-basemaps
+https://creativecommons.org/licenses/by/3.0/
+https://creativecommons.org/licenses/by/4.0/
+
+骑行地图由 CyclOSM 绘制，瓦片由 OpenStreetMap France 托管。基础街道地图使用 OpenStreetMap 标准瓦片。两种在线栅格底图均使用 © OpenStreetMap contributors 数据。
+https://www.cyclosm.org/
+https://www.openstreetmap.fr/
+https://operations.osmfoundation.org/policies/tiles/
+
+地图软件
+
+Leaflet 1.9.4（Volodymyr Agafonkin、CloudMade，BSD 2-Clause），MapLibre GL JS 4.7.1（MapLibre 贡献者，BSD 3-Clause），MapLibre GL Leaflet 0.1.4（MapLibre 贡献者及 Mapbox，ISC）。引擎和各内嵌库的完整署名、许可和免责声明可在「第三方许可与署名」中逐项阅读。
+https://github.com/Leaflet/Leaflet/tree/v1.9.4
+https://github.com/maplibre/maplibre-gl-js/tree/v4.7.1
+https://www.npmjs.com/package/@maplibre/maplibre-gl-leaflet/v/0.1.4
+
+字体与 Android 组件
+
+码表数字字体为 Barlow Condensed SemiBold Italic 1.408。Copyright 2017 The Barlow Project Authors，采用 SIL Open Font License 1.1。AndroidX、Kotlin 与 Guava 的运行时组件和版本见「Android 与 Kotlin」，相应的 Apache License 2.0 正文随应用提供。
+https://github.com/jpt/barlow
+https://openfontlicense.org/
+
+天气与地名服务
+
+天气数据由 Open-Meteo 或骑手配置的和风天气（QWeather）提供，天气页显示实际来源。Open-Meteo 天气数据适用 CC BY 4.0，免费 API 供非商业用途。地名优先使用 Android Geocoder，备用查询由 komoot 的 Photon 服务提供，来源为 © OpenStreetMap contributors（ODbL）。
+https://open-meteo.com/en/terms
+https://www.qweather.com/
+https://dev.qweather.com/docs/terms/attribution/
+https://github.com/komoot/photon

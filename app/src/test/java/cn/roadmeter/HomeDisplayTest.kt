@@ -1,0 +1,65 @@
+package cn.roadmeter
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.Instant
+import java.time.ZoneId
+
+class HomeDisplayTest {
+    private val zone=ZoneId.of("Asia/Shanghai")
+    private val now=Instant.parse("2026-11-15T18:00:00Z").toEpochMilli()
+    private fun key(live:Live,at:Long=now,powerStatus:String="接收中")=
+        homeDisplayKey(live,"4iiii",powerStatus,"COROS","接收中",at,zone)
+
+    @Test fun nonHomeSensorChangesDoNotInvalidateHomeButReadingsAndConnectionDo() {
+        val baseline=Live(gpsStatus="等待定位",power=0,hr=88,pressureHpa=1000.0)
+        assertEquals(key(baseline),key(baseline.copy(pressureHpa=1000.01,elapsedSec=900,
+            altitudeM=80.0,grade=1.2,recentPowerSeries=listOf(200,250,null))))
+        assertNotEquals(key(baseline),key(baseline.copy(power=null)))
+        assertNotEquals(key(baseline),key(baseline.copy(power=123)))
+        assertNotEquals(key(baseline),key(baseline.copy(hr=90)))
+        assertNotEquals(key(baseline),key(baseline,powerStatus="暂未连接 · 点按重试"))
+        assertNotEquals(key(baseline),key(baseline.copy(gpsStatus="正在搜索卫星")))
+    }
+
+    @Test fun weatherDisplayIgnoresSensorsAndHourlyDataButNotPlaceOrVisibleForecast() {
+        val hour=WeatherHour(now,19.0,1010.0,2.0,45.0,2)
+        val weather=WeatherSnapshot(30.2,120.1,now,hour,listOf(hour),placeLabel="杭州")
+        val live=Live(weather=weather,weatherStatus="附近天气预报",power=100)
+        assertEquals(key(live).weatherDisplay(),key(live.copy(power=200,hr=100)).weatherDisplay())
+        assertEquals(key(live),key(live.copy(weather=weather.copy(hourly=listOf(hour.copy(timeMs=now+3600000))))))
+        assertNotEquals(key(live),key(live.copy(weather=weather.copy(placeLabel="北山街道"))))
+        assertNotEquals(key(live),key(live.copy(weather=weather.copy(current=hour.copy(windSpeedMps=3.0)))))
+        assertNotEquals(key(live),key(live.copy(weatherStatus="缓存天气")))
+        assertNotEquals(key(live).weatherDisplay(),key(live.copy(weather=weather.copy(source="和风天气"))).weatherDisplay())
+        assertEquals("今日额度将用完",key(live.copy(weatherQuotaNotice="今日额度将用完")).weatherDisplay().weatherQuotaNotice)
+    }
+
+    @Test fun millisecondTicksDoNotInvalidateCalendarButLocalMidnightDoes() {
+        val before=Instant.parse("2026-11-15T15:59:59Z").toEpochMilli()
+        assertEquals(key(Live(),before),key(Live(),before+500))
+        assertNotEquals(key(Live(),before),key(Live(),before+1000))
+    }
+
+    @Test fun weatherAgeFormatBoundaryStillRefreshesWithoutNewForecast() {
+        val hour=WeatherHour(now-86_400_000,19.0,1010.0,2.0,45.0,2)
+        val live=Live(weather=WeatherSnapshot(30.2,120.1,now-86_400_000,hour,listOf(hour)))
+        assertFalse(key(live).weatherOlderThanDay)
+        assertTrue(key(live,now+1).weatherOlderThanDay)
+    }
+
+    @Test fun lastWeatherLabelUsesForecastTimeAndDisappearsWhenCurrentAgain() {
+        val observed=now-20*60_000
+        val hour=WeatherHour(observed,18.0,null,null,null,1)
+        val snapshot=WeatherSnapshot(30.2,120.1,now,hour,emptyList())
+        assertEquals(observed,key(Live(weather=snapshot)).weatherDisplay().lastWeatherTime)
+        assertNull(key(Live(weather=snapshot,weatherApplicable=true)).weatherDisplay().lastWeatherTime)
+    }
+
+    @Test fun weatherDiagnosticsDistinguishTransportAndBadForecastData() {
+        assertEquals("dns",weatherFailureCode(java.net.UnknownHostException()))
+        assertEquals("tls",weatherFailureCode(javax.net.ssl.SSLException("handshake")))
+        assertEquals("response_timeout",weatherFailureCode(java.net.SocketTimeoutException()))
+        assertEquals("invalid_response",weatherFailureCode(IllegalArgumentException("units")))
+    }
+}

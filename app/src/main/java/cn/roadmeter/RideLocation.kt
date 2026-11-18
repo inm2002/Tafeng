@@ -1,0 +1,365 @@
+package cn.roadmeter
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.location.Location
+import android.location.GnssStatus
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+
+internal data class SatelliteReading(
+    val system: Int, val svid: Int, val cn0: Float, val azimuth: Float,
+    val elevation: Float, val used: Boolean
+)
+
+/** Some chipsets report multiple frequencies for the same spacecraft. */
+internal fun uniqueSatellites(signals: List<SatelliteReading>): List<SatelliteReading> =
+    signals.groupBy { it.system to it.svid }.values.map { band ->
+        band.maxBy { it.cn0 }.copy(used = band.any { it.used })
+    }.sortedWith(compareByDescending<SatelliteReading> { it.used }.thenByDescending { it.cn0 })
+
+internal enum class GpsAccess { READY, NO_PERMISSION, NO_PROVIDER, DISABLED, UNAVAILABLE }
+
+internal data class GnssFixInfo(
+    val atMs: Long, val lat: Double, val lon: Double, val accuracy: Float?,
+    val verticalAccuracy: Float?, val mock: Boolean, val rejection: String?
+)
+
+internal data class GnssDetail(
+    val access: GpsAccess, val nowMs: Long, val fix: GnssFixInfo?,
+    val satellites: List<SatelliteReading>?, val skyAtMs: Long?, val firstFixMs: Int?,
+    val statusSupported: Boolean
+) {
+    val fixAgeSeconds get() = fix?.let { (nowMs - it.atMs).coerceAtLeast(0L) / 1000 }
+    val freshFix get() = fix != null && nowMs - fix.atMs in 0L..5_000L
+    val freshSky get() = skyAtMs != null && nowMs - skyAtMs in 0L..10_000L
+}
+
+internal class RideLocation(
+    private val app: Context,
+    private val isRecording: ()->Boolean,
+    private val onDistance: (meters: Double, ascent: Double, gap: Boolean)->Unit
+): LocationListener, SensorEventListener {
+    private val locations=app.getSystemService(LocationManager::class.java)
+    private val sensors=app.getSystemService(SensorManager::class.java)
+    private val diagnosticLog=Diagnostics.get(app)
+    private var lastPressureLog=0L
+    private var lastSkyLog=0L
+    val terrain=Terrain()
+    private val motion=GnssMotion<Location> { a,b -> a.distanceTo(b).toDouble() }
+    private var heightFixAt=0L
+    private var stoppedSince=0L
+    private var hasAbsoluteAltitude=false
+    private var segmentStartMs=0L
+    private var gnssDatum: String?=null
+    private var lastFixTime=0L
+    private var pressure: Float?=null
+    private var pressureTime=0L
+    private var pressureAnchor: Double?=null
+    private var altitudeAnchor: Double?=null
+    private var referenceKnown=false
+    private var position: Location?=null
+    private var measuredSpeed: Double?=null
+    private var measuredAltitude: Double?=null
+    private var horizontal=0.0
+    private var attached=false
+    private var gpsAccess=GpsAccess.UNAVAILABLE
+    private var detailVisible=false
+    private var skyCallback: GnssStatus.Callback?=null
+    private var skyReadings: List<SatelliteReading>?=null
+    private var skyAtMs: Long?=null
+    private var firstFixMs: Int?=null
+    private var detailFix: GnssFixInfo?=null
+    private var skySupported=true
+    private var pressureAttached=false
+    private var capturePolicy:LocationCapturePolicy?=null
+    private var captureRequested=false
+    private var requestedFull=false
+    private var announcedGap=false
+    private var message="等待定位"
+    private var source="无海拔数据"
+    private fun fresh()=lastFixTime>0 && SystemClock.elapsedRealtime()-lastFixTime <= (capturePolicy?.freshnessMs ?: 5000L)
+    internal val fixAtMs get()=lastFixTime
+    internal val accuracyM get()=position?.accuracy?.toDouble()?.takeIf {fresh()}
+    val speedKmh get()=measuredSpeed.takeIf { fresh() }
+    val lat get()=position?.latitude.takeIf { fresh() }
+    val lon get()=position?.longitude.takeIf { fresh() }
+    val altitude get()=measuredAltitude.takeIf { fresh() }
+    val absoluteAltitude get()=altitude.takeIf { hasAbsoluteAltitude }
+    val pressureHpa get()=pressure?.toDouble()?.takeIf { SystemClock.elapsedRealtime()-pressureTime in 0L..3500L }
+    val hasBarometer get()=sensors.getDefaultSensor(Sensor.TYPE_PRESSURE)!=null
+    val headingDegrees get()=position?.let { fix ->
+        fix.bearing.toDouble().takeIf { fresh() && (speedKmh ?: 0.0)>=5.0 && fix.hasBearing() &&
+            it.isFinite() && (!fix.hasBearingAccuracy() || fix.bearingAccuracyDegrees in 0f..30f) }
+    }
+    val altitudeSource get()=if(altitude!=null) source else "无海拔数据"
+    val grade get()=terrain.grade.takeIf { fresh() && (speedKmh ?: 0.0)>2.0 && altitude!=null }
+    val status get()=if(lastFixTime>0 && !fresh()) "定位信号中断" else message
+
+    fun diagnostics() = GnssDetail(gpsAccess, SystemClock.elapsedRealtime(), detailFix,
+        skyReadings, skyAtMs, firstFixMs, skySupported)
+
+    fun showSatelliteDetail(visible: Boolean) {
+        detailVisible=visible
+        if(captureRequested)start(requestedFull)
+        if(visible || isRecording()) registerSky() else removeSky()
+    }
+
+    /** Auto-resume does not restart location capture, but a paused detail page may have removed sky callbacks. */
+    internal fun ensureRecordingSky() {
+        if(isRecording())registerSky()
+    }
+
+    private fun clearSky() {
+        skyReadings=null
+        skyAtMs=null
+        firstFixMs=null
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun registerSky() {
+        if((!detailVisible && !isRecording()) || !attached || gpsAccess!=GpsAccess.READY || skyCallback!=null) return
+        val callback=object : GnssStatus.Callback() {
+            override fun onStarted() { if(skyCallback===this) clearSky() }
+            override fun onStopped() { if(skyCallback===this) clearSky() }
+            override fun onFirstFix(ttffMillis: Int) {
+                if(skyCallback!==this)return
+                firstFixMs=ttffMillis.takeIf { it>=0 }
+                diagnosticLog.event("location","first_fix",mapOf("ttffMs" to ttffMillis))
+            }
+            override fun onSatelliteStatusChanged(status: GnssStatus) {
+                if(skyCallback!==this) return
+                val signals=List(status.satelliteCount) { index ->
+                    SatelliteReading(status.getConstellationType(index), status.getSvid(index),
+                        status.getCn0DbHz(index), status.getAzimuthDegrees(index),
+                        status.getElevationDegrees(index), status.usedInFix(index))
+                }
+                skyReadings=uniqueSatellites(signals)
+                skyAtMs=SystemClock.elapsedRealtime()
+                if(skyAtMs!!-lastSkyLog>=10_000) {
+                    lastSkyLog=skyAtMs!!
+                    val available=skyReadings.orEmpty()
+                    val logged=available.take(16)
+                    diagnosticLog.event("location","satellites",mapOf("visible" to available.size,
+                        "used" to available.count { it.used },"signalsTotalCount" to available.size,
+                        "signalsLoggedCount" to logged.size,"signalsTruncated" to (logged.size<available.size),"signals" to logged.map {
+                            mapOf("system" to it.system,"svid" to it.svid,"cn0" to it.cn0,"used" to it.used)
+                        }))
+                }
+            }
+        }
+        skyCallback=callback
+        skySupported=try {
+            locations.registerGnssStatusCallback(callback, Handler(Looper.getMainLooper()))
+        } catch(_: SecurityException) {
+            gpsAccess=GpsAccess.NO_PERMISSION
+            false
+        } catch(_: RuntimeException) {
+            // A vendor GNSS status service can be unavailable while ordinary GPS fixes still arrive.
+            false
+        }
+        if(!skySupported) skyCallback=null
+    }
+
+    private fun removeSky() {
+        val old=skyCallback
+        skyCallback=null
+        if(old!=null) runCatching { locations.unregisterGnssStatusCallback(old) }
+        clearSky()
+        skySupported=true
+    }
+
+    fun resetSegment() {
+        motion.reset(); horizontal=0.0; terrain.reset(); announcedGap=false
+        heightFixAt=0; stoppedSince=0; segmentStartMs=SystemClock.elapsedRealtime()
+        measuredSpeed=null; measuredAltitude=null; position=null
+    }
+    fun resetRide() {
+        pressureAnchor=null; altitudeAnchor=null; referenceKnown=false; gnssDatum=null
+        resetSegment()
+    }
+    @SuppressLint("MissingPermission")
+    fun start(full:Boolean=true) {
+        captureRequested=true
+        requestedFull=full
+        val desired=locationCapturePolicy(full || detailVisible || isRecording())
+        if(attached && capturePolicy?.intervalMs!=desired.intervalMs) {
+            runCatching {locations.removeUpdates(this)}
+            attached=false
+        }
+        capturePolicy=desired
+        if(!detailVisible && !isRecording())removeSky()
+        diagnosticLog.event("location","start",mapOf("permission" to (app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED),
+            "hasBarometer" to hasBarometer,"alreadyAttached" to attached,"intervalMs" to desired.intervalMs,
+            "pressureEnabled" to desired.pressure,"captureMode" to if(desired.pressure) "full" else "home_preview"))
+        if(!desired.pressure && pressureAttached) {
+            sensors.unregisterListener(this)
+            pressureAttached=false;pressure=null;pressureTime=0
+            pressureAnchor=null;altitudeAnchor=null;referenceKnown=false
+        }
+        if(desired.pressure && !pressureAttached) {
+            val sensor=sensors.getDefaultSensor(Sensor.TYPE_PRESSURE)
+            if(sensor!=null) pressureAttached=sensors.registerListener(this,sensor,250000)
+        }
+        if(!locations.allProviders.contains(LocationManager.GPS_PROVIDER)) {
+            gpsAccess=GpsAccess.NO_PROVIDER
+            message="手机不支持卫星定位"; return
+        }
+        if(app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED) {
+            gpsAccess=GpsAccess.NO_PERMISSION
+            message="需要精确位置权限"; return
+        }
+        try {
+            gpsAccess=if(locations.isProviderEnabled(LocationManager.GPS_PROVIDER)) GpsAccess.READY else GpsAccess.DISABLED
+            if(!attached) {
+                locations.requestLocationUpdates(LocationManager.GPS_PROVIDER,desired.intervalMs,0f,this,Looper.getMainLooper())
+                attached=true
+                message=if(gpsAccess==GpsAccess.READY) "正在搜索卫星" else "手机定位已关闭"
+            }
+            registerSky()
+        } catch(e:SecurityException) { gpsAccess=GpsAccess.NO_PERMISSION; message="定位权限已撤销" }
+        catch(e:IllegalArgumentException) { gpsAccess=GpsAccess.UNAVAILABLE; message="卫星定位不可用" }
+    }
+    fun stop() {
+        diagnosticLog.event("location","stop")
+        captureRequested=false;requestedFull=false;capturePolicy=null
+        removeSky()
+        detailFix=null
+        gpsAccess=GpsAccess.UNAVAILABLE
+        if(attached) runCatching { locations.removeUpdates(this) }
+        if(pressureAttached) sensors.unregisterListener(this)
+        attached=false; pressureAttached=false; pressure=null; pressureAnchor=null; altitudeAnchor=null; referenceKnown=false
+        resetSegment(); lastFixTime=0; position=null; measuredSpeed=null; measuredAltitude=null; message="等待定位"
+    }
+    override fun onSensorChanged(event: SensorEvent) {
+        if(!pressureAttached)return
+        val raw=event.values.firstOrNull() ?: return
+        if(raw !in 280f..1100f) return
+        val now=event.timestamp/1000000
+        val old=pressure
+        pressure=if(old==null || now-pressureTime>4000) raw else {
+            val alpha=1.0-kotlin.math.exp(-(now-pressureTime).coerceAtLeast(1)/1500.0)
+            (old+alpha*(raw-old)).toFloat()
+        }
+        pressureTime=now
+        if(now-lastPressureLog>=1000) {
+            lastPressureLog=now
+            diagnosticLog.event("sensor","pressure",mapOf("rawHpa" to raw,"filteredHpa" to pressure,"accuracy" to event.accuracy,"sensorElapsedMs" to now))
+        }
+    }
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+        diagnosticLog.event("sensor","accuracy",mapOf("type" to sensor?.type,"accuracy" to accuracy))
+    }
+    override fun onLocationChanged(received: Location) {
+        val receivedAt=SystemClock.elapsedRealtimeNanos()
+        @Suppress("DEPRECATION")
+        val inputs=mapOf("lat" to received.latitude,"lon" to received.longitude,"wallTimeMs" to received.time,
+            "fixElapsedNanos" to received.elapsedRealtimeNanos,"receivedElapsedNanos" to receivedAt,
+            "accuracyM" to received.accuracy.takeIf { received.hasAccuracy() },
+            "verticalAccuracyM" to received.verticalAccuracyMeters.takeIf { received.hasVerticalAccuracy() },
+            "altitudeM" to received.altitude.takeIf { received.hasAltitude() },
+            "speedMps" to received.speed.takeIf { received.hasSpeed() },
+            "speedAccuracyMps" to received.speedAccuracyMetersPerSecond.takeIf { received.hasSpeedAccuracy() },
+            "bearingDeg" to received.bearing.takeIf { received.hasBearing() },"mock" to received.isFromMockProvider)
+        diagnosticLog.event("location","fix_received",inputs)
+        val stamp=fixElapsedNanos(received.elapsedRealtimeNanos,received.time,receivedAt,System.currentTimeMillis()) ?: run {
+            diagnosticLog.event("location","fix_rejected",mapOf("reason" to "invalid_or_stale_clock"));return
+        }
+        val now=receivedAt/1000000
+        val t=stamp/1000000
+        if(t<=lastFixTime || t<segmentStartMs) {
+            diagnosticLog.event("location","fix_rejected",mapOf("reason" to "duplicate_or_previous_segment","fixAt" to t));return
+        }
+        val fix=Location(received).apply { elapsedRealtimeNanos=stamp }
+        if(fix.latitude !in -90.0..90.0 || fix.longitude !in -180.0..180.0) {
+            diagnosticLog.event("location","fix_rejected",mapOf("reason" to "invalid_coordinates"));return
+        }
+        @Suppress("DEPRECATION")
+        val rawFix=GnssFixInfo(t,fix.latitude,fix.longitude,fix.accuracy.takeIf { fix.hasAccuracy() && it.isFinite() && it>=0 },
+            fix.verticalAccuracyMeters.takeIf { fix.hasVerticalAccuracy() && it.isFinite() && it>=0 },
+            fix.isFromMockProvider, null)
+        if(!fix.hasAccuracy() || fix.accuracy !in 0f..30f) {
+            detailFix=rawFix.copy(rejection="精度不足")
+            diagnosticLog.event("location","fix_rejected",mapOf("reason" to "accuracy","accuracyM" to fix.accuracy))
+            message="定位精度不足"; return
+        }
+        val observed=TrackFix(fix,t,fix.accuracy.toDouble(),
+            fix.speed.toDouble().takeIf { fix.hasSpeed() },
+            fix.speedAccuracyMetersPerSecond.toDouble().takeIf { fix.hasSpeedAccuracy() })
+        val movement=motion.update(observed) ?: run {
+            detailFix=rawFix.copy(rejection="过滤定位跳点")
+            diagnosticLog.event("location","fix_rejected",mapOf("reason" to "motion_outlier"))
+            message="过滤定位跳点"; return
+        }
+        detailFix=rawFix
+        val step=movement.meters
+        var gap=movement.gap
+        measuredSpeed=movement.mps?.times(3.6)
+        lastFixTime=t; position=fix
+        message="卫星定位 ±"+fix.accuracy.toInt()+" m"
+        val hasMsl=Build.VERSION.SDK_INT>=34 && fix.hasMslAltitude() && fix.hasMslAltitudeAccuracy() &&
+            fix.mslAltitudeAccuracyMeters in 0f..12f && fix.mslAltitudeMeters.isFinite()
+        val hasEllipsoid=fix.hasAltitude() && fix.altitude.isFinite() && fix.hasVerticalAccuracy() &&
+            fix.verticalAccuracyMeters in 0f..12f
+        // Retain one GNSS vertical datum throughout a ride. Switching between them can mimic a climb.
+        if(gnssDatum==null) gnssDatum=when { hasMsl -> "平均海平面"; hasEllipsoid -> "椭球高"; else -> null }
+        val useMsl=gnssDatum=="平均海平面" && hasMsl
+        val useEllipsoid=gnssDatum=="椭球高" && hasEllipsoid
+        val verticalError=if(Build.VERSION.SDK_INT>=34 && useMsl) fix.mslAltitudeAccuracyMeters.toDouble()
+            else if(useEllipsoid) fix.verticalAccuracyMeters.toDouble() else Double.NaN
+        val reliableAlt=if(Build.VERSION.SDK_INT>=34 && useMsl) fix.mslAltitudeMeters
+            else fix.altitude.takeIf { useEllipsoid }
+        val pressureHeight=pressure?.takeIf { now-pressureTime in 0L..3500L }?.let {
+            SensorManager.getAltitude(SensorManager.PRESSURE_STANDARD_ATMOSPHERE,it).toDouble()
+        }
+        measuredAltitude=if(pressureHeight!=null) {
+            if(pressureAnchor==null || (!referenceKnown && reliableAlt!=null)) {
+                pressureAnchor=pressureHeight; altitudeAnchor=reliableAlt ?: 0.0; referenceKnown=reliableAlt!=null
+            }
+            source=if(referenceKnown) "气压·"+gnssDatum else "气压·相对高度"
+            altitudeAnchor!!+pressureHeight-pressureAnchor!!
+        } else { source=if(useMsl) "卫星·平均海平面" else "卫星·椭球高"; reliableAlt }
+        hasAbsoluteAltitude=if(pressureHeight!=null) referenceKnown else reliableAlt!=null
+        diagnosticLog.event("location","fix_accepted",mapOf("meters" to step,"speedKmh" to measuredSpeed,
+            "gap" to gap,"recording" to isRecording(),"altitudeM" to measuredAltitude,"altitudeSource" to source,"absolute" to hasAbsoluteAltitude))
+        if(!isRecording()) return
+        if(gap || announcedGap) { horizontal=0.0; terrain.reset(); gap=true; announcedGap=false }
+        horizontal+=step
+        val height=measuredAltitude
+        val usableHeight=height!=null && (source.startsWith("气压") || verticalError in 0.0..8.0)
+        if(!usableHeight || (heightFixAt!=0L && t-heightFixAt>5000)) terrain.reset()
+        heightFixAt=if(usableHeight) t else 0
+        if(movement.mps==0.0 && step==0.0) {
+            if(stoppedSince==0L) stoppedSince=t
+        } else {
+            // Pressure may drift during an extended stop; start a fresh height baseline when moving again.
+            if(stoppedSince!=0L && t-stoppedSince>=8000) terrain.reset()
+            stoppedSince=0
+        }
+        val gain=if(usableHeight) terrain.push(horizontal,checkNotNull(height),source,verticalError) else 0.0
+        onDistance(step,gain,gap)
+    }
+    override fun onProviderEnabled(provider: String) {
+        diagnosticLog.event("location","provider_enabled",mapOf("provider" to provider))
+        gpsAccess=GpsAccess.READY; message="正在搜索卫星"
+        registerSky()
+    }
+    override fun onProviderDisabled(provider: String) {
+        diagnosticLog.event("location","provider_disabled",mapOf("provider" to provider))
+        gpsAccess=GpsAccess.DISABLED; detailFix=null; removeSky()
+        lastFixTime=0; motion.reset(); terrain.reset(); heightFixAt=0; position=null; measuredSpeed=null; measuredAltitude=null
+        announcedGap=true; message="手机定位已关闭"
+    }
+    @Deprecated("Legacy platform callback") override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+}

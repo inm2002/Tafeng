@@ -1,0 +1,436 @@
+package cn.roadmeter
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collect
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+// These wrappers contain only locally derived, never-mutated snapshots. Stable arguments allow
+// the calendar and weekly chart to be skipped when the sensor readout changes.
+@Immutable private class HomeWeekModel(val value:HomePeriod)
+@Immutable private class HomeCalendarModel(val month:YearMonth,val today:LocalDate,
+    val days:Map<LocalDate,HomeDay>,val summary:HomePeriod)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable internal fun CyclingHome(
+    powerName: String?, powerStatus: String, hrName: String?, hrStatus: String, live: Live,
+    history: List<Ride>, devices: () -> Unit, start: () -> Unit, view: (Long) -> Unit,
+    onGnss: () -> Unit, onWeather: () -> Unit, energyKcal: Map<Long, Double> = emptyMap(),
+    nowMs: Long = System.currentTimeMillis(), onConnectSaved: (() -> Unit)? = null, energyStore:Store?=null
+) {
+    ObserveUiComposition("home")
+    val monitor=rememberCompositionMonitor()
+    val zoneId=ZoneId.systemDefault().id
+    val zone=remember(zoneId) {ZoneId.of(zoneId)}
+    val today=remember(nowMs/60_000,zone) {Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()}
+    val dateLabel=remember(today) {today.format(DateTimeFormatter.ofPattern("M月d日  EEEE",Locale.CHINA))}
+    val days=remember(history,zone) { homeDays(history,zone) }
+
+    var monthValue by rememberSaveable { mutableStateOf(YearMonth.from(today).toString()) }
+    var selectedEpoch by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
+    val month=remember(monthValue) {YearMonth.parse(monthValue)}
+    val selected=remember(selectedEpoch) {LocalDate.ofEpochDay(selectedEpoch)}
+    val selectedDay=days[selected]
+    var showCalendar by rememberSaveable { mutableStateOf(false) }
+    val recent=remember(history) { history.filter { it.status=="saved" && !it.isSimulated }.sortedByDescending { it.startMs }.take(2) }
+    val visibleRides=remember(days,today,month,showCalendar,recent) {
+        val startOfWeek=today.minusDays((today.dayOfWeek.value-1).toLong())
+        (recent+days.filterKeys { date ->
+            (!date.isBefore(startOfWeek) && date.isBefore(startOfWeek.plusWeeks(1))) ||
+                (showCalendar && YearMonth.from(date)==month)
+        }.values.flatMap { it.rides }).distinctBy { it.id }
+    }
+    var visibleEnergy by remember(energyStore) {mutableStateOf(emptyMap<Long,Double>())}
+    LaunchedEffect(energyStore,visibleRides) {
+        if(energyStore!=null) visibleEnergy=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            visibleRides.mapNotNull { ride ->
+                val value=ride.storedKcal ?: ride.avgPower?.let { energyStore.energyForSavedRide(ride.id) }
+                value?.takeIf { it>=0.0 }?.let { ride.id to it }
+            }.toMap()
+        }
+    }
+    val energy=if(energyStore==null) energyKcal else visibleEnergy
+    val week=remember(days,today,energy) { homeWeek(days,today,energy) }
+    val monthSummary=remember(days,month,energy) { homePeriod(days,month.atDay(1),month.plusMonths(1).atDay(1),energy) }
+    val weekModel=remember(week) {HomeWeekModel(week)}
+    val calendarModel=remember(days,month,monthSummary,today) {HomeCalendarModel(month,today,days,monthSummary)}
+    val readings=homeDisplayKey(live,powerName,powerStatus,hrName,hrStatus,nowMs,zone)
+    val state=rememberLazyListState()
+    var returnToCalendar by rememberSaveable { mutableStateOf(false) }
+    var showEnergyInfo by remember { mutableStateOf(false) }
+    fun selectMonth(next: YearMonth) {
+        monthValue=next.toString()
+        selectedEpoch=(if(next==YearMonth.from(today)) today
+            else days.keys.filter { YearMonth.from(it)==next }.maxOrNull() ?: next.atDay(1)).toEpochDay()
+    }
+    val calendarRows=remember(month) {homeMonthCells(month).chunked(7)}
+    val previous=remember(month,days,today) {{selectMonth(month.minusMonths(1))}}
+    val next=remember(month,days,today) {{selectMonth(month.plusMonths(1))}}
+    val thisMonth=remember(days,today) {{selectMonth(YearMonth.from(today))}}
+    val selectDate=remember {{date:LocalDate -> selectedEpoch=date.toEpochDay()}}
+    LaunchedEffect(Unit) {
+        if(returnToCalendar) {showCalendar=true;returnToCalendar=false}
+    }
+    LaunchedEffect(state,monitor) {
+        snapshotFlow {state.isScrollInProgress}.distinctUntilChanged().collect {scrolling->
+            val visible=state.layoutInfo.visibleItemsInfo
+            monitor.homeScroll(scrolling,visible.firstOrNull()?.index,visible.lastOrNull()?.index,visible.size)
+        }
+    }
+    LazyColumn(state=state,modifier=Modifier.fillMaxSize(),contentPadding=PaddingValues(18.dp)) {
+        item(key="header",contentType="home_header") {
+            HomeBlock {
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Head("踏风")
+                        Text(dateLabel,fontSize=13.sp,color=rc.muted)
+                    }
+                    IconButton(onClick={showCalendar=true},
+                        modifier=Modifier.size(48.dp).clip(RoadShape.control).background(rc.surface)
+                            .semantics {contentDescription="查看骑行日历"}) {HomeGlyph("calendar",rc.ink)}
+                }
+            }
+        }
+        item(key="start",contentType="home_start") {HomeBlock {HomeStart(readings.gpsStatus,onGnss,start)}}
+        item(key="devices",contentType="home_devices") {
+            ObserveUiComposition("home_devices")
+            HomeBlock {
+                Column(Modifier.fillMaxWidth().clip(RoadShape.card).background(rc.surface)) {
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                        HomeSensor("功率计",powerName,powerStatus,live.power?.let {"$it W"},devices,Modifier.weight(1f).fillMaxHeight())
+                        Box(Modifier.width(1.dp).fillMaxHeight().padding(vertical=18.dp).background(rc.line))
+                        HomeSensor("心率",hrName,hrStatus,live.hr?.takeIf {it>0}?.let {"$it bpm"},devices,Modifier.weight(1f).fillMaxHeight())
+                    }
+                    val needsConnection=(!powerName.isNullOrBlank() && live.power==null) ||
+                        (!hrName.isNullOrBlank() && (live.hr ?: 0)<=0)
+                    if(needsConnection && onConnectSaved!=null) {
+                        HorizontalDivider(color=rc.line,modifier=Modifier.padding(horizontal=16.dp))
+                        TextButton(onClick=onConnectSaved,modifier=Modifier.fillMaxWidth().heightIn(min=44.dp)) {
+                            RoadSymbol(RoadIcon.Bluetooth,rc.green,Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp));Text("连接我的设备",fontSize=13.sp)
+                        }
+                    }
+                }
+            }
+        }
+        item(key="weather",contentType="home_weather") {HomeBlock {HomeWeather(readings.weatherDisplay(),onWeather)}}
+        item(key="week",contentType="home_week") {HomeBlock {HomeWeekCard(weekModel,today.toEpochDay(),{showEnergyInfo=true})}}
+        if(recent.isNotEmpty()) {
+            item(key="recent_header",contentType="home_section") {HomeBlock {Section("最近活动")}}
+            items(recent,key={"recent_${it.id}"},contentType={"home_activity"}) {ride->
+                HomeBlock {HomeRideRow(ride,energy[ride.id],view,showDate=true)}
+            }
+        }
+    }
+    if(showCalendar) ModalBottomSheet(onDismissRequest={showCalendar=false},
+        sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
+        containerColor=rc.bg,shape=RoadShape.sheet) {
+        LazyColumn(Modifier.fillMaxWidth().fillMaxHeight(.88f),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom=32.dp)) {
+            item("calendar_heading") {
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Text("骑行日历",Modifier.weight(1f),fontSize=20.sp,color=rc.ink,fontWeight=FontWeight.SemiBold)
+                    IconButton(onClick={showCalendar=false},modifier=Modifier.semantics {contentDescription="关闭日历"}) {
+                        RoadSymbol(RoadIcon.Close,rc.muted)
+                    }
+                }
+            }
+            item("calendar") {HomeCalendarHeader(calendarModel,previous,next,thisMonth)}
+            items(calendarRows.size,key={"calendar_week_$it"},contentType={"home_calendar_week"}) {weekIndex->
+                val weekDates=calendarRows[weekIndex]
+                val chosen=selectedEpoch.takeIf {epoch->weekDates.any {it?.toEpochDay()==epoch}} ?: Long.MIN_VALUE
+                HomeCalendarWeek(calendarModel,weekIndex,chosen,selectDate)
+            }
+            item("calendar_footer") {HomeBlock {HomeCalendarFooter(calendarModel)}}
+            item("day_header") {HomeBlock {Section(if(selected==today)"今天的骑行" else "${selected.monthValue}月${selected.dayOfMonth}日")}}
+            if(selectedDay==null)item("day_empty") {
+                Text("这一天没有骑行记录",color=rc.muted,fontSize=14.sp,modifier=Modifier.padding(bottom=24.dp))
+            }
+            items(selectedDay?.rides.orEmpty(),key={"day_${it.id}"},contentType={"home_activity"}) {ride->
+                HomeBlock {HomeRideRow(ride,energy[ride.id],{id->showCalendar=false;returnToCalendar=true;view(id)})}
+            }
+        }
+    }
+    if(showEnergyInfo) AlertDialog(onDismissRequest={showEnergyInfo=false},title={Text("热量估算")},
+        text={Text("根据已记录的功率做功估算，采用 22% 的人体效率假设。仅统计有连续功率读数的片段；缺测、未配对功率计的骑行不会补算。数值用于骑行参考。")},
+        confirmButton={TextButton(onClick={showEnergyInfo=false}) {Text("知道了")}})
+
+}
+
+@Composable private fun HomeStart(gpsStatus: String, onGnss: () -> Unit, start: () -> Unit) {
+    ObserveUiComposition("home_start")
+    val gpsLabel=if(gpsStatus=="卫星定位 ±0 m") "定位已就绪" else gpsStatus
+    Box(Modifier.fillMaxWidth().clip(RoadShape.card).background(
+        Brush.linearGradient(listOf(Color(0xFF142F3A),Color(0xFF203F4C))))) {
+        Box(Modifier.matchParentSize().drawWithCache {
+            val trail=Path().apply {
+                moveTo(size.width*.54f,-size.height*.1f)
+                cubicTo(size.width*.96f,size.height*.1f,size.width*.65f,size.height*.52f,size.width*1.1f,size.height*.58f)
+            }
+            val wide=Stroke(56.dp.toPx(),cap=StrokeCap.Round);val thin=Stroke(1.dp.toPx(),cap=StrokeCap.Round)
+            onDrawBehind {
+                drawPath(trail,Color(0xFF85DEC8).copy(alpha=.07f),style=wide)
+                drawPath(trail,Color(0xFF85DEC8).copy(alpha=.22f),style=thin)
+            }
+        })
+        Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().heightIn(min=44.dp).clip(RoundedCornerShape(10.dp))
+                .clickable(role=Role.Button,onClick=onGnss).padding(vertical=4.dp),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                HomeGlyph("location",ice,Modifier.size(18.dp))
+                Text(gpsLabel,Modifier.weight(1f),fontSize=13.sp,color=Color(0xFFD3E4EB),maxLines=2)
+                Text("定位",color=ice,fontSize=12.sp)
+                HomeGlyph("next",ice,Modifier.size(12.dp))
+            }
+            Row(Modifier.fillMaxWidth().heightIn(min=52.dp).clip(RoadShape.control)
+                .background(ice).clickable(role=Role.Button,onClick=start).padding(horizontal=18.dp,vertical=12.dp),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
+                Text("开始骑行",fontSize=17.sp,fontWeight=FontWeight.SemiBold,color=Color(0xFF0C383A))
+                HomeGlyph("start",Color(0xFF0C383A),Modifier.size(22.dp))
+            }
+        }
+    }
+}
+
+@Composable private fun HomeWeekCard(model:HomeWeekModel,todayEpoch:Long,energyInfo:()->Unit) {
+    ObserveUiComposition("home_week")
+    val week=model.value
+    val today=remember(todayEpoch) {LocalDate.ofEpochDay(todayEpoch)}
+    Panel {
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Text("本周骑行",Modifier.weight(1f),fontSize=15.sp,fontWeight=FontWeight.SemiBold,color=rc.ink)
+            Text("${week.count} 次 · ${week.activeDays} 天",fontSize=12.sp,color=rc.muted)
+        }
+        if(week.count==0) {
+            Text("从下一次出发，积累本周里程。",fontSize=13.sp,color=rc.muted,lineHeight=20.sp)
+        } else {
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
+                HomeStat("距离",decimal(week.distanceM/1000),"km",Modifier.weight(1f))
+                HomeStat("骑行时间",clockText(week.activeMs/1000),"",Modifier.weight(1f))
+            }
+            val max=week.days.maxOfOrNull {it.distanceM}?.coerceAtLeast(1.0) ?: 1.0
+            Row(Modifier.fillMaxWidth().height(40.dp),horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+                week.days.forEach {day->
+                    Column(Modifier.weight(1f).semantics {
+                        contentDescription="${day.date.monthValue}月${day.date.dayOfMonth}日，${day.rides.size}次骑行，${decimal(day.distanceM/1000)}公里"
+                    },horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                        Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.BottomCenter) {
+                            Box(Modifier.fillMaxWidth().height(2.dp).clip(CircleShape).background(rc.line))
+                            if(day.rides.isNotEmpty())Box(Modifier.fillMaxWidth(.65f).fillMaxHeight((day.distanceM/max).toFloat().coerceIn(.1f,1f))
+                                .clip(RoundedCornerShape(topStart=3.dp,topEnd=3.dp)).background(if(day.date==today)rc.green else rc.green.copy(alpha=.4f)))
+                        }
+                        Text(listOf("一","二","三","四","五","六","日")[day.date.dayOfWeek.value-1],fontSize=10.sp,color=rc.muted)
+                    }
+                }
+            }
+            if(week.energyKcal!=null)Row(Modifier.fillMaxWidth().heightIn(min=44.dp).clip(RoadShape.small)
+                .clickable(role=Role.Button,onClick=energyInfo),verticalAlignment=Alignment.CenterVertically) {
+                Text("估算消耗",Modifier.weight(1f),fontSize=12.sp,color=rc.muted)
+                HomeNumber(decimal(week.energyKcal,0),18)
+                Text(" kcal",fontSize=11.sp,color=rc.muted)
+                Spacer(Modifier.width(8.dp));RoadSymbol(RoadIcon.Info,rc.muted,Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable private fun HomeWeather(readings:HomeWeatherDisplay, open: () -> Unit) {
+    ObserveUiComposition("home_weather")
+    val fetched=readings.weatherFetchedAt
+    Column(Modifier.fillMaxWidth().clip(RoadShape.card).background(rc.surface).clickable(role=Role.Button,onClick=open)
+        .padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            HomeGlyph("weather",rc.green,Modifier.size(22.dp))
+            val title=readings.weatherPlace ?: "骑行天气"
+            Text(readings.weatherCondition?.let {"$title · $it"} ?: title,Modifier.weight(1f),fontSize=13.sp,fontWeight=FontWeight.Medium,
+                color=rc.ink,maxLines=2,overflow=TextOverflow.Ellipsis)
+            HomeGlyph("next",rc.muted,Modifier.size(18.dp))
+        }
+        if(readings.lastWeatherTime!=null) {
+            Text("上次天气 · "+dateText(readings.lastWeatherTime,"M月d日 HH:mm"),color=rc.ink,fontSize=15.sp,fontWeight=FontWeight.Medium)
+        } else if(fetched!=null) {
+            Row(horizontalArrangement=Arrangement.spacedBy(16.dp)) {
+                HomeStat("气温",decimal(readings.temperature,0),"°C",Modifier.weight(1f))
+                HomeStat(homeWindFrom(readings.windFrom) ?: "风速",decimal(readings.windSpeed),"m/s",Modifier.weight(1f))
+            }
+        }
+        val status=if(fetched!=null && readings.lastWeatherTime==null)
+            readings.weatherStatus+" · "+dateText(fetched,if(readings.weatherOlderThanDay)"M/d HH:mm" else "HH:mm")+" 更新"
+        else readings.weatherStatus
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            Text(status,Modifier.weight(1f),fontSize=12.sp,color=rc.muted,lineHeight=18.sp)
+            readings.weatherSource?.let {WeatherProviderCredit(it)}
+        }
+        readings.weatherQuotaNotice?.let {notice -> Text(notice,fontSize=12.sp,color=rc.warning,lineHeight=18.sp)}
+    }
+}
+
+@Composable private fun HomeSensor(title: String, name: String?, status: String, reading: String?, open: () -> Unit, modifier: Modifier) {
+    val deviceName=name?.takeIf { it.isNotBlank() }
+    val currentStatus=status.ifBlank { if(deviceName==null) "点击连接设备" else "等待数据" }
+    Column(modifier.clickable(role=Role.Button,onClick=open).padding(14.dp),
+        verticalArrangement=Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(6.dp).clip(CircleShape).background(if(reading!=null) rc.green else if(deviceName!=null) rc.warning else rc.line))
+            Text(title,color=rc.muted,fontSize=12.sp)
+            Spacer(Modifier.weight(1f))
+            HomeGlyph("next",rc.muted,Modifier.size(12.dp))
+        }
+        Text(reading ?: if(deviceName==null) "添加设备" else "待连接",fontSize=if(reading==null) 15.sp else 23.sp,fontWeight=FontWeight.SemiBold,color=rc.ink,
+            maxLines=1,overflow=TextOverflow.Ellipsis)
+        Text(deviceName ?: "可选配件",fontSize=12.sp,color=rc.muted,
+            maxLines=1,minLines=1,overflow=TextOverflow.Ellipsis)
+        if(deviceName!=null)Text(if(reading!=null)"正在接收" else currentStatus,fontSize=11.sp,color=rc.muted,minLines=1,maxLines=2,
+            lineHeight=16.sp,overflow=TextOverflow.Ellipsis)
+    }
+}
+
+@Composable private fun HomeBlock(content:@Composable ()->Unit) {
+    Column(Modifier.fillMaxWidth().padding(bottom=16.dp)) {content()}
+}
+
+@Composable private fun HomeCalendarHeader(model:HomeCalendarModel,previous:()->Unit,next:()->Unit,thisMonth:()->Unit) {
+    ObserveUiComposition("home_calendar_header")
+    val month=model.month;val today=model.today
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart=20.dp,topEnd=20.dp))
+        .background(rc.surface).padding(top=12.dp,bottom=4.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically) {
+            Text("按日期查看活动",Modifier.weight(1f),fontSize=12.sp,color=rc.muted)
+            if(month!=YearMonth.from(today))TextButton(onClick=thisMonth) {Text("回到本月",fontSize=12.sp)}
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
+            IconButton(onClick=previous,modifier=Modifier.size(48.dp).semantics {contentDescription="上个月"}) {
+                HomeGlyph("previous",rc.muted,Modifier.size(18.dp))
+            }
+            Text("${month.year}年 ${month.monthValue}月",Modifier.weight(1f),color=rc.ink,fontSize=16.sp,
+                fontWeight=FontWeight.Medium,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+            IconButton(onClick=next,enabled=month<YearMonth.from(today),
+                modifier=Modifier.size(48.dp).semantics {contentDescription="下个月"}) {
+                HomeGlyph("next",if(month<YearMonth.from(today))rc.muted else rc.line,Modifier.size(18.dp))
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp)) {
+            listOf("一","二","三","四","五","六","日").forEach {
+                Text(it,Modifier.weight(1f).padding(vertical=4.dp),fontSize=11.sp,color=rc.muted,
+                    textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+            }
+        }
+    }
+}
+
+@Composable private fun HomeCalendarWeek(model:HomeCalendarModel,index:Int,selectedEpoch:Long,select:(LocalDate)->Unit) {
+    ObserveUiComposition("home_calendar_week")
+    val dates=remember(model.month,index) {homeMonthCells(model.month).drop(index*7).take(7)}
+    Row(Modifier.fillMaxWidth().background(rc.surface).padding(horizontal=8.dp,vertical=1.dp)) {
+        dates.forEach {date->
+            if(date==null)Spacer(Modifier.weight(1f).height(48.dp))
+            else {
+                val count=model.days[date]?.rides?.size ?: 0
+                val chosen=date.toEpochDay()==selectedEpoch
+                val future=date>model.today && count==0
+                Column(Modifier.weight(1f).heightIn(min=48.dp).clip(RoadShape.control)
+                    .background(if(chosen)rc.green else Color.Transparent)
+                    .then(if(date==model.today && !chosen)Modifier.border(1.dp,rc.green.copy(alpha=.6f),RoadShape.control) else Modifier)
+                    .clickable(enabled=!future,role=Role.Button){select(date)}
+                    .semantics {contentDescription="${date.monthValue}月${date.dayOfMonth}日，${count}次骑行";this.selected=chosen}
+                    .padding(vertical=6.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                    verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                    val on=if(chosen) {if(rc.dark)rc.bg else Color.White} else if(future)rc.muted.copy(alpha=.4f) else rc.ink
+                    Text(date.dayOfMonth.toString(),fontSize=14.sp,color=on,fontWeight=if(chosen)FontWeight.SemiBold else FontWeight.Medium)
+                    Row(Modifier.height(4.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
+                        repeat(count.coerceAtMost(3)) {Box(Modifier.size(4.dp).clip(CircleShape).background(if(chosen)on else rc.green))}
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun HomeCalendarFooter(model:HomeCalendarModel) {
+    ObserveUiComposition("home_calendar_footer")
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(bottomStart=20.dp,bottomEnd=20.dp))
+        .background(rc.surface).padding(horizontal=16.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        HorizontalDivider(color=rc.line)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+            Text("本月 ${model.summary.activeDays} 天骑行",fontSize=12.sp,color=rc.muted)
+            Text("${decimal(model.summary.distanceM/1000)} km",fontSize=13.sp,color=rc.ink,fontWeight=FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable private fun HomeRideRow(ride: Ride, kcal: Double?, open: (Long) -> Unit, showDate: Boolean=false) {
+    ObserveUiComposition("home_activity")
+    Row(Modifier.fillMaxWidth().clip(round).background(rc.surface).clickable(role=Role.Button){open(ride.id)}
+        .padding(16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+            Text(rideDisplayTitle(ride),fontSize=15.sp,fontWeight=FontWeight.SemiBold,color=rc.ink,
+                maxLines=1,overflow=TextOverflow.Ellipsis)
+            Text(dateText(ride.startMs,if(showDate) "M月d日  HH:mm" else "HH:mm"),fontSize=12.sp,color=rc.muted)
+            Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+                HomeNumber(decimal(ride.distanceM/1000,2),26)
+                Text("km",fontSize=11.sp,color=rc.muted,modifier=Modifier.padding(bottom=4.dp))
+            }
+            Text(clockText(ride.timerMs/1000)+(kcal?.takeIf { it.isFinite() && it>=0 }?.let { "  ·  估算 ${decimal(it,0)} kcal" } ?: ""),
+                fontSize=12.sp,color=rc.muted,maxLines=2)
+        }
+        HomeGlyph("next",rc.muted,Modifier.size(16.dp))
+    }
+}
+
+@Composable private fun HomeStat(title: String, value: String, unit: String, modifier: Modifier, large: Boolean=false) {
+    Column(modifier,verticalArrangement=Arrangement.spacedBy(3.dp)) {
+        Text(title,fontSize=11.sp,color=rc.muted,maxLines=2)
+        Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+            HomeNumber(value,if(large) { if(value.length>7) 25 else 29 } else 25,modifier=Modifier.weight(1f,fill=false))
+            if(unit.isNotEmpty()) Text(unit,fontSize=10.sp,color=rc.muted,modifier=Modifier.padding(bottom=4.dp))
+        }
+    }
+}
+
+@Composable private fun HomeNumber(value: String, size: Int, modifier: Modifier=Modifier) {
+    Text(value,modifier,color=rc.ink,fontSize=size.sp,fontWeight=FontWeight.SemiBold,
+        style=TextStyle(fontFeatureSettings="tnum"),maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis)
+}
+
+@Composable private fun HomeGlyph(kind:String,color:Color,modifier:Modifier=Modifier.size(22.dp)) {
+    val icon=when(kind) {
+        "next"->RoadIcon.ChevronRight
+        "previous"->RoadIcon.ChevronLeft
+        "start"->RoadIcon.ArrowRight
+        "calendar"->RoadIcon.Calendar
+        "location"->RoadIcon.Location
+        "weather"->RoadIcon.Cloud
+        else->RoadIcon.Power
+    }
+    RoadSymbol(icon,color,modifier)
+}

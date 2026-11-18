@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="studio-token" content="{{TOKEN}}">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/studio.css">
+<title>踏风 · 语音工作室</title>
+<script defer src="/studio.js"></script>
+<script defer src="/catalog.js"></script>
+</head>
+<body>
+<header class="masthead"><div class="frame mast">
+<div class="brand"><span class="brand-mark" aria-hidden="true">≋</span>踏风<span class="brand-sub">语音工作室</span></div>
+<div class="utility"><span id="engine" role="status">连接中</span><a href="/guide.txt" target="_blank" rel="noopener">使用说明 ↗</a></div>
+</div></header>
+<main class="frame">
+<nav aria-label="工作室"><button data-view="create" aria-current="page">新建声音</button><button data-view="task" disabled>当前制作</button><button data-view="library">制作项目</button><button data-view="packages">我的语音包</button></nav>
+<div id="connection" class="notice warning" role="status" hidden></div>
+<div id="error" class="notice error" role="alert" hidden></div>
+<section id="view-create">
+<header class="intro"><h1>新建声音</h1><p>导入一段清晰的人声，为骑行播报制作专属语音包。</p></header>
+<form id="setup">
+<fieldset id="form-fields">
+<div class="grid">
+<section class="card"><h2>参考录音</h2>
+<label id="drop-zone" class="drop" for="reference"><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><strong id="file-title">选择或拖入录音</strong><span id="file-info">WAV、MP3、M4A、FLAC、OGG · 最大 20 MB</span><input id="reference" type="file" accept=".wav,.mp3,.m4a,.flac,.ogg"></label>
+<p class="hint" id="reference-state" role="status">选择没有配乐的单人录音。长录音可以截取 1–30 秒作为参考。</p>
+<audio id="reference-player" controls hidden></audio>
+<details id="clip-settings" hidden><summary>截取片段</summary><div class="pair"><label>起点（秒）<input type="number" id="clip-start" min="0" step="0.1" value="0"></label><label>时长（秒）<input type="number" id="clip-length" min="1" max="30" step="0.1" value="10"></label></div><div class="buttons"><button type="button" id="clip-listen" class="quiet">听选中片段</button><button type="button" id="clip-use" class="secondary">使用这个片段</button></div></details>
+</section>
+<section class="card"><h2>语音包设置</h2><label for="name">声音名称</label><input id="name" type="text" maxlength="40" placeholder="将显示在手机的声音列表中" required>
+<label for="locale">播报语言</label><select id="locale"><option value="zh-CN">中文</option><option value="en-US">English · 英语</option><option value="ja-JP">日本語 · 日语</option><option value="es-ES">Español · 西班牙语</option><option value="ar-SA">العربية · 阿拉伯语</option></select>
+<label for="pace">播报节奏</label><select id="pace"><option value="auto">语言推荐</option><option value="normal">原速</option><option value="relaxed">舒缓 · 数字更从容</option></select>
+<details><summary>更多选项</summary><label for="ref-language">录音原语言</label><select id="ref-language"><option value="unspecified">未指定</option><option value="zh">中文</option><option value="ja">日语</option><option value="en">英语</option><option value="es">西班牙语</option><option value="ar">阿拉伯语</option></select><label for="ref-source">来源署名</label><input id="ref-source" type="text" maxlength="60" placeholder="自己的录音可留空"><label class="check"><input type="checkbox" id="extended">额外录制 300–999 的完整整数</label><p class="hint" id="language-hint"></p></details>
+</section>
+</div>
+<div class="action-strip"><div><strong>先听一组样音</strong><p class="hint">确认音色和数字衔接后，再制作完整语音包。</p></div><button id="create" type="submit" disabled>制作试听</button></div>
+</fieldset></form>
+</section>
+<section id="view-task" hidden>
+<header class="intro"><p id="task-language" class="kicker"></p><h1 id="task-name">当前制作</h1></header>
+<section class="card progress-card"><div class="between"><h2 id="stage">准备制作</h2><strong id="count"></strong></div><progress id="bar" value="0" max="100"></progress><p id="status" role="status"></p><p id="timing" class="hint" hidden></p><div class="buttons"><button id="cancel" class="secondary" hidden>暂停并保存</button><button id="resume" hidden>继续制作</button></div></section>
+<div id="trial" hidden>
+<section class="card"><div class="between"><h2>检查骑行播报</h2><button id="compare" class="quiet">听参考录音</button></div><p class="hint">播放手机会使用的样音，检查音色、数字读音和停顿。</p>
+<div class="audition" id="audition-box" hidden><strong id="audition-caption"></strong><audio id="audition" controls></audio></div>
+<div id="primary-samples"></div>
+<div class="buttons"><label for="trial-pace">这个声音的节奏<select id="trial-pace"><option value="auto">语言推荐</option><option value="normal">原速</option><option value="relaxed">舒缓</option></select></label><button id="redo-pace" class="secondary">按此节奏重做试听</button></div>
+<details><summary>对照整句、数字与单位</summary><div id="detail-samples"></div></details></section>
+<div class="action-strip"><div><strong>制作完整语音包</strong><p class="hint" id="full-count"></p></div><button id="build">开始完整制作</button></div>
+</div>
+<div id="complete" hidden><p class="notice warning" id="collection-status" role="status" hidden></p><section class="card"><h2>试听成品</h2><p class="hint">用实际打包的片段播放一段骑行播报。</p><audio id="preview" controls></audio></section>
+<div class="action-strip"><div><strong>保存到手机</strong><p class="hint" id="size"></p></div><a class="button" id="download" download>导出语音包</a></div><p class="hint">把 .tfvoice 传到手机，在「设置 → 语音播报 → 声音库 → 语音包」中点击「导入语音包」，试听后选择「使用此声音」。</p></div>
+</section>
+<section id="view-library" hidden>
+<header class="intro"><h1>制作项目</h1><p>继续制作，或听一听上次保存的小样。</p></header>
+<label class="check"><input type="checkbox" id="project-archived">查看已归档项目</label>
+<div class="card"><div class="filters"><label class="search">搜索作品<input type="search" id="query" placeholder="输入声音名称"></label><label>制作状态<select id="filter"><option value="">全部状态</option><option value="trial_ready">待试听</option><option value="completed">可导出</option><option value="resume">可继续</option><option value="busy">制作中</option></select></label></div><div id="project-list"></div><p id="empty" class="hint"></p></div>
+</section>
+<section id="view-packages" hidden>
+<header class="intro between"><div><h1>我的语音包</h1><p>管理可在手机离线播放的成品。</p></div><button type="button" id="import-pack">加入语音包</button></header>
+<input type="file" accept=".tfvoice" id="pack-file" hidden>
+<div class="card"><div class="filters"><label class="search">搜索语音包<input type="search" id="pack-query" placeholder="输入声音名称"></label><label>播报语言<select id="pack-language"><option value="">全部语言</option></select></label></div>
+<label class="check"><input type="checkbox" id="pack-archived">查看已归档版本</label>
+<p id="pack-feedback" class="hint" role="status" hidden></p><div id="package-list"></div><p id="pack-empty" class="hint"></p>
+</div></section>
+<dialog id="catalog-dialog"><form method="dialog"><h2 id="catalog-title"></h2><div id="catalog-content"></div><p id="catalog-status" role="status" class="hint"></p><div class="buttons"><button id="catalog-save" type="button" hidden>保存名称</button><button type="submit" class="secondary">关闭</button></div></form></dialog>
+<footer>参考录音与制作进度保存在此电脑。制作期间请保持工作室启动窗口运行。</footer>
+</main>
+</body></html>

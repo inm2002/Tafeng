@@ -1,0 +1,10 @@
+{
+  "engine": "IndexTTS-2.5",
+  "ready": true,
+  "sourceCommit": "d9e41aac89fd00b3d71497fddb287b7f24613712",
+  "command": [
+    ".venv/Scripts/python.exe", "-u", "run_batch.py",
+    "--reference", "{reference}", "--items", "{items}", "--output", "{output}",
+    "--cancel-file", "{cancel}", "--language", "{language}"
+  ]
+}

@@ -1,0 +1,36 @@
+package cn.roadmeter
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/** Host reserves its slot outside the primary data cells. Message updates never open another app. */
+@Composable internal fun RideMessageStrip(modifier:Modifier=Modifier) {
+    val current by RideMessages.current.collectAsState()
+    AnimatedVisibility(visible=current!=null,enter=fadeIn(),exit=fadeOut(),modifier=modifier) {
+        current?.let {message ->
+            Row(Modifier.fillMaxWidth().height(48.dp).clip(RoadShape.control).background(rc.surface).padding(start=12.dp),
+                verticalAlignment=Alignment.CenterVertically) {
+                val heading=message.appName + if(message.count>1) "（${message.count}）" else ""
+                Text(listOf(heading,message.title,message.text).filter {it.isNotBlank()}.joinToString(" · "),
+                    modifier=Modifier.weight(1f),color=rc.ink,fontSize=14.sp,fontWeight=FontWeight.Medium,
+                    maxLines=1,overflow=TextOverflow.Ellipsis)
+                IconButton(onClick={RideMessages.clear()},modifier=Modifier.size(44.dp)) {
+                    RoadSymbol(RoadIcon.Close,rc.muted,Modifier.size(18.dp),contentDescription="收起消息提示")
+                }
+            }
+        }
+    }
+}

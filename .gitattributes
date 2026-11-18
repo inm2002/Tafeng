@@ -1,0 +1,9 @@
+* text=auto
+/gradlew text eol=lf
+*.sh text eol=lf
+*.jar binary
+*.mbtiles binary
+*.ttf binary
+*.png binary
+*.jpg binary
+*.webp binary

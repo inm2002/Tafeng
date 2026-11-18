@@ -1,0 +1,377 @@
+package cn.roadmeter
+
+import android.Manifest.permission
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
+import androidx.core.view.WindowCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** A short export can outlive an Activity rotation; only application context enters its job. */
+private object DiagnosticExportWork {
+    val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    var busy by mutableStateOf(false)
+    var status by mutableStateOf("")
+}
+
+class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceChangeListener {
+    private val engine by lazy { Engine.get(this) }
+    private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
+    private val diagnosticLog by lazy { Diagnostics.get(this) }
+    private var pendingAction: String? = null
+    private var exportId: Long? = null
+    internal var incomingCourse by mutableStateOf<Uri?>(null)
+        private set
+    private var diagnosticOptions: DiagnosticExportOptions? = null
+    internal val diagnosticExportBusy get() = DiagnosticExportWork.busy
+    internal val diagnosticExportStatus get() = DiagnosticExportWork.status
+    private var pageVisible = false
+    private var previewWanted = true
+    private var previewFull = false
+    private var detachPerformance:(()->Unit)?=null
+    private val liveChanged: () -> Unit = { updateWindow() }
+    private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        val action = pendingAction
+        pendingAction = null
+        diagnosticLog.event("permission","result",mapOf("action" to action,"grants" to grants))
+        if (pageVisible && previewWanted) engine.startPreview(previewFull)
+        else if (pageVisible) engine.refreshActiveLocation()
+        // On Android 8–11 granting precise location also unlocks BLE preparation.
+        if(engine.preparingRide)engine.refreshRidePreparation()
+        if (action == "ride" && engine.preparingRide) {
+            if (gpsGranted() || (Build.VERSION.SDK_INT >= 31 && bleGranted())) engine.start()
+            else permissionHelp("开始骑行需要定位或附近设备权限。")
+        } else if (action == "gps" && !gpsGranted()) {
+            permissionHelp("卫星状态需要精确位置权限，请在位置权限中打开「使用精确位置」。")
+        } else if (action == "connect" || action == "scan") {
+            if (!bleGranted()) {
+                permissionHelp(if (Build.VERSION.SDK_INT >= 31) "请在应用设置中允许「附近设备」，以搜索并连接传感器。"
+                    else "请在应用设置中允许精确位置，并打开手机定位，以搜索并连接传感器。")
+            } else if (action == "scan") scan() else engine.ble.prepare()
+        }
+    }
+    private val saveFit = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val id = exportId
+        exportId = null
+        if (id != null && uri != null) writeFit(id, uri)
+        else diagnosticLog.event("export","fit_cancelled",mapOf("selectedRideId" to id))
+    }
+    private val saveDiagnosticZip = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val options=diagnosticOptions
+        diagnosticOptions=null
+        when {
+            uri==null -> {
+                DiagnosticExportWork.busy=false;DiagnosticExportWork.status="已取消导出"
+                diagnosticLog.event("diagnostics","export_cancelled")
+            }
+            options==null -> {
+                DiagnosticExportWork.busy=false;DiagnosticExportWork.status="导出参数已丢失，请重新导出"
+                diagnosticLog.event("diagnostics","export_parameters_missing")
+            }
+            else -> writeDiagnosticZip(options,uri)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        ComparisonOrientation.restore(savedInstanceState)
+        enableEdgeToEdge()
+        pendingAction = savedInstanceState?.getString("pendingAction")
+        incomingCourse = if (savedInstanceState == null) sharedCourseUri(intent)
+            else savedInstanceState.getString("incomingCourse")?.let(Uri::parse)
+        exportId = savedInstanceState?.getLong("exportId")?.takeIf { it > 0 }
+        if(savedInstanceState?.getBoolean("diagnosticPending")==true) {
+            diagnosticOptions=DiagnosticExportOptions(
+                savedInstanceState.getLong("diagnosticRideId").takeIf { it>0 },
+                savedInstanceState.getBoolean("diagnosticLocation",false),savedInstanceState.getString("diagnosticNote").orEmpty(),
+                savedInstanceState.getBoolean("diagnosticPreviousSessions",false))
+            DiagnosticExportWork.busy=true;DiagnosticExportWork.status="请选择诊断包保存位置"
+        } else if(savedInstanceState?.getBoolean("diagnosticWriting")==true && !DiagnosticExportWork.busy && DiagnosticExportWork.status.isBlank()) {
+            DiagnosticExportWork.status="上次导出已中断，请重新导出"
+        }
+        diagnosticLog.event("lifecycle","activity_create",mapOf("restored" to (savedInstanceState!=null)))
+        RideFocus.get(this).reconcile()
+        detachPerformance=diagnosticLog.performance.attach(window,"main")
+        setFullscreenReadyContent { RoadApp(this) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        sharedCourseUri(intent)?.let { incomingCourse = it }
+    }
+
+    internal fun closeIncomingCourse() { incomingCourse = null }
+
+    override fun onStart() {
+        super.onStart()
+        pageVisible = true
+        engine.setAppForeground(true)
+        diagnosticLog.event("lifecycle","activity_start")
+        prefs.registerOnSharedPreferenceChangeListener(this)
+        engine.addListener(liveChanged)
+        if (previewWanted) engine.startPreview(previewFull)
+        else engine.refreshActiveLocation()
+        engine.refreshRidePreparation()
+        updateSystemBars()
+        updateWindow()
+    }
+
+    override fun onStop() {
+        diagnosticLog.event("lifecycle","activity_stop",mapOf("changingConfiguration" to isChangingConfigurations))
+        pageVisible = false
+        if(!isChangingConfigurations) engine.setAppForeground(false)
+        engine.removeListener(liveChanged)
+        prefs.unregisterOnSharedPreferenceChangeListener(this)
+        engine.stopPreview()
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        super.onStop()
+    }
+
+    override fun onResume() { super.onResume();engine.course.externalGuidance=false;diagnosticLog.performance.foreground(true);diagnosticLog.event("lifecycle","activity_resume") }
+    override fun onPause() { RideFocus.get(this).setMeterVisible(false);diagnosticLog.performance.foreground(false);diagnosticLog.event("lifecycle","activity_pause");super.onPause() }
+    override fun onDestroy() {
+        detachPerformance?.invoke();detachPerformance=null
+        diagnosticLog.event("lifecycle","activity_destroy",mapOf("changingConfiguration" to isChangingConfigurations))
+        super.onDestroy()
+    }
+
+    internal fun performanceScreen(screen:String,state:String,rideId:Long?) {
+        diagnosticLog.performance.screen(screen,state,rideId)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        ComparisonOrientation.save(outState)
+        outState.putString("pendingAction", pendingAction)
+        outState.putString("incomingCourse", incomingCourse?.toString())
+        exportId?.let { outState.putLong("exportId", it) }
+        diagnosticOptions?.let {
+            outState.putBoolean("diagnosticPending",true)
+            it.rideId?.let { id -> outState.putLong("diagnosticRideId",id) }
+            outState.putBoolean("diagnosticLocation",it.includeLocation)
+            outState.putBoolean("diagnosticPreviousSessions",it.includePreviousSessions)
+            outState.putString("diagnosticNote",it.note.take(2000))
+        }
+        outState.putBoolean("diagnosticWriting",diagnosticExportBusy && diagnosticOptions==null)
+    }
+
+    override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
+        val allowed=setOf("ftp","keepScreen","autoPause","theme","dashboard.overview.fields","dashboard.start.page",
+            "voiceDistance","voiceDistanceMeters","voiceBackend","voiceEngine","voiceName","voiceRate","voicePitch","rideFocusEnabled","zipVoiceSteps",
+            "riderMassKg","bikeMassKg","cdaM2","crr","driveEfficiency","offlineOnly","mapSource")
+        if(key in allowed) diagnosticLog.event("settings","changed",mapOf("key" to key,"value" to sharedPreferences?.all?.get(key)))
+        if (key == "keepScreen") updateWindow()
+        if (key == "theme") updateSystemBars()
+    }
+
+    fun setRidePreview(wanted: Boolean, full:Boolean=false) {
+        if (previewWanted == wanted && previewFull==full) return
+        previewWanted = wanted
+        previewFull=full
+        diagnosticLog.event("ui","preview",mapOf("wanted" to wanted,"full" to full))
+        if (pageVisible) {
+            if (wanted) engine.startPreview(full) else engine.stopPreview()
+        }
+    }
+
+    private fun updateSystemBars() {
+        val night = when (prefs.getString("theme", "system")) {
+            "light" -> false
+            "dark" -> true
+            else -> resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        }
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !night
+            isAppearanceLightNavigationBars = !night
+        }
+    }
+
+    private fun updateWindow() {
+        if (!pageVisible) return
+        val riding = engine.live.state in setOf("recording", "paused", "autoPaused")
+        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        val keep = riding && prefs.getBoolean("keepScreen", true)
+        if (keep != (window.attributes.flags and flag != 0)) {
+            if (keep) window.addFlags(flag) else window.clearFlags(flag)
+        }
+        val orientation = ComparisonOrientation.requestedOrientation() ?:
+            if (riding) ActivityInfo.SCREEN_ORIENTATION_LOCKED else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (requestedOrientation != orientation) requestedOrientation = orientation
+    }
+
+    private fun granted(name: String) = checkSelfPermission(name) == PackageManager.PERMISSION_GRANTED
+    private fun gpsGranted() = granted(permission.ACCESS_FINE_LOCATION)
+    private fun bleGranted() = if (Build.VERSION.SDK_INT >= 31) {
+        granted(permission.BLUETOOTH_SCAN) && granted(permission.BLUETOOTH_CONNECT)
+    } else gpsGranted()
+
+    fun requestSensors() {
+        diagnosticLog.event("operation","request_sensors",mapOf("alreadyGranted" to bleGranted()))
+        if (bleGranted()) scan() else request("scan")
+    }
+    fun requestPrecision() {
+        if (!gpsGranted() && pendingAction == null) {
+            pendingAction = "gps"
+            diagnosticLog.event("permission","request",mapOf("action" to "gps","permissions" to listOf(permission.ACCESS_COARSE_LOCATION,permission.ACCESS_FINE_LOCATION)))
+            permissions.launch(arrayOf(permission.ACCESS_COARSE_LOCATION, permission.ACCESS_FINE_LOCATION))
+        }
+    }
+
+    private fun scan() {
+        engine.ble.prepare()
+        engine.ble.scan()
+    }
+
+    fun connectSavedSensors() {
+        if(bleGranted()) engine.ble.prepare() else request("connect")
+    }
+
+    fun prepareRide() {
+        if(engine.beginRidePreparation())request("prepare")
+        else engine.refreshRidePreparation()
+    }
+
+    fun cancelRidePreparation() {
+        if(pendingAction=="prepare" || pendingAction=="ride")pendingAction=null
+        engine.endRidePreparation()
+    }
+
+    fun retryPreparationSensors() {
+        if(!engine.preparingRide)return
+        if(bleGranted())engine.retryRidePreparation()
+        else request("prepare")
+    }
+
+    fun openLocationSettings() {
+        try {startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))}
+        catch(_:RuntimeException) {permissionHelp("请在手机设置中打开定位服务。")}
+    }
+
+    internal fun canStartRide()=gpsGranted() || (Build.VERSION.SDK_INT>=31 && bleGranted())
+
+    fun startRide() {
+        if (engine.live.state != "idle" || !engine.preparingRide) return
+        // Preparation already asked for permissions. Do not replay rejected prompts on every start.
+        if(canStartRide())engine.start()
+        else permissionHelp("开始记录需要精确定位或附近设备权限；可以只连接传感器进行室内骑行。")
+    }
+
+    private fun request(action: String) {
+        if (pendingAction != null) return
+        val wanted = mutableListOf<String>()
+        if ((action in setOf("ride","prepare") || Build.VERSION.SDK_INT < 31) && !gpsGranted()) {
+            wanted += permission.ACCESS_COARSE_LOCATION
+            wanted += permission.ACCESS_FINE_LOCATION
+        }
+        if (Build.VERSION.SDK_INT >= 31 && !bleGranted() && (action!="prepare" || engine.ble.hasSavedDevices)) {
+            wanted += permission.BLUETOOTH_SCAN
+            wanted += permission.BLUETOOTH_CONNECT
+        }
+        if (action in setOf("ride","prepare") && Build.VERSION.SDK_INT >= 33 && !granted(permission.POST_NOTIFICATIONS)) {
+            wanted += permission.POST_NOTIFICATIONS
+        }
+        if (wanted.isEmpty()) {
+            diagnosticLog.event("permission","already_granted",mapOf("action" to action))
+            when(action) { "ride" -> if(engine.preparingRide)engine.start(); "prepare" -> engine.refreshRidePreparation(); "connect" -> engine.ble.prepare(); else -> scan() }
+        } else {
+            pendingAction = action
+            diagnosticLog.event("permission","request",mapOf("action" to action,"permissions" to wanted))
+            permissions.launch(wanted.toTypedArray())
+        }
+    }
+
+    private fun permissionHelp(message: String) {
+        AlertDialog.Builder(this).setMessage(message)
+            .setPositiveButton("打开应用设置") { _, _ ->
+                diagnosticLog.event("permission","open_app_settings")
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName)))
+            }.setNegativeButton("返回", null).show()
+    }
+
+    fun exportFit(id: Long) {
+        if(exportId!=null || diagnosticExportBusy)return
+        val ride = engine.store.ride(id) ?: return
+        exportId = id
+        val date = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date(ride.startMs))
+        diagnosticLog.event("export","fit_requested",mapOf("selectedRideId" to id,"simulated" to ride.isSimulated))
+        saveFit.launch((if(ride.isSimulated) "模拟骑行-" else "骑行-") + date + ".fit")
+    }
+
+    internal fun exportDiagnostics(options: DiagnosticExportOptions) {
+        if(diagnosticExportBusy)return
+        if(exportId!=null) { DiagnosticExportWork.status="请先完成当前 FIT 文件选择";return }
+        diagnosticOptions=options.copy(note=options.note.take(2000))
+        DiagnosticExportWork.busy=true;DiagnosticExportWork.status="请选择诊断包保存位置"
+        diagnosticLog.event("diagnostics","export_requested",mapOf("selectedRideId" to options.rideId,"includeLocation" to options.includeLocation))
+        val date=SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(Date())
+        try { saveDiagnosticZip.launch("踏风-诊断-"+date+".zip") }
+        catch(error:RuntimeException) {
+            diagnosticOptions=null;DiagnosticExportWork.busy=false
+            DiagnosticExportWork.status="无法打开文件保存窗口，请稍后重试"
+            diagnosticLog.event("diagnostics","export_picker_failed",mapOf("type" to error.javaClass.simpleName))
+        }
+    }
+
+    private fun writeDiagnosticZip(options:DiagnosticExportOptions,uri:Uri) {
+        val app=applicationContext
+        val store=engine.store
+        val captured=engine.live
+        val log=diagnosticLog
+        DiagnosticExportWork.busy=true;DiagnosticExportWork.status="正在整理诊断包…"
+        DiagnosticExportWork.scope.launch {
+            try {
+                val result=withContext(Dispatchers.IO) {
+                    requireNotNull(app.contentResolver.openOutputStream(uri,"wt")) { "无法写入文件" }.use { output ->
+                        DiagnosticExport.write(app,store,captured,options,output)
+                    }
+                }
+                DiagnosticExportWork.status="诊断包已保存 · ${result.logFiles} 份日志 · ${result.samples} 条样本"
+                Toast.makeText(app,"诊断包已保存",Toast.LENGTH_LONG).show()
+            } catch(error:Exception) {
+                DiagnosticExportWork.status="导出失败，请检查保存位置和可用空间后重试"
+                log.event("diagnostics","export_failed",mapOf("type" to error.javaClass.name))
+                Toast.makeText(app,DiagnosticExportWork.status,Toast.LENGTH_LONG).show()
+            } finally { DiagnosticExportWork.busy=false }
+        }
+    }
+
+    private fun writeFit(id: Long, uri: Uri) {
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val store = engine.store
+                    val ride = requireNotNull(store.ride(id)) { "记录不存在" }
+                    val bytes = Fit.encode(ride, store.samples(id), store.laps(id), store.events(id))
+                    requireNotNull(contentResolver.openOutputStream(uri, "wt")) { "无法写入文件" }.use { it.write(bytes) }
+                }
+            }
+            val msg = result.fold({ "FIT 文件已保存" }, { "导出失败：" + it.localizedMessage })
+            diagnosticLog.event("export",if(result.isSuccess) "fit_complete" else "fit_failed",mapOf("selectedRideId" to id,
+                "errorType" to result.exceptionOrNull()?.javaClass?.simpleName))
+            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+}

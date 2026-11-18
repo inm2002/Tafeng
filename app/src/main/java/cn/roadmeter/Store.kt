@@ -1,0 +1,371 @@
+package cn.roadmeter
+
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+
+data class Ride(
+    val id: Long, val startMs: Long, val endMs: Long?, val elapsedSec: Long,
+    val movingSec: Long, val distanceM: Double, val ascentM: Double, val avgPower: Double?,
+    val maxPower: Int?, val avgHr: Double?, val maxHr: Int?, val maxSpeedKmh: Double?, val status: String,
+    val exactActiveMs: Long?=null, val isSimulated: Boolean=false, val title: String?=null,
+    val ftpAtStart:Int?=null, val storedKcal:Double?=null
+) {
+    val timerMs get()=exactActiveMs ?: movingSec*1000
+    val avgSpeedKmh get()=rideAverageSpeed(distanceM,timerMs,maxSpeedKmh)
+    val recordedDistanceKm get()=(distanceM / 1000.0).takeIf { distanceM > 0.0 || maxSpeedKmh != null }
+}
+data class Sample(
+    val timeMs: Long, val elapsedSec: Long, val distanceM: Double, val speedKmh: Double?,
+    val grade: Double?, val altitudeM: Double?, val power: Int?, val cadence: Int?, val hr: Int?,
+    val lat: Double?, val lon: Double?, val segment: Int,
+    val pressureHpa: Double?=null, val temperatureC: Double?=null, val weatherPressureHpa: Double?=null,
+    val windSpeedMps: Double?=null, val windFromDegrees: Double?=null, val weatherCode: Int?=null,
+    val weatherTimeMs: Long?=null, val headingDeg: Double?=null, val headwindMps: Double?=null,
+    val estimatedPowerW: Double?=null, val weatherSource: String?=null, val weatherText: String?=null
+)
+data class Lap(
+    val number: Int, val startMs: Long, val endMs: Long, val distanceM: Double,
+    val elapsedSec: Long, val movingSec: Long
+)
+data class RideEvent(val timeMs: Long, val running: Boolean)
+internal data class Checkpoint(
+    val id: Long, val start: Long, val last: Long, val elapsedMs: Long, val activeMs: Long,
+    val distance: Double, val ascent: Double, val segment: Int,
+    val lapNumber: Int, val lapStart: Long, val lapElapsed: Long,
+    val lapActive: Long, val lapDistance: Double, val state: String
+)
+private fun Cursor.doubleOrNull(index: Int) = if (isNull(index)) null else getDouble(index)
+private fun Cursor.intOrNull(index: Int) = if (isNull(index)) null else getInt(index)
+
+internal const val rideDatabaseVersion = 6
+private const val sampleInsert = """INSERT INTO samples(ride,time,elapsed,distance,speed,grade,alt,power,cadence,hr,lat,lon,segment,
+    pressure,temperature,weatherPressure,windSpeed,windFrom,weatherCode,weatherTime,heading,headwind,estimatedPower,weatherSource,weatherText)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+
+class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "rides.sqlite", null, rideDatabaseVersion) {
+    private val environmentColumns=linkedMapOf("pressure" to "REAL","temperature" to "REAL","weatherPressure" to "REAL",
+        "windSpeed" to "REAL","windFrom" to "REAL","weatherCode" to "INTEGER","weatherTime" to "INTEGER",
+        "heading" to "REAL","headwind" to "REAL","estimatedPower" to "REAL")
+    private fun addEnvironmentColumns(db:SQLiteDatabase) {
+        environmentColumns.forEach { (name,type) -> db.execSQL("ALTER TABLE samples ADD COLUMN $name $type") }
+        db.execSQL("CREATE TABLE ride_context(ride INTEGER PRIMARY KEY REFERENCES rides(id) ON DELETE CASCADE,physics TEXT)")
+    }
+    private fun addDemoColumns(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE rides ADD COLUMN isSimulated INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE rides ADD COLUMN title TEXT")
+        db.execSQL("ALTER TABLE rides ADD COLUMN demoKey TEXT")
+        db.execSQL("CREATE UNIQUE INDEX demoIdentity ON rides(demoKey) WHERE demoKey IS NOT NULL")
+    }
+    private fun addBatteryTable(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE ride_battery(
+            ride INTEGER NOT NULL REFERENCES rides(id) ON DELETE CASCADE,
+            time INTEGER NOT NULL,rideElapsed INTEGER NOT NULL,monotonic INTEGER NOT NULL,session TEXT NOT NULL,
+            level INTEGER,temperature REAL,plugged INTEGER,charging INTEGER,screenOn INTEGER NOT NULL,
+            powerSave INTEGER NOT NULL,currentMa REAL)""")
+        db.execSQL("CREATE INDEX batteryOrder ON ride_battery(ride,rideElapsed)")
+    }
+    private fun addRideSummaryColumns(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE rides ADD COLUMN ftpAtStart INTEGER")
+        db.execSQL("ALTER TABLE rides ADD COLUMN energyKcal REAL")
+    }
+    private fun addWeatherDetails(db: SQLiteDatabase) {
+        // SQLite supplies the default for pre-v6 rows without rewriting years of per-second samples.
+        // Both insertion paths explicitly bind the source, including SQL NULL when weather is absent.
+        db.execSQL("ALTER TABLE samples ADD COLUMN weatherSource TEXT DEFAULT ''")
+        db.execSQL("ALTER TABLE samples ADD COLUMN weatherText TEXT")
+    }
+    init { setWriteAheadLoggingEnabled(true) }
+    override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE rides(
+            id INTEGER PRIMARY KEY, start INTEGER NOT NULL, last INTEGER NOT NULL, elapsed INTEGER NOT NULL DEFAULT 0,
+            active INTEGER NOT NULL DEFAULT 0, distance REAL NOT NULL DEFAULT 0, ascent REAL NOT NULL DEFAULT 0,
+            segment INTEGER NOT NULL DEFAULT 1, lap INTEGER NOT NULL DEFAULT 1, lapStart INTEGER NOT NULL,
+            lapElapsed INTEGER NOT NULL DEFAULT 0, lapActive INTEGER NOT NULL DEFAULT 0, lapDistance REAL NOT NULL DEFAULT 0,
+            state TEXT NOT NULL, powerSum INTEGER DEFAULT 0, powerN INTEGER DEFAULT 0, powerMax INTEGER,
+            hrSum INTEGER DEFAULT 0, hrN INTEGER DEFAULT 0, hrMax INTEGER, speedMax REAL
+        )""")
+        db.execSQL("""CREATE TABLE samples(
+            ride INTEGER NOT NULL REFERENCES rides(id) ON DELETE CASCADE,time INTEGER,elapsed INTEGER,distance REAL,
+            speed REAL,grade REAL,alt REAL,power INTEGER,cadence INTEGER,hr INTEGER,lat REAL,lon REAL,segment INTEGER)""")
+        db.execSQL("CREATE INDEX sampleOrder ON samples(ride,time)")
+        db.execSQL("""CREATE TABLE laps(
+            ride INTEGER NOT NULL REFERENCES rides(id) ON DELETE CASCADE,number INTEGER,start INTEGER,
+            end INTEGER,distance REAL,elapsed INTEGER,active INTEGER,PRIMARY KEY(ride,number))""")
+        db.execSQL("""CREATE TABLE events(ride INTEGER NOT NULL REFERENCES rides(id) ON DELETE CASCADE,time INTEGER,running INTEGER)""")
+        db.execSQL("CREATE INDEX eventOrder ON events(ride,time)")
+        addEnvironmentColumns(db)
+        addDemoColumns(db)
+        addBatteryTable(db)
+        addRideSummaryColumns(db)
+        addWeatherDetails(db)
+    }
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if(oldVersion !in 1 until rideDatabaseVersion || newVersion!=rideDatabaseVersion) throw IllegalStateException("无法识别的记录库版本 $oldVersion → $newVersion")
+        if(oldVersion<2) addEnvironmentColumns(db)
+        if(oldVersion<3) addDemoColumns(db)
+        if(oldVersion<4) addBatteryTable(db)
+        if(oldVersion<5) addRideSummaryColumns(db)
+        if(oldVersion<6) addWeatherDetails(db)
+    }
+    private inline fun <T> tx(block: (SQLiteDatabase) -> T): T {
+        val db = writableDatabase
+        db.beginTransaction()
+        try { val value = block(db); db.setTransactionSuccessful(); return value }
+        finally { db.endTransaction() }
+    }
+    internal fun create(start: Long, ftpAtStart:Int=0): Long = tx { db ->
+        val values = android.content.ContentValues().apply {
+            put("ftpAtStart",ftpAtStart.coerceAtLeast(0))
+            put("start",start); put("last",start); put("lapStart",start); put("state","recording")
+        }
+        val id = db.insertOrThrow("rides", null, values)
+        db.execSQL("INSERT INTO events VALUES(?,?,1)", arrayOf(id,start))
+        id
+    }
+    internal fun demoRideId(key: String): Long? = readableDatabase.rawQuery(
+        "SELECT id FROM rides WHERE demoKey=? AND isSimulated=1 AND state='saved'", arrayOf(key)
+    ).use { c -> if(c.moveToFirst()) c.getLong(0) else null }
+
+    /** One transaction and one prepared sample statement; never enters the recorder's recovery flow. */
+    internal fun importDemo(demo: DemoRideData): Long = tx { db ->
+        db.rawQuery("SELECT id FROM rides WHERE demoKey=?",arrayOf(demo.key)).use { c ->
+            if(c.moveToFirst()) return@tx c.getLong(0)
+        }
+        require(demo.samples.isNotEmpty() && demo.endMs>demo.startMs && demo.laps.isNotEmpty())
+        val power=demo.samples.mapNotNull { it.power }
+        val heart=demo.samples.mapNotNull { it.hr }
+        val lastLap=demo.laps.last()
+        val values=android.content.ContentValues().apply {
+            put("start",demo.startMs);put("last",demo.endMs);put("elapsed",demo.endMs-demo.startMs)
+            put("active",demo.activeSeconds*1000);put("distance",demo.distanceM);put("ascent",demo.ascentM)
+            put("segment",demo.samples.last().segment);put("lap",lastLap.number);put("lapStart",lastLap.startMs)
+            put("lapElapsed",lastLap.elapsedSec*1000);put("lapActive",lastLap.movingSec*1000);put("lapDistance",lastLap.distanceM)
+            put("state","saved");put("powerSum",power.sumOf { it.toLong() });put("powerN",power.size)
+            power.maxOrNull()?.let { put("powerMax",it) }
+            put("hrSum",heart.sumOf { it.toLong() });put("hrN",heart.size);heart.maxOrNull()?.let { put("hrMax",it) }
+            demo.samples.mapNotNull { it.speedKmh }.maxOrNull()?.let { put("speedMax",it) }
+            put("isSimulated",1);put("title",demo.title);put("demoKey",demo.key)
+        }
+        val id=db.insertOrThrow("rides",null,values)
+        db.compileStatement(sampleInsert).use { statement ->
+            demo.samples.forEach { s ->
+                statement.clearBindings()
+                val row=arrayOf<Any?>(id,s.timeMs,s.elapsedSec,s.distanceM,s.speedKmh,s.grade,s.altitudeM,s.power,s.cadence,s.hr,
+                    s.lat,s.lon,s.segment,s.pressureHpa,s.temperatureC,s.weatherPressureHpa,s.windSpeedMps,s.windFromDegrees,
+                    s.weatherCode,s.weatherTimeMs,s.headingDeg,s.headwindMps,s.estimatedPowerW,s.weatherSource,s.weatherText)
+                row.forEachIndexed { i,value -> when(value) {
+                    null -> statement.bindNull(i+1)
+                    is Double -> statement.bindDouble(i+1,value)
+                    is Number -> statement.bindLong(i+1,value.toLong())
+                    is String -> statement.bindString(i+1,value)
+                    else -> error("Unsupported demo value")
+                } }
+                statement.executeInsert()
+            }
+        }
+        demo.events.forEach { event -> db.execSQL("INSERT INTO events VALUES(?,?,?)",arrayOf(id,event.timeMs,if(event.running) 1 else 0)) }
+        demo.laps.forEach { lap -> db.execSQL("INSERT INTO laps VALUES(?,?,?,?,?,?,?)",
+            arrayOf(id,lap.number,lap.startMs,lap.endMs,lap.distanceM,lap.elapsedSec,lap.movingSec)) }
+        val p=demo.profile
+        val physics=org.json.JSONObject().put("rider",p.riderMassKg).put("bike",p.bikeMassKg).put("cda",p.cdaM2)
+            .put("crr",p.rollingCoefficient).put("efficiency",p.driveEfficiency).toString()
+        db.execSQL("INSERT INTO ride_context(ride,physics) VALUES(?,?)",arrayOf(id,physics))
+        id
+    }
+    internal fun interrupted(): Checkpoint? {
+        val sql = """SELECT id,start,last,elapsed,active,distance,ascent,segment,lap,lapStart,lapElapsed,lapActive,lapDistance,state
+            FROM rides WHERE state <> 'saved' AND isSimulated=0 ORDER BY id DESC LIMIT 1"""
+        return readableDatabase.rawQuery(sql,null).use { c ->
+            if(!c.moveToFirst()) null else Checkpoint(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),
+                c.getLong(4),c.getDouble(5),c.getDouble(6),c.getInt(7),c.getInt(8),c.getLong(9),
+                c.getLong(10),c.getLong(11),c.getDouble(12),c.getString(13))
+        }
+    }
+    internal fun save(c: Checkpoint, sample: Sample? = null, event: RideEvent? = null, lap: Lap? = null) {
+        tx { db ->
+            db.execSQL("""UPDATE rides SET last=?,elapsed=?,active=?,distance=?,ascent=?,segment=?,lap=?,
+                lapStart=?,lapElapsed=?,lapActive=?,lapDistance=?,state=? WHERE id=?""",
+                arrayOf(c.last,c.elapsedMs,c.activeMs,c.distance,c.ascent,c.segment,c.lapNumber,c.lapStart,
+                    c.lapElapsed,c.lapActive,c.lapDistance,c.state,c.id))
+            if(sample != null) {
+                val s=sample
+                db.execSQL(sampleInsert,
+                    arrayOf(c.id,s.timeMs,s.elapsedSec,s.distanceM,s.speedKmh,s.grade,s.altitudeM,s.power,s.cadence,s.hr,s.lat,s.lon,s.segment,
+                        s.pressureHpa,s.temperatureC,s.weatherPressureHpa,s.windSpeedMps,s.windFromDegrees,s.weatherCode,
+                        s.weatherTimeMs,s.headingDeg,s.headwindMps,s.estimatedPowerW,s.weatherSource,s.weatherText))
+                db.execSQL("""UPDATE rides SET powerSum=powerSum+IFNULL(?1,0),powerN=powerN+(?1 IS NOT NULL),
+                    powerMax=CASE WHEN ?1 IS NOT NULL AND (powerMax IS NULL OR ?1>powerMax) THEN ?1 ELSE powerMax END,
+                    hrSum=hrSum+IFNULL(?2,0),hrN=hrN+(?2 IS NOT NULL),
+                    hrMax=CASE WHEN ?2 IS NOT NULL AND (hrMax IS NULL OR ?2>hrMax) THEN ?2 ELSE hrMax END,
+                    speedMax=CASE WHEN ?3 IS NOT NULL AND (speedMax IS NULL OR ?3>speedMax) THEN ?3 ELSE speedMax END
+                    WHERE id=?4""", arrayOf(s.power,s.hr,s.speedKmh,c.id))
+            }
+            if(event != null) db.execSQL("INSERT INTO events VALUES(?,?,?)", arrayOf(c.id,event.timeMs,if(event.running) 1 else 0))
+            if(lap != null) db.execSQL("INSERT INTO laps VALUES(?,?,?,?,?,?,?)",
+                arrayOf(c.id,lap.number,lap.startMs,lap.endMs,lap.distanceM,lap.elapsedSec,lap.movingSec))
+        }
+    }
+
+    private val columns = """id,start,last,elapsed/1000,active/1000,distance,ascent,1.0*powerSum/NULLIF(powerN,0),
+        powerMax,1.0*hrSum/NULLIF(hrN,0),hrMax,speedMax,state,active,isSimulated,title,ftpAtStart,energyKcal"""
+    private fun Cursor.rideRow() = Ride(getLong(0),getLong(1),if(getString(12)=="saved") getLong(2) else null,
+        getLong(3),getLong(4),getDouble(5),getDouble(6),doubleOrNull(7),intOrNull(8),doubleOrNull(9),
+        intOrNull(10),doubleOrNull(11),getString(12),getLong(13),getInt(14)!=0,getString(15),intOrNull(16),doubleOrNull(17))
+    fun history(): List<Ride> = readableDatabase.rawQuery(
+        "SELECT $columns FROM rides WHERE state='saved' ORDER BY start DESC,id DESC",null
+    ).use { c -> buildList { while(c.moveToNext()) add(c.rideRow()) } }
+    /** Saved rides are immutable. A negative cache entry records that the ride lacks adjacent power readings. */
+    internal fun energyForSavedRide(id:Long):Double? {
+        val db=readableDatabase
+        db.rawQuery("SELECT energyKcal,powerN FROM rides WHERE id=? AND state='saved' AND isSimulated=0",arrayOf(id.toString())).use { c ->
+            if(!c.moveToFirst() || c.getLong(1)<2) return null
+            c.doubleOrNull(0)?.let { return it.takeIf { value -> value>=0.0 } }
+        }
+        val estimate=db.rawQuery("SELECT time,elapsed,segment,power FROM samples WHERE ride=? ORDER BY time,rowid",arrayOf(id.toString())).use { c ->
+            val readings=sequence {
+                while(c.moveToNext()) yield(PowerObservation(c.getLong(0),c.getLong(1),c.getInt(2),c.intOrNull(3)))
+            }
+            energyFromObservations(readings)?.kcal
+        }
+        db.execSQL("UPDATE rides SET energyKcal=? WHERE id=? AND state='saved' AND energyKcal IS NULL",arrayOf(estimate ?: -1.0,id))
+        return estimate
+    }
+    fun ride(id: Long): Ride? = readableDatabase.rawQuery("SELECT $columns FROM rides WHERE id=?", arrayOf(id.toString()))
+        .use { c -> if(c.moveToFirst()) c.rideRow() else null }
+    internal fun setRideTitle(id: Long, title: String?) {
+        val clean = title?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
+        val values = android.content.ContentValues().apply {
+            if (clean == null) putNull("title") else put("title", clean)
+        }
+        writableDatabase.update("rides", values, "id=? AND state='saved'", arrayOf(id.toString()))
+    }
+    internal fun saveBattery(id: Long, sample: BatterySample) {
+        val values = android.content.ContentValues().apply {
+            put("ride", id); put("time", sample.timeMs); put("rideElapsed", sample.rideElapsedMs)
+            put("monotonic", sample.monotonicMs); put("session", sample.session)
+            put("level", sample.levelPercent); put("temperature", sample.temperatureC)
+            put("plugged", sample.plugged?.let { if(it) 1 else 0 })
+            put("charging", sample.charging?.let { if(it) 1 else 0 })
+            put("screenOn", if(sample.screenOn) 1 else 0); put("powerSave", if(sample.powerSave) 1 else 0)
+            put("currentMa", sample.currentMa)
+        }
+        writableDatabase.insertOrThrow("ride_battery", null, values)
+    }
+    fun batterySamples(id: Long): List<BatterySample> = readableDatabase.rawQuery(
+        "SELECT time,rideElapsed,monotonic,session,level,temperature,plugged,charging,screenOn,powerSave,currentMa FROM ride_battery WHERE ride=? ORDER BY rideElapsed,rowid",
+        arrayOf(id.toString())
+    ).use { c -> buildList { while(c.moveToNext()) add(BatterySample(
+        c.getLong(0), c.getLong(1), c.getLong(2), c.getString(3), c.intOrNull(4), c.doubleOrNull(5),
+        c.intOrNull(6)?.let { it != 0 }, c.intOrNull(7)?.let { it != 0 }, c.getInt(8) != 0,
+        c.getInt(9) != 0, c.doubleOrNull(10))) } }
+    /** One ordered scan, keeping only one ride's minute-scale samples in memory. Run on IO. */
+    internal fun savedBatterySummaries():Map<Long,BatterySummary> = readableDatabase.rawQuery(
+        """SELECT b.ride,b.time,b.rideElapsed,b.monotonic,b.session,b.level,b.temperature,
+            b.plugged,b.charging,b.screenOn,b.powerSave,b.currentMa
+            FROM ride_battery b JOIN rides r ON b.ride=r.id
+            WHERE r.state='saved' AND r.isSimulated=0 ORDER BY b.ride,b.rideElapsed,b.rowid""",null
+    ).use { c ->
+        val result=linkedMapOf<Long,BatterySummary>();val points=mutableListOf<BatterySample>();var id:Long?=null
+        fun finish() {id?.let {result[it]=summarizeBattery(points)};points.clear()}
+        while(c.moveToNext()) {
+            val next=c.getLong(0)
+            if(id!=next) {finish();id=next}
+            points.add(BatterySample(c.getLong(1),c.getLong(2),c.getLong(3),c.getString(4),c.intOrNull(5),
+                c.doubleOrNull(6),c.intOrNull(7)?.let {it!=0},c.intOrNull(8)?.let {it!=0},
+                c.getInt(9)!=0,c.getInt(10)!=0,c.doubleOrNull(11)))
+        }
+        finish();result
+    }
+    /** Incremental viewport feed. Use the existing ride/time index and rowid to break ties. */
+    internal fun routeUpdates(id: Long, time: Long, row: Long): String {
+        val query = """SELECT time,rowid,segment,lat,lon FROM samples
+            WHERE ride=? AND time>=? AND rowid>? ORDER BY time,rowid LIMIT 1200"""
+        return readableDatabase.rawQuery(query, arrayOf(id.toString(), time.toString(), row.toString())).use { c ->
+            val batch = org.json.JSONArray()
+            while (c.moveToNext()) {
+                val lat = c.doubleOrNull(3)
+                val lon = c.doubleOrNull(4)
+                val fix = org.json.JSONArray().put(c.getLong(0)).put(c.getLong(1)).put(c.getInt(2))
+                if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) {
+                    fix.put(lat).put(lon)
+                } else if (lat != null || lon != null) {
+                    // An invalid fix breaks the route. A three-item row is only an empty recorder slot.
+                    fix.put(org.json.JSONObject.NULL)
+                }
+                batch.put(fix)
+            }
+            batch.toString()
+        }
+    }
+    fun samples(id: Long): List<Sample> = readableDatabase.rawQuery(
+        """SELECT time,elapsed,distance,speed,grade,alt,power,cadence,hr,lat,lon,segment,pressure,temperature,weatherPressure,
+            windSpeed,windFrom,weatherCode,weatherTime,heading,headwind,estimatedPower,
+            CASE WHEN weatherSource='' THEN CASE WHEN weatherTime IS NULL THEN NULL
+                WHEN (SELECT isSimulated FROM rides WHERE id=?1)=1 THEN '模拟天气' ELSE 'Open-Meteo' END
+                ELSE weatherSource END,weatherText
+            FROM samples WHERE ride=?1 ORDER BY time,rowid""", arrayOf(id.toString())
+    ).use { c -> buildList {
+        while(c.moveToNext()) add(Sample(c.getLong(0),c.getLong(1),c.getDouble(2),c.doubleOrNull(3),c.doubleOrNull(4),
+            c.doubleOrNull(5),c.intOrNull(6),c.intOrNull(7),c.intOrNull(8),c.doubleOrNull(9),c.doubleOrNull(10),c.getInt(11),
+            c.doubleOrNull(12),c.doubleOrNull(13),c.doubleOrNull(14),c.doubleOrNull(15),c.doubleOrNull(16),c.intOrNull(17),
+            if(c.isNull(18)) null else c.getLong(18),c.doubleOrNull(19),c.doubleOrNull(20),c.doubleOrNull(21),c.getString(22),c.getString(23)))
+    } }
+    fun laps(id: Long): List<Lap> = readableDatabase.rawQuery(
+        "SELECT number,start,end,distance,elapsed,active FROM laps WHERE ride=? ORDER BY number", arrayOf(id.toString())
+    ).use { c -> buildList {
+        while(c.moveToNext()) add(Lap(c.getInt(0),c.getLong(1),c.getLong(2),c.getDouble(3),c.getLong(4),c.getLong(5)))
+    } }
+    fun events(id: Long): List<RideEvent> = readableDatabase.rawQuery(
+        "SELECT time,running FROM events WHERE ride=? ORDER BY time,rowid", arrayOf(id.toString())
+    ).use { c -> buildList { while(c.moveToNext()) add(RideEvent(c.getLong(0),c.getInt(1)!=0)) } }
+    internal fun savePhysicsProfile(id:Long,profile:RiderPhysicsProfile?) {
+        val values=android.content.ContentValues().apply {
+            put("ride",id)
+            if(profile==null) putNull("physics") else put("physics",org.json.JSONObject()
+                .put("rider",profile.riderMassKg).put("bike",profile.bikeMassKg).put("cda",profile.cdaM2)
+                .put("crr",profile.rollingCoefficient).put("efficiency",profile.driveEfficiency).toString())
+        }
+        writableDatabase.insertWithOnConflict("ride_context",null,values,SQLiteDatabase.CONFLICT_REPLACE)
+    }
+    internal fun physicsProfile(id:Long):RiderPhysicsProfile? = readableDatabase.rawQuery(
+        "SELECT physics FROM ride_context WHERE ride=?",arrayOf(id.toString())).use { c ->
+        if(!c.moveToFirst() || c.isNull(0)) null else runCatching {
+            val p=org.json.JSONObject(c.getString(0))
+            RiderPhysicsProfile(p.getDouble("rider"),p.getDouble("bike"),p.getDouble("cda"),p.getDouble("crr"),p.getDouble("efficiency"))
+        }.getOrNull()
+    }
+    internal fun rideTotals(id: Long): RideTotals = readableDatabase.rawQuery(
+        "SELECT powerSum,powerN,hrSum,hrN,powerMax,speedMax FROM rides WHERE id=?", arrayOf(id.toString())
+    ).use { c ->
+        if (c.moveToFirst()) RideTotals(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),c.intOrNull(4),c.doubleOrNull(5))
+        else RideTotals()
+    }
+
+    internal fun restoreTrends(c: Checkpoint): RideTrends {
+        val trends = RideTrends()
+        val endSecond = c.elapsedMs / 1000
+        val fromMs = c.start + maxOf(0L,endSecond-59) * 1000
+        val sql = """SELECT time,power,speed,0 FROM samples WHERE ride=? AND time BETWEEN ? AND ?
+            UNION ALL SELECT time,NULL,NULL,1 FROM events WHERE ride=? AND time BETWEEN ? AND ? AND running=0
+            ORDER BY 1,4"""
+        val args = arrayOf(c.id.toString(),fromMs.toString(),c.last.toString())
+        readableDatabase.rawQuery(sql,args + args).use { row ->
+            while(row.moveToNext()) {
+                val second = (row.getLong(0) - c.start) / 1000
+                if(row.getInt(3)==1) trends.pauseAt(second)
+                else trends.record(second,row.intOrNull(1),row.doubleOrNull(2))
+            }
+        }
+        trends.advance(endSecond)
+        return trends
+    }
+
+    internal fun lapSums(c: Checkpoint): LongArray = readableDatabase.rawQuery(
+        "SELECT sum(power),count(power),sum(hr),count(hr) FROM samples WHERE ride=? AND time>=?",
+        arrayOf(c.id.toString(), (c.lapStart + if(c.lapNumber==1) 0L else 1L).toString())
+    ).use { row -> row.moveToFirst(); LongArray(4){row.getLong(it)} }
+    fun delete(id: Long) { writableDatabase.delete("rides","id=?",arrayOf(id.toString())) }
+}
