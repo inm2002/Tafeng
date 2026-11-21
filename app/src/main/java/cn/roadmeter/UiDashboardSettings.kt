@@ -61,7 +61,7 @@ internal fun DashboardLayoutSettings(prefs: SharedPreferences) {
 }
 
 @Composable
-private fun DashboardLayoutEditor(prefs: SharedPreferences, onSaved: (Int) -> Unit, close: () -> Unit) {
+internal fun DashboardLayoutEditor(prefs: SharedPreferences, onSaved: (Int) -> Unit, close: () -> Unit) {
     val originalCsv = rememberSaveable { normalizedDashboardFields(prefs.getString(FieldsKey, null)).joinToString(",") }
     val originalCount = rememberSaveable { overviewCount(prefs) }
     var count by rememberSaveable { mutableIntStateOf(originalCount) }

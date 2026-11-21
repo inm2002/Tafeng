@@ -21,7 +21,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** A local, immutable illustration. It never reaches Engine, Store, or a sensor API. */
-private val layoutExample = Live(
+internal val layoutExample = Live(
     state = "recording", elapsedSec = 3720, movingSec = 3570,
     distanceM = 28_650.0, ascentM = 386.0, speedKmh = 31.4, grade = 3.6, altitudeM = 248.0,
     power = 216, power3s = 212, cadence = 89, hr = 152, lapNumber = 2,

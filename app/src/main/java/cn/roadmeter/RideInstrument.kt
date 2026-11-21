@@ -113,7 +113,7 @@ internal fun powerZone(pct:Double) = listOf(55,75,90,105,120,150).count { pct>it
     }
 }
 
-@Composable private fun Dial(value:Double?,digits:Int,unit:String,low:Double,high:Double,tone:Color,modifier:Modifier) {
+@Composable internal fun Dial(value:Double?,digits:Int,unit:String,low:Double,high:Double,tone:Color,modifier:Modifier) {
     BoxWithConstraints(modifier,contentAlignment=Alignment.Center) {
         val height=maxHeight.value
         val label=decimal(value,digits)

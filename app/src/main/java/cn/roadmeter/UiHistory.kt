@@ -45,42 +45,6 @@ import kotlinx.coroutines.withContext
         RoadChevron(rc.muted,Modifier.size(20.dp).rotate(-90f))
     }
 }
-@Composable internal fun HistoryScreen(rides:List<Ride>,open:(Long)->Unit,onDemo:(()->Unit)?=null,loaded:Boolean=true) {
-    val real=remember(rides) { rides.filterNot { it.isSimulated } }
-    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        item(key="historyTitle",contentType="header") {
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { Head("骑行历史") }
-            }
-        }
-        if(!loaded) item(key="loading") { Label("正在读取骑行记录…") }
-        else if(real.isEmpty()) item(key="historyEmpty",contentType="empty") { Panel {
-            RoadSymbol(RoadIcon.Route,rc.green,Modifier.size(32.dp))
-            Section("从一次出发开始")
-            Label("保存骑行后，路线与每一次进步都会留在这里。")
-            if(onDemo!=null) TextButton(onClick=onDemo,shape=RoadShape.control) {Text("查看示例活动")}
-        } }
-        else {
-            if(real.isNotEmpty())item(key="historyTotals",contentType="summary") {
-                val distance = remember(real) { real.sumOf { it.distanceM } }
-                val active = remember(real) { real.sumOf { it.movingSec } }
-                Panel {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Caption("骑行积累", 15, rc.ink, bold = true)
-                        Spacer(Modifier.weight(1f))
-                        Caption("${real.size} 次骑行", 12, rc.muted)
-                    }
-                    Row(horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-                        SlimStat("累计距离",decimal(distance/1000),"km",Modifier.weight(1f))
-                        SlimStat("累计计时",clockText(active),"",Modifier.weight(1f))
-                    }
-                }
-            }
-            items(real,key={it.id},contentType={"ride"}) { r -> RideRow(r){open(r.id)} }
-        }
-    }
-}
-
 @Composable internal fun HistoryDetail(store: Store, id: Long, ftp: Int, onBack: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit,
                                       onChanged:()->Unit={},summary:Ride?=null) {
     var review by remember(id) { mutableStateOf<TrainingReview?>(null) }

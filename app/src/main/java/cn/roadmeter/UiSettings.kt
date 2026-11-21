@@ -13,19 +13,18 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private enum class SettingsArea(val title:String,val icon:RoadIcon) {
-    Ride("骑行与显示",RoadIcon.Speed),
-    Voice("语音播报",RoadIcon.Play),
-    Rider("骑手与训练",RoadIcon.Heart),
-    Map("地图与环境",RoadIcon.Route),
-    Support("手机与帮助",RoadIcon.Battery),
-    About("关于踏风",RoadIcon.Info)
+internal enum class SettingsArea(val title:String) {
+    Ride("骑行与显示"),
+    Voice("语音播报"),
+    Rider("骑手与训练"),
+    Map("地图与环境"),
+    Support("手机与帮助"),
+    About("关于踏风")
 }
 
 @Composable internal fun Settings(p:SharedPreferences,onGnss:()->Unit,onMaps:()->Unit,onProfile:()->Unit,
@@ -41,35 +40,7 @@ private enum class SettingsArea(val title:String,val icon:RoadIcon) {
     BackHandler(enabled=current!=null) {area=null}
     if(current==null) {
         pageStates.SaveableStateProvider("index") {
-            Page {
-                Head("设置")
-                val columns=if(LocalConfiguration.current.screenWidthDp>=600) 2 else 1
-                val groups=SettingsArea.entries.chunked(columns)
-                Column(Modifier.fillMaxWidth().clip(RoadShape.card).background(rc.surface)) {
-                    groups.forEachIndexed {index,group ->
-                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-                            group.forEachIndexed {position,item ->
-                                if(position>0) VerticalDivider(color=rc.line)
-                                val summary=when(item) {
-                                    SettingsArea.Ride -> "码表布局、自动暂停与免打扰"
-                                    SettingsArea.Voice -> {
-                                        val meters=readVoiceDistanceMeters(p)
-                                        if(meters==0) "播报已关闭 · 管理声音" else voiceDistanceLabel(meters)+"播报"
-                                    }
-                                    SettingsArea.Rider -> "骑手资料、车辆与功率分区"
-                                    SettingsArea.Map -> "离线地图、卫星与天气"
-                                    SettingsArea.Support -> "手机能力、电量与问题反馈"
-                                    SettingsArea.About -> "应用版本、开发者与开源许可"
-                                }
-                                Box(Modifier.weight(1f)) {
-                                    SettingLink(item.title,summary,{area=item},item.icon,compact=columns==2)
-                                }
-                            }
-                        }
-                        if(index<groups.lastIndex) HorizontalDivider(Modifier.padding(start=if(columns==1) 68.dp else 16.dp),color=rc.line)
-                    }
-                }
-            }
+            SettingsIndex(p) { area = it }
         }
         return
     }
