@@ -4,7 +4,7 @@ html,body { margin:0; height:100%; overflow:hidden; font-family:Roboto,"Noto San
 button { -webkit-tap-highlight-color:transparent; box-sizing:border-box; min-height:46px; border:0; border-radius:14px; padding:0 14px; background:var(--surface); color:var(--ink); font:600 13px Roboto,sans-serif; cursor:pointer; }
 button:active { opacity:.75; }
 button:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
-#tools { position:absolute; z-index:800; right:12px; top:12px; display:flex; gap:8px; }
+#tools { position:fixed; z-index:800; right:12px; top:12px; display:flex; gap:8px; }
 #tools button,.map-actions button { box-shadow:0 3px 14px #203b3422; border:1px solid #ffffff60; }
 #source { position:absolute; z-index:700; top:16px; left:12px; max-width:calc(100% - 112px); padding:7px 10px; border-radius:9px; background:var(--surface); color:var(--accent); font-size:11px; font-weight:600; pointer-events:none; box-shadow:0 2px 8px #203b3415; }
 #source:empty { display:none; }
@@ -163,6 +163,8 @@ button:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
 .sheet-map #creditText { max-height:calc(var(--map-visible-height) - 146px); }
 .full.sheet-map .leaflet-control-zoom,.sheet-map.sheet-compact .leaflet-control-zoom { display:none; }
 .full.sheet-map .map-actions,.sheet-map.sheet-compact .map-actions { bottom:calc(var(--map-obscured-bottom) + 30px); }
+.full.sheet-map #tools { position:static; }
+.full.sheet-map .map-actions { bottom:calc(var(--map-obscured-bottom) + clamp(0px, var(--map-visible-height) - 100px, 30px)); }
 .sheet-map.sheet-compact #follow { bottom:calc(var(--map-obscured-bottom) + 30px);right:64px; }
 .sheet-map.sheet-compact #message { padding:8px 10px;font-size:11px;max-height:calc(var(--map-visible-height) - 80px);overflow:auto; }
 .sheet-map.sheet-hidden #tools,.sheet-map.sheet-hidden #follow,.sheet-map.sheet-hidden .map-actions,

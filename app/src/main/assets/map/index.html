@@ -5,9 +5,12 @@
 <title>路线地图</title><link rel="stylesheet" href="leaflet.css"><link rel="stylesheet" href="maplibre-gl.css"><link rel="stylesheet" href="ride.css">
 </head><body>
 <div id="map" aria-label="骑行路线地图"></div>
-<div id="tools"><button id="layers" aria-label="选择地图图层" title="地图图层" aria-haspopup="dialog" aria-expanded="false"><canvas id="layerIcon" class="layer-icon" width="24" height="24" aria-hidden="true"></canvas></button></div>
 <select id="roads" hidden><option value="vector">标准地图</option><option value="cycle">骑行地图</option><option value="street">基础地图</option><option value="offline">按位置选择地区</option></select>
-<div class="map-actions"><button id="fit" aria-label="查看全程" title="查看全程"><span class="fit-icon" aria-hidden="true"></span></button></div><button id="follow" aria-label="跟随位置" title="跟随位置" hidden><span class="locate-icon" aria-hidden="true"></span></button>
+<div class="map-actions">
+    <div id="tools"><button id="layers" aria-label="选择地图图层" title="地图图层" aria-haspopup="dialog" aria-expanded="false"><canvas id="layerIcon" class="layer-icon" width="24" height="24" aria-hidden="true"></canvas></button></div>
+    <button id="fit" aria-label="查看全程" title="查看全程"><span class="fit-icon" aria-hidden="true"></span></button>
+</div>
+<button id="follow" aria-label="跟随位置" title="跟随位置" hidden><span class="locate-icon" aria-hidden="true"></span></button>
 <div id="source"></div>
 <div id="legend" hidden><strong id="legendTitle"></strong><div class="ramp"></div><div class="range"><span id="legendLow"></span><span id="legendHigh"></span></div></div>
 <div id="message" role="status" hidden><span id="status"></span><button id="retry" hidden>重试</button></div>

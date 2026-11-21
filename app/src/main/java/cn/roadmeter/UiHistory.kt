@@ -214,7 +214,9 @@ import kotlinx.coroutines.withContext
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
         HistoryMapSheet(ride.id,data.route.isNotEmpty(),listState,initialTab==1,!showReplay && !fullscreenVisible && focusName.isEmpty(),map={obscured,mapActive->
-            Box(Modifier.fillMaxSize()) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                // Leave the right-hand map controls a clear hit area on short landscape maps.
+                val exportEndPadding = if (maxHeight * (1f - obscured) < 200.dp) 68.dp else 16.dp
                 MapSurface("full",data.route,Modifier.fillMaxSize(),samples=data.samples,
                     active=mapActive,interactive=true,bottomObscuredFraction=obscured)
                 Surface(Modifier.align(Alignment.TopStart).padding(16.dp),shape=RoadShape.control,
@@ -226,7 +228,7 @@ import kotlinx.coroutines.withContext
                         Text("播放轨迹",color=rc.ink,fontSize=13.sp,fontWeight=FontWeight.SemiBold)
                     }
                 }
-                if(hasCourse) Surface(Modifier.align(Alignment.TopEnd).padding(16.dp),shape=RoadShape.control,
+                if(hasCourse) Surface(Modifier.align(Alignment.TopEnd).padding(top=16.dp,end=exportEndPadding),shape=RoadShape.control,
                     color=rc.surface.copy(alpha=.96f),shadowElevation=1.dp) {
                     CourseFileMenu(courseTitle,exportGpx) {recordedCourse()}
                 }
