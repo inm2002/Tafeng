@@ -260,44 +260,37 @@ import java.util.Locale
     }
 }
 
-@Composable private fun HomeWeather(readings:HomeWeatherDisplay, open: () -> Unit) {
+@Composable private fun HomeWeather(readings:HomeWeatherDisplay,open:()->Unit) {
     ObserveUiComposition("home_weather")
     val fetched=readings.weatherFetchedAt
-    if(fetched==null && readings.lastWeatherTime==null && readings.weatherQuotaNotice==null) {
-        Row(Modifier.fillMaxWidth().clickable(role=Role.Button,onClick=open).heightIn(min=48.dp),
-            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth().clickable(role=Role.Button,onClick=open).padding(vertical=7.dp),
+        verticalArrangement=Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min=36.dp),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             RoadSymbol(RoadIcon.Cloud,fieldMuted,Modifier.size(20.dp))
-            Text("骑行天气",fontSize=14.sp,color=fieldInk,fontWeight=FontWeight.Medium)
-            Text(readings.weatherStatus,Modifier.weight(1f),fontSize=12.sp,color=fieldMuted,maxLines=2,overflow=TextOverflow.Ellipsis)
+            Column(Modifier.weight(1f)) {
+                Text(readings.weatherPlace ?: "骑行天气",color=fieldInk,fontSize=14.sp,fontWeight=FontWeight.Medium,
+                    maxLines=2,overflow=TextOverflow.Ellipsis)
+                val subtitle=when {
+                    readings.lastWeatherTime!=null -> "上次天气 · "+dateText(readings.lastWeatherTime,"M/d HH:mm")
+                    fetched==null -> readings.weatherStatus
+                    else -> listOfNotNull(readings.weatherCondition,readings.windSpeed?.let {
+                        (homeWindFrom(readings.windFrom) ?: "风速")+" "+decimal(it)+" m/s"
+                    }).joinToString("  ·  ")
+                }
+                if(subtitle.isNotBlank()) Text(subtitle,color=fieldMuted,fontSize=12.sp)
+            }
+            if(readings.lastWeatherTime==null && readings.temperature!=null) {
+                Text(decimal(readings.temperature,0)+"°C",color=fieldInk,fontSize=19.sp,fontWeight=FontWeight.SemiBold)
+            }
             RoadSymbol(RoadIcon.ChevronRight,fieldMuted,Modifier.size(16.dp))
         }
-        return
-    }
-    Column(Modifier.fillMaxWidth().clip(RoadShape.card).background(rc.surface).clickable(role=Role.Button,onClick=open)
-        .padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            HomeGlyph("weather",rc.green,Modifier.size(22.dp))
-            val title=readings.weatherPlace ?: "骑行天气"
-            Text(readings.weatherCondition?.let {"$title · $it"} ?: title,Modifier.weight(1f),fontSize=13.sp,fontWeight=FontWeight.Medium,
-                color=rc.ink,maxLines=2,overflow=TextOverflow.Ellipsis)
-            HomeGlyph("next",rc.muted,Modifier.size(18.dp))
-        }
-        if(readings.lastWeatherTime!=null) {
-            Text("上次天气 · "+dateText(readings.lastWeatherTime,"M月d日 HH:mm"),color=rc.ink,fontSize=15.sp,fontWeight=FontWeight.Medium)
-        } else if(fetched!=null) {
-            Row(horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-                HomeStat("气温",decimal(readings.temperature,0),"°C",Modifier.weight(1f))
-                HomeStat(homeWindFrom(readings.windFrom) ?: "风速",decimal(readings.windSpeed),"m/s",Modifier.weight(1f))
-            }
-        }
-        val status=if(fetched!=null && readings.lastWeatherTime==null)
-            readings.weatherStatus+" · "+dateText(fetched,if(readings.weatherOlderThanDay)"M/d HH:mm" else "HH:mm")+" 更新"
-        else readings.weatherStatus
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            Text(status,Modifier.weight(1f),fontSize=12.sp,color=rc.muted,lineHeight=18.sp)
+        if(fetched!=null) Row(Modifier.fillMaxWidth().padding(start=28.dp),verticalAlignment=Alignment.CenterVertically) {
+            Text(dateText(fetched,if(readings.weatherOlderThanDay)"M/d HH:mm" else "HH:mm")+" 更新",Modifier.weight(1f),
+                color=fieldMuted,fontSize=11.sp)
             readings.weatherSource?.let {WeatherProviderCredit(it)}
         }
-        readings.weatherQuotaNotice?.let {notice -> Text(notice,fontSize=12.sp,color=rc.warning,lineHeight=18.sp)}
+        readings.weatherQuotaNotice?.let {Text(it,color=rc.warning,fontSize=12.sp)}
     }
 }
 

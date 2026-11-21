@@ -101,7 +101,7 @@ private fun readStamp(store:Store, id:Long):List<List<RoutePoint>> {
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             Text(rideDisplayTitle(ride),color=fieldInk,fontWeight=FontWeight.SemiBold,fontSize=16.sp,
                 maxLines=2,overflow=TextOverflow.Ellipsis)
-            val note = kcal?.let { "  ·  ${decimal(it,0)} kcal" }
+            val note = kcal?.takeIf { it >= 1.0 }?.let { "  ·  ${decimal(it,0)} kcal" }
                 ?: ride.avgPower?.let { "  ·  ${decimal(it,0)} W" }.orEmpty()
             Text(dateText(ride.startMs,"M/d HH:mm")+note,color=fieldMuted,fontSize=12.sp)
         }
