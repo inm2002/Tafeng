@@ -17,7 +17,7 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.*
 
-internal data class Readout(val name:String,val value:String,val unit:String,val icon:String,val note:String="")
+private data class Readout(val name:String,val value:String,val unit:String,val icon:String,val note:String="")
 private fun withValue(label:String, value:Number?, unit:String="", digits:Int=0):String =
     value?.let { label+" "+decimal(it.toDouble(),digits)+unit } ?: ""
 
@@ -37,7 +37,8 @@ internal fun rideReadoutColumns(fieldCount:Int,wide:Boolean,width:Dp,height:Dp,f
     return if(threeDownRow>=rideReadoutRowHeight(fontScale).value && threeDownSize>threeAcrossSize*1.1f) 2 else 3
 }
 
-internal fun rideReadoutValues(l: Live, page: Int, overview: List<String>): List<Readout> {
+@Composable internal fun RideReadouts(l:Live,page:Int,modifier:Modifier,wide:Boolean,overview:List<String>,
+    onReadoutClick:((Int)->Unit)?=null,selectedReadout:Int?=null) {
     val heart=Readout("心率",l.hr?.toString() ?: "—","bpm","heart",withValue("平均",l.rideAvgHr))
     val cadence=Readout("踏频",l.cadence?.toString() ?: "—","rpm","crank")
     val grade=Readout("坡度",gradeText(l.grade),"%","grade")
@@ -47,7 +48,7 @@ internal fun rideReadoutValues(l: Live, page: Int, overview: List<String>): List
     val altitude=Readout(heightLabel,decimal(l.altitudeM,0),"m","mountain")
     val ascent=Readout("累计爬升",decimal(l.ascentM,0),"m","ascent")
     val power=Readout("3 秒功率",l.power3s?.toString() ?: "—","W","bolt",withValue("平均",l.rideAvgPower))
-    return when(page) {
+    val fields=when(page) {
         1->listOf(heart,cadence,speed,Readout("本圈距离",decimal(l.lapDistanceM/1000,2),"km","distance"),
             Readout("本圈均心率",decimal(l.lapAvgHr,0),"bpm","heart"),
             Readout("峰值功率",l.powerMax?.toString() ?: "—","W","bolt"))
@@ -76,11 +77,6 @@ internal fun rideReadoutValues(l: Live, page: Int, overview: List<String>): List
             }
         }
     }
-}
-
-@Composable internal fun RideReadouts(l:Live,page:Int,modifier:Modifier,wide:Boolean,overview:List<String>,
-    onReadoutClick:((Int)->Unit)?=null,selectedReadout:Int?=null) {
-    val fields = rideReadoutValues(l, page, overview)
     BoxWithConstraints(modifier.clip(RoadShape.control).background(rc.surface).border(1.dp,rc.line,RoadShape.control)) {
         val density=LocalDensity.current
         val scale=density.fontScale

@@ -232,21 +232,21 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
                                 summary=remember(history,visibleId) {history.firstOrNull { it.id==visibleId }})
                         } else pageStates.SaveableStateProvider(tabKey) {
                             when(tab) {
-                                0 -> CyclingHome(e.ble.powerName,e.ble.powerStatus,e.ble.hrName,e.ble.hrStatus,live,history,{openTab(1)}, {panel="prepare"}, {detail=it},{panel="gnss"},{panel="weather"},onConnectSaved=activity::connectSavedSensors,energyStore=e.store)
+                                0 -> CyclingHome(e.ble.powerName,e.ble.powerStatus,e.ble.hrName,e.ble.hrStatus,live,history,{openTab(1)}, {panel="prepare"}, {detail=it},{panel="gnss"},{panel="weather"},onConnectSaved=activity::connectSavedSensors,energyStore=e.store,allHistory={openTab(2)})
                                 1 -> DeviceScreen(e.ble,rev,{activity.requestSensors()},{openTab(0)},activity::connectSavedSensors)
-                                2 -> HistoryScreen(history,{detail=it},onDemo=openDemo,loaded=historyLoaded)
+                                2 -> HistoryScreen(history,{detail=it},onDemo=openDemo,loaded=historyLoaded,store=e.store)
                                 else -> Settings(prefs,onGnss={panel="gnss"},onMaps={panel="maps"},onProfile={editProfile=true},onWeather={panel="weather"},onDiagnostics={panel="diagnostics"},onDemo=openDemo,onBattery={panel="battery"},onCapabilities={panel="capabilities"},onFocus={panel="focus"},onCourses={panel="courses"})
                             }
                         }
                     }
                     if(detail==null) {
                         HorizontalDivider(color=colors.line)
-                        Row(Modifier.fillMaxWidth().background(colors.surface).selectableGroup(),horizontalArrangement=Arrangement.SpaceEvenly) {
+                        Row(Modifier.fillMaxWidth().background(fieldPaper).selectableGroup(),horizontalArrangement=Arrangement.SpaceEvenly) {
                             listOf("骑行","设备","历史","设置").forEachIndexed { i,t ->
                                 Column(Modifier.weight(1f).heightIn(min=56.dp).selectable(selected=i==tab,role=Role.Tab,onClick={openTab(i)}).padding(vertical=4.dp),
                                     horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
                                     NavIcon(i,i==tab)
-                                    Text(t,fontSize=12.sp,color=if(i==tab) colors.green else colors.muted,fontWeight=if(i==tab) FontWeight.Bold else FontWeight.Normal)
+                                    Text(t,fontSize=12.sp,color=if(i==tab) fieldInk else fieldMuted,fontWeight=if(i==tab) FontWeight.Bold else FontWeight.Normal)
                                 }
                             }
                         }

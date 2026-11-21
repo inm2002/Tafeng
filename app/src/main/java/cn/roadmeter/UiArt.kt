@@ -41,19 +41,19 @@ import androidx.compose.ui.unit.dp
 }
 @Composable internal fun NavIcon(index:Int,active:Boolean) {
     val selection=animateFloatAsState(if(active)1f else 0f,tween(145),label="底栏选中")
-    val highlight=rc.green.copy(alpha=if(rc.dark).17f else .10f)
+    val highlight=fieldOrange
     Box(Modifier.size(52.dp,28.dp).drawBehind {
         val amount=selection.value
-        val width=size.width*(.62f+.38f*amount)
-        if(amount>0f)drawRoundRect(highlight,Offset((size.width-width)/2,0f),Size(width,size.height),
-            CornerRadius(size.height/2),alpha=amount)
-    },contentAlignment=Alignment.Center) {
+        val width=15.dp.toPx()*amount
+        if(amount>0f)drawRoundRect(highlight,Offset((size.width-width)/2,0f),Size(width,2.dp.toPx()),
+            CornerRadius(1.dp.toPx()),alpha=amount)
+    },contentAlignment=Alignment.BottomCenter) {
         RoadSymbol(when(index) {
             0 -> RoadIcon.Speed
             1 -> RoadIcon.Bluetooth
             2 -> RoadIcon.History
             else -> RoadIcon.Settings
-        },color=if(active) rc.green else rc.muted)
+        },color=if(active) fieldInk else fieldMuted,modifier=Modifier.size(21.dp))
     }
 }
 @Composable internal fun Sparkline(values:List<Double>,m:Modifier) {
@@ -70,4 +70,3 @@ import androidx.compose.ui.unit.dp
         drawPath(path,color,style=Stroke(2.dp.toPx(),cap=StrokeCap.Round))
     }
 }
-

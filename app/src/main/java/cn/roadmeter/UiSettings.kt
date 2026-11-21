@@ -40,7 +40,7 @@ internal enum class SettingsArea(val title:String) {
     BackHandler(enabled=current!=null) {area=null}
     if(current==null) {
         pageStates.SaveableStateProvider("index") {
-            SettingsIndex(p) { area = it }
+            SettingsIndex(p,onProfile,onMaps,onCourses,onWeather,onDiagnostics,onBattery) { area = it }
         }
         return
     }
