@@ -14,7 +14,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -69,7 +70,11 @@ import androidx.compose.ui.unit.*
                         .heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                         RoadSymbol(RoadIcon.Pause,fieldMuted,Modifier.size(19.dp))
                         Text("自动暂停",Modifier.weight(1f),color=fieldInk,fontSize=16.sp)
-                        Switch(auto,onCheckedChange=null,colors=SwitchDefaults.colors(checkedTrackColor=fieldInk,checkedThumbColor=fieldPaper))
+                        Switch(auto, onCheckedChange = null, colors = SwitchDefaults.colors(
+                            checkedTrackColor = fieldInk, checkedThumbColor = fieldPaper,
+                            uncheckedTrackColor = fieldPaper, uncheckedBorderColor = fieldMuted,
+                            uncheckedThumbColor = fieldMuted
+                        ))
                     }
                     HorizontalDivider(color=fieldRule)
                     FieldSetting("功率阈值 FTP",if(ftp>0)"$ftp W" else "未设置",RoadIcon.Power){editFtp=true}
@@ -101,19 +106,34 @@ import androidx.compose.ui.unit.*
     if(editFtp) FtpEditor(prefs){editFtp=false}
 }
 
-@Composable private fun RiderCover(rider:RiderPhysicsProfile?,edit:()->Unit) {
-    val ink=Color(0xFF2E342C)
-    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(Color(0xFFE4DCCD))
-        .clickable(role=Role.Button,onClickLabel="编辑骑手与车辆",onClick=edit)) {
-        Image(painterResource(R.drawable.bike_profile),null,Modifier.matchParentSize(),contentScale=ContentScale.Fit,alignment=Alignment.CenterEnd)
-        Column(Modifier.padding(14.dp).heightIn(min=108.dp).fillMaxWidth(.43f),verticalArrangement=Arrangement.Center) {
-            Text("骑手与车辆",color=ink,fontSize=19.sp,fontWeight=FontWeight.Bold)
-            Spacer(Modifier.height(4.dp))
-            Text(rider?.let{"${decimal(it.riderMassKg)} kg · 骑手"} ?: "体重与装备",color=ink,fontSize=12.sp)
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Text("编辑资料",fontWeight=FontWeight.Medium,fontSize=13.sp,color=ink)
-                RoadSymbol(RoadIcon.ChevronRight,ink,Modifier.size(14.dp))
+@Composable private fun RiderCover(rider: RiderPhysicsProfile?, edit: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().clip(RoadShape.control)
+        .clickable(role = Role.Button, onClickLabel = "编辑骑手与车辆", onClick = edit)) {
+        val textWidth = 146.dp * LocalDensity.current.fontScale
+        val artWidth = minOf(maxWidth * .56f, maxWidth - textWidth, 238.dp)
+        Row(Modifier.fillMaxWidth().heightIn(min = 126.dp).padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("骑手与车辆", color = fieldInk, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                if (rider == null) {
+                    Text("体重与装备重量", color = fieldMuted, fontSize = 13.sp)
+                } else {
+                    Text("骑手  ${decimal(rider.riderMassKg)} kg", color = fieldMuted, fontSize = 13.sp)
+                    Text("车与装备  ${decimal(rider.bikeMassKg)} kg", color = fieldMuted, fontSize = 13.sp)
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.border(1.dp, fieldRule, RoadShape.control).padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text("编辑资料", color = fieldInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    RoadSymbol(RoadIcon.ArrowRight, fieldInk, Modifier.size(15.dp))
+                }
+            }
+            if (artWidth >= 84.dp) {
+                Image(painterResource(R.drawable.bike_profile), contentDescription = null,
+                    modifier = Modifier.size(artWidth, (artWidth / 1.5f).coerceAtMost(142.dp)),
+                    contentScale = ContentScale.Fit, alignment = Alignment.CenterEnd,
+                    colorFilter = if (rc.dark) ColorFilter.tint(fieldInk.copy(alpha = .24f), BlendMode.SrcAtop) else null)
             }
         }
     }
