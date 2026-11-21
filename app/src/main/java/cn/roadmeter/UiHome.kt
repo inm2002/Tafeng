@@ -18,7 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
@@ -183,38 +183,47 @@ import java.util.Locale
 
 }
 
-@Composable private fun DepartureCover(date:String,week:HomePeriod,start:()->Unit,calendar:()->Unit) {
-    Box(Modifier.fillMaxWidth().background(Color(0xFF203C32))) {
-        Image(painterResource(R.drawable.departure_cover),null,Modifier.matchParentSize(),contentScale=ContentScale.Crop)
-        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha=.48f),Color.Transparent))))
-        Column(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=14.dp)) {
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                Text("踏风",Modifier.weight(1f),fontWeight=FontWeight.Black,fontSize=31.sp,color=Color.White,letterSpacing=(-1).sp)
-                Row(Modifier.clip(RoadShape.control).clickable(role=Role.Button,onClickLabel="查看骑行日历",onClick=calendar)
-                    .background(Color.Black.copy(alpha=.32f)).heightIn(min=48.dp).padding(horizontal=10.dp),
-                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-                    Text(date,color=Color.White,fontSize=12.sp)
-                    RoadSymbol(RoadIcon.Calendar,Color.White,Modifier.size(17.dp))
-                }
+@Composable private fun DepartureCover(date: String, week: HomePeriod, start: () -> Unit, calendar: () -> Unit) {
+    Column(Modifier.fillMaxWidth().background(fieldPaper).padding(horizontal = 20.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("踏风", Modifier.weight(1f), color = fieldInk, fontSize = 30.sp, fontWeight = FontWeight.Black)
+            Row(Modifier.clip(RoadShape.control).clickable(role = Role.Button, onClickLabel = "查看骑行日历", onClick = calendar)
+                .heightIn(min = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text(date, color = fieldMuted, fontSize = 12.sp)
+                RoadSymbol(RoadIcon.Calendar, fieldInk, Modifier.size(17.dp))
             }
-            Spacer(Modifier.height(53.dp))
-            Text("本周骑行",color=Color.White,fontSize=14.sp,fontWeight=FontWeight.Medium)
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Bottom) {
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-                        Numeral(decimal(week.distanceM/1000),50f,Color.White)
-                        Text("km",Modifier.padding(bottom=6.dp),fontSize=15.sp,color=Color.White)
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 14.dp)) {
+            val fontScale = LocalDensity.current.fontScale
+            // Reserve space for the actual reading and touch target before allocating room to artwork.
+            val readingWidth = (158.dp * fontScale).coerceAtLeast(134.dp)
+            val artWidth = (maxWidth - readingWidth).coerceIn(0.dp, 300.dp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("本周骑行", color = fieldMuted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(decimal(week.distanceM / 1000), color = fieldInk, fontFamily = RaceFont,
+                            fontSize = 46.sp, lineHeight = 48.sp, modifier = Modifier.weight(1f, fill = false))
+                        Text("km", Modifier.padding(bottom = 4.dp), color = fieldMuted, fontSize = 13.sp)
                     }
-                    Text("${week.count} 次  ·  ${clockText(week.activeMs/1000)}",color=Color.White,fontSize=13.sp)
+                    Text("${week.count} 次  ·  ${clockText(week.activeMs / 1000)}", color = fieldMuted, fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Row(Modifier.clip(RoadShape.control).background(fieldOrange)
+                        .clickable(role = Role.Button, onClick = start).heightIn(min = 48.dp).padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("开始骑行", color = Color(0xFF201D16), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        RoadSymbol(RoadIcon.ArrowRight, Color(0xFF201D16), Modifier.size(16.dp))
+                    }
                 }
-                Row(Modifier.clip(RoadShape.control).background(fieldOrange).clickable(role=Role.Button,onClick=start)
-                    .heightIn(min=48.dp).padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically,
-                    horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Text("开始骑行",color=Color(0xFF201D16),fontSize=16.sp,fontWeight=FontWeight.Bold)
-                    RoadSymbol(RoadIcon.ArrowRight,Color(0xFF201D16),Modifier.size(18.dp))
+                if (artWidth >= 76.dp) {
+                    Image(painterResource(R.drawable.departure_cover), contentDescription = null,
+                        modifier = Modifier.size(artWidth, (artWidth / 1.5f).coerceAtMost(155.dp)),
+                        contentScale = ContentScale.Fit)
                 }
             }
         }
+        HorizontalDivider(color = fieldRule)
     }
 }
 
