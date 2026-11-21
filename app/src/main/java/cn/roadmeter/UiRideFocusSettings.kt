@@ -123,7 +123,7 @@ private const val FocusSystemSettings="android.settings.ZEN_MODE_SETTINGS"
         Column(Modifier.weight(1f).padding(end=12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             Text(title,color=rc.ink,fontSize=16.sp,fontWeight=FontWeight.SemiBold);Label(subtitle)
         }
-        Switch(checked=checked,enabled=enabled,onCheckedChange=changed)
+        RoadSwitch(checked=checked,enabled=enabled,onCheckedChange=changed)
     }
 }
 

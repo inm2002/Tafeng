@@ -123,7 +123,7 @@ import kotlinx.coroutines.withContext
                         Text("详细传感器记录",color=rc.ink,fontWeight=FontWeight.SemiBold)
                         Label("排查读数问题时开启，逐条记录蓝牙、定位和气压。平时仅保留摘要和异常。")
                     }
-                    Switch(detailed,{detailed=it;e.diagnostics.enabled=it})
+                    RoadSwitch(detailed,{detailed=it;e.diagnostics.enabled=it})
                 }
                 TextButton(onClick={confirmClear=true},enabled=live.state=="idle" && !exportBusy && !clearing,
                     modifier=Modifier.heightIn(min=48.dp)) { Text(if(clearing) "正在清理…" else "清空本机诊断日志") }

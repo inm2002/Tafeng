@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.Tafeng" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#18211F</item>
+        <item name="android:colorAccent">#B6D0A9</item>
+    </style>
+</resources>

@@ -25,11 +25,6 @@ import kotlinx.coroutines.withContext
 import kotlin.math.cos
 import kotlin.math.round
 
-internal val fieldPaper:Color @Composable get() = if(rc.dark) Color(0xFF18211F) else Color(0xFFFAF9F5)
-internal val fieldInk:Color @Composable get() = if(rc.dark) Color(0xFFF4F2E6) else Color(0xFF202B27)
-internal val fieldMuted:Color @Composable get() = if(rc.dark) Color(0xFFAFB8AA) else Color(0xFF626C61)
-internal val fieldRule:Color @Composable get() = if(rc.dark) Color(0xFF39463C) else Color(0xFFDEDFD5)
-internal val fieldOrange = Color(0xFFFF8052)
 
 // Keep the thumbnail small even for all-day rides. Inspect intervening fixes to preserve gaps.
 private fun readStamp(store:Store, id:Long):List<List<RoutePoint>> {
@@ -99,19 +94,19 @@ private fun readStamp(store:Store, id:Long):List<List<RoutePoint>> {
         .padding(vertical=9.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
         RideStamp(store,ride,Modifier.size(62.dp,54.dp))
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-            Text(rideDisplayTitle(ride),color=fieldInk,fontWeight=FontWeight.SemiBold,fontSize=16.sp,
+            Text(rideDisplayTitle(ride),color=rc.ink,fontWeight=FontWeight.SemiBold,fontSize=16.sp,
                 maxLines=2,overflow=TextOverflow.Ellipsis)
             val note = kcal?.takeIf { it >= 1.0 }?.let { "  ·  ${decimal(it,0)} kcal" }
                 ?: ride.avgPower?.let { "  ·  ${decimal(it,0)} W" }.orEmpty()
-            Text(dateText(ride.startMs,"M/d HH:mm")+note,color=fieldMuted,fontSize=12.sp)
+            Text(dateText(ride.startMs,"M/d HH:mm")+note,color=rc.muted,fontSize=12.sp)
         }
         Column(horizontalAlignment=Alignment.End) {
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {
                 val km=ride.recordedDistanceKm
-                if(km!=null) {Numeral(decimal(km,2),25f,fieldInk);Text("km",color=fieldMuted,fontSize=11.sp)}
-                else Text("距离未记录",color=fieldMuted,fontSize=12.sp)
+                if(km!=null) {Numeral(decimal(km,2),25f,rc.ink);Text("km",color=rc.muted,fontSize=11.sp)}
+                else Text("距离未记录",color=rc.muted,fontSize=12.sp)
             }
-            Text(clockText(ride.timerMs/1000),color=fieldMuted,fontSize=12.sp)
+            Text(clockText(ride.timerMs/1000),color=rc.muted,fontSize=12.sp)
         }
     }
 }

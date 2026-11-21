@@ -363,8 +363,8 @@
     }
     function newLine(points) {
         var dark = query.get("theme") === "dark";
-        return [L.polyline(points,{color:dark?"#14252c":"#fff",weight:7,opacity:.94,interactive:false,smoothFactor:1}).addTo(map),
-            L.polyline(points,{color:replay?"#8fa2ac":dark?"#84e1d0":"#007a80",weight:4,opacity:1,interactive:false,smoothFactor:1}).addTo(map)];
+        return [L.polyline(points,{color:dark?"#18211f":"#fff",weight:7,opacity:.94,interactive:false,smoothFactor:1}).addTo(map),
+            L.polyline(points,{color:replay?"#8a978b":dark?"#b6d0a9":"#3d6049",weight:4,opacity:1,interactive:false,smoothFactor:1}).addTo(map)];
     }
     var courseBounds=null, courseStrokes=[], courseRenderer=null, courseData=null;
     function updateFitAvailable(){
@@ -424,7 +424,7 @@
             points+=run.length;
             run.forEach(function(p){bounds.extend(p);});
             if(!first) first=run[0]; last=run[run.length-1];
-            if(run.length===1) L.circleMarker(run[0],{radius:3,color:"white",weight:2,fillColor:"#007a80",fillOpacity:1}).addTo(map);
+            if(run.length===1) L.circleMarker(run[0],{radius:3,color:"white",weight:2,fillColor:"#3d6049",fillOpacity:1}).addTo(map);
             else newLine(run);
         });
         if(!last) { setLayer(false); routeError="这次骑行没有定位点"; showMessage(); return; }

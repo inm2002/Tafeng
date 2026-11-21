@@ -1,9 +1,9 @@
-:root { --surface:#fff; --ink:#18262d; --muted:#5e6e78; --accent:#007a80; --picked:#e1f3ef; --edge:#dce4e7; }
+:root { --paper:#faf9f5; --surface:#f4f3ec; --ink:#202b27; --muted:#626c61; --accent:#3d6049; --on-accent:#fff; --picked:#e6ecde; --edge:#dedfd5; }
 html,body { margin:0; height:100%; overflow:hidden; font-family:Roboto,"Noto Sans SC",sans-serif; color:var(--ink); }
-#map { position:fixed; top:0; right:0; bottom:0; left:0; background:#f2f4f6; }
+#map { position:fixed; top:0; right:0; bottom:0; left:0; background:var(--paper); }
 button { -webkit-tap-highlight-color:transparent; box-sizing:border-box; min-height:46px; border:0; border-radius:14px; padding:0 14px; background:var(--surface); color:var(--ink); font:600 13px Roboto,sans-serif; cursor:pointer; }
 button:active { opacity:.75; }
-button:focus-visible { outline:3px solid #28ada7; outline-offset:2px; }
+button:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
 #tools { position:absolute; z-index:800; right:12px; top:12px; display:flex; gap:8px; }
 #tools button,.map-actions button { box-shadow:0 3px 14px #203b3422; border:1px solid #ffffff60; }
 #source { position:absolute; z-index:700; top:16px; left:12px; max-width:calc(100% - 112px); padding:7px 10px; border-radius:9px; background:var(--surface); color:var(--accent); font-size:11px; font-weight:600; pointer-events:none; box-shadow:0 2px 8px #203b3415; }
@@ -12,7 +12,7 @@ button:focus-visible { outline:3px solid #28ada7; outline-offset:2px; }
 #fit { width:48px; padding:0; }
 #fit:disabled { opacity:.45; cursor:default; }
 #follow { position:fixed; z-index:800; left:12px; bottom:46px; box-shadow:0 4px 16px #142e3333; white-space:nowrap; }
-#follow.active { color:#fff; background:var(--accent); }
+#follow.active { color:var(--on-accent); background:var(--accent); }
 #legend { position:absolute; z-index:700; left:12px; top:58px; min-width:126px; max-width:54%; padding:9px 10px; border-radius:10px; background:var(--surface); box-shadow:0 2px 8px #203b3415; font-size:11px; }
 #legend strong { display:block; margin-bottom:6px; font-size:11px; }
 .ramp { height:4px; border-radius:3px; background:linear-gradient(90deg,#2084b2,#10a995,#e8c146,#ee673d); }
@@ -64,8 +64,7 @@ button:focus-visible { outline:3px solid #28ada7; outline-offset:2px; }
 .preview #tools,.preview #follow,.preview .map-actions { display:none; }
 .preview #source { top:10px; left:10px; max-width:85%; font-size:10px; }
 .preview #message { bottom:24px; font-size:11px; }
-.dark { --surface:#1a252c; --ink:#ecf2f5; --muted:#aab8c1; --accent:#84e1d0; --picked:#20403f; --edge:#34434d; color-scheme:dark; }
-.dark #map { background:#17222e; }
+.dark { --paper:#18211f; --surface:#222e28; --ink:#f4f2e6; --muted:#afb8aa; --accent:#b6d0a9; --on-accent:#203225; --picked:#344338; --edge:#39463c; color-scheme:dark; }
 /* Apply once to the online raster layer. Offline artwork and the route keep their original colors. */
 .cycle-tiles { filter:saturate(.94) contrast(1.035); }
 .street-tiles { filter:saturate(.80) contrast(.98); }
@@ -73,12 +72,10 @@ button:focus-visible { outline:3px solid #28ada7; outline-offset:2px; }
 .dark .street-tiles { filter:brightness(.73) saturate(.74); }
 .dark #tools button,.dark .map-actions button { border-color:#a8bac522; box-shadow:0 3px 14px #060f2340; }
 .dark .swatch { border-color:#71818c; }
-.dark #retry { color:#93e7d8; background:#21453f; }
-.dark .leaflet-control-zoom a.leaflet-disabled { color:#64778a!important; }
-.dark .leaflet-bar a:first-child { border-bottom-color:#435263; }
-.dark .leaflet-tooltip { background:#202d3b; border-color:#46586b; color:#e8eff5; box-shadow:0 2px 8px #060f2340; }
-.dark .leaflet-tooltip-top:before { border-top-color:#46586b; }
-.dark #follow.active { background:#157f70; }
+.dark .leaflet-control-zoom a.leaflet-disabled { color:var(--muted)!important; opacity:.6; }
+.dark .leaflet-bar a:first-child { border-bottom-color:var(--edge); }
+.dark .leaflet-tooltip { background:var(--surface); border-color:var(--edge); color:var(--ink); box-shadow:0 2px 8px #13201940; }
+.dark .leaflet-tooltip-top:before { border-top-color:var(--edge); }
 [hidden] { display:none!important; }
 @media(max-height:260px) { #source { top:12px; padding:5px 8px; } #legend { top:45px; padding:6px 8px; min-width:100px; } #follow { min-height:42px; } }
 
@@ -106,13 +103,13 @@ button:focus-visible { outline:3px solid #28ada7; outline-offset:2px; }
 #legend { position:fixed;top:auto;bottom:30px;left:12px;min-width:112px;width:126px;max-width:45%;padding:8px 10px; }
 .preview #legend,.replay #legend,.map-error #legend { display:none!important; }
 .ramp { background:linear-gradient(90deg,#18bf55,#c1d737,#f6c315,#ff801e,#e74325); }
-.route-pin span { box-sizing:border-box;width:24px;height:24px;line-height:20px;border:2px solid white;background:#087e74;box-shadow:0 1px 4px #1b384355; }
+.route-pin span { box-sizing:border-box;width:24px;height:24px;line-height:20px;border:2px solid white;background:#3d6049;box-shadow:0 1px 4px #1b382455; }
 .start span:after { content:"";display:inline-block;border:4px solid transparent;border-right:0;border-left:6px solid white;margin-left:1px; }
 .finish span { background-color:white;background-image:linear-gradient(45deg,#273139 25%,transparent 25%,transparent 75%,#273139 75%),linear-gradient(45deg,#273139 25%,transparent 25%,transparent 75%,#273139 75%);background-size:8px 8px;background-position:0 0,4px 4px; }
 .rider-dot span { width:14px;height:14px;margin:8px;border:2px solid white;box-shadow:0 0 0 4px #007fc927,0 1px 4px #123e5530; }
-.dark .leaflet-control-attribution,.dark .leaflet-control-scale-line { background:#17222ee8!important;color:#b8c6d4; }
-.dark .leaflet-control-scale-line { border-color:#8095a7; }
-.dark .leaflet-control-attribution a { color:#b8c6d4; }
+.dark .leaflet-control-attribution,.dark .leaflet-control-scale-line { background:#18211fe8!important;color:var(--muted); }
+.dark .leaflet-control-scale-line { border-color:var(--muted); }
+.dark .leaflet-control-attribution a { color:var(--accent); }
 /* Short landscape/split-screen map: keep all controls below the native back/menu row. */
 @media(max-height:260px) {
   .replay #tools { top:auto;bottom:18px;right:116px; }

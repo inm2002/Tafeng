@@ -12,7 +12,7 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -88,7 +88,7 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
         panelAnimation?.cancel()
         panelAnchor=target.coerceIn(.25f,1f)
         panelAnimation=motionScope.launch {
-            animate(panelFraction.coerceIn(minimumFraction,1f),panelAnchor.coerceAtLeast(minimumFraction),animationSpec=tween(220)) {value,_->
+            animate(panelFraction.coerceIn(minimumFraction,1f),panelAnchor.coerceAtLeast(minimumFraction),animationSpec=tween(RoadMotion.settle)) {value,_->
                 panelFraction=value
             }
         }
@@ -96,15 +96,17 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
     var manage by rememberSaveable { mutableStateOf(false) }
     var help by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
-    var presented by remember {mutableStateOf(false)}
     var closing by remember {mutableStateOf(false)}
-    val presentation by animateFloatAsState(if(presented)1f else 0f,tween(180),label="replayPresentation")
-    LaunchedEffect(Unit) {presented=true}
+    val presentation = remember { Animatable(0f) }
+    val onClosed by rememberUpdatedState(close)
+    LaunchedEffect(closing) {
+        presentation.animateTo(if (closing) 0f else 1f, tween(RoadMotion.page))
+        if (closing) onClosed()
+    }
     fun requestClose() {
         if(manage) {manage=false;return}
         if(closing)return
-        playing=false;closing=true;presented=false
-        motionScope.launch {delay(180);close()}
+        playing=false;closing=true
     }
     val second = position.toLong().coerceIn(0, duration)
     val completed=second>=duration
@@ -143,7 +145,7 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
     if(activity==null) {LaunchedEffect(Unit) {close()};return}
     ActivityFullscreenLayer(activity,onDismiss=::requestClose,screenName="route_replay",immersive=false) {
         Column(Modifier.fillMaxSize().graphicsLayer {
-            alpha=presentation;translationY=(1f-presentation)*24.dp.toPx()
+            alpha=presentation.value;translationY=(1f-presentation.value)*24.dp.toPx()
         }.background(rc.bg).safeDrawingPadding()) {
             if (manage) OfflineMapManager { manage = false }
             else {
@@ -307,7 +309,7 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
                     shape=RoadShape.control,contentPadding = PaddingValues(0.dp), modifier = Modifier.size(48.dp).semantics { contentDescription = "后退 10 秒" }) {
                     Text("−10s",fontSize=12.sp,maxLines=1,softWrap=false,color=if(second>0)rc.muted else rc.muted.copy(alpha=.4f))
                 }
-                val playInk = if (rc.dark) Color(0xFF082A30) else Color.White
+                val playInk = rc.onGreen
                 FilledIconButton(onClick = play, enabled = duration > 0 && data.samples.isNotEmpty(), shape = RoadShape.control,
                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = rc.green, contentColor = playInk),
                     modifier = Modifier.size(52.dp).semantics {

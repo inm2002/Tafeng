@@ -108,6 +108,7 @@ import kotlin.math.roundToInt
         }
         HorizontalDivider(color=rc.line)
         Button(onClick=if(canRecord)onStart else onPermission,shape=RoadShape.control,
+            colors=ButtonDefaults.buttonColors(containerColor=fieldOrange,contentColor=onFieldOrange),
             modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp).heightIn(min=48.dp)) {
             Text(preparationStartLabel(canRecord,readiness),fontSize=17.sp,fontWeight=FontWeight.SemiBold)
         }

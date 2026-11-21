@@ -27,7 +27,7 @@ import androidx.compose.ui.unit.dp
                 cubicTo(w*(.24f+d),h*.14f,w*(.60f+d),h*.16f,w*(.62f+d),h*.36f)
                 cubicTo(w*(.65f+d),h*.61f,w*(.97f+d),h*.48f,w*(.92f+d),h*1.12f)
             }
-            drawPath(p,Color(0xFFA6B8C3).copy(alpha=if(i%4==0).29f else .13f),style=Stroke(1.dp.toPx()))
+            drawPath(p,instrumentMuted.copy(alpha=if(i%4==0).29f else .13f),style=Stroke(1.dp.toPx()))
         }
         val road=Path().apply {
             moveTo(w*.77f,-h*.03f)
@@ -36,11 +36,11 @@ import androidx.compose.ui.unit.dp
             cubicTo(w*.93f,h*.29f,w*.74f,h*.28f,w*.75f,h*.36f)
             cubicTo(w*.75f,h*.45f,w*.94f,h*.42f,w*1.03f,h*.55f)
         }
-        drawPath(road,Color(0xFFFF875D).copy(alpha=.9f),style=Stroke(2.5.dp.toPx(),cap=StrokeCap.Round))
+        drawPath(road,fieldOrange.copy(alpha=.9f),style=Stroke(2.5.dp.toPx(),cap=StrokeCap.Round))
     }
 }
 @Composable internal fun NavIcon(index:Int,active:Boolean) {
-    val selection=animateFloatAsState(if(active)1f else 0f,tween(145),label="底栏选中")
+    val selection=animateFloatAsState(if(active)1f else 0f,tween(RoadMotion.feedback),label="底栏选中")
     val highlight=fieldOrange
     Box(Modifier.size(52.dp,28.dp).drawBehind {
         val amount=selection.value
@@ -53,7 +53,7 @@ import androidx.compose.ui.unit.dp
             1 -> RoadIcon.Bluetooth
             2 -> RoadIcon.History
             else -> RoadIcon.Settings
-        },color=if(active) fieldInk else fieldMuted,modifier=Modifier.size(21.dp))
+        },color=if(active) rc.ink else rc.muted,modifier=Modifier.size(21.dp))
     }
 }
 @Composable internal fun Sparkline(values:List<Double>,m:Modifier) {

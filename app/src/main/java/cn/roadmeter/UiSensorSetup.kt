@@ -168,7 +168,7 @@ internal fun DeviceScreen(ble: Ble, revision: Int, scan: () -> Unit, backToRide:
                         RoadSymbol(RoadIcon.ChevronLeft,rc.green,Modifier.size(20.dp));Text("返回准备出发")
                     }
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                        Text("设备",Modifier.weight(1f),color=rc.ink,fontSize=25.sp,fontWeight=FontWeight.SemiBold)
+                        Text("设备",Modifier.weight(1f),color=rc.ink,fontSize=29.sp,fontWeight=FontWeight.Bold)
                         if(ble.hasSavedDevices)TextButton(onClick={backwards=false;manual=false;fromSaved=false;showHelp=false;step=PairStep.Type}) {
                             RoadSymbol(RoadIcon.Plus,rc.green,Modifier.size(18.dp));Spacer(Modifier.width(4.dp));Text("添加设备")
                         }

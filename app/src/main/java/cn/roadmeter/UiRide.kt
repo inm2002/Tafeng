@@ -45,10 +45,10 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 internal val RaceFont = FontFamily(Font(R.font.barlow_condensed_semibold_italic))
-internal val ember = Color(0xFFFF754A)
-internal val ice = Color(0xFF8CDECE)
-internal val instrument = Color(0xFF182025)
-internal val instrumentMuted = Color(0xFFBAC6CC)
+internal val ember = fieldOrange
+internal val ice = Color(0xFFB6D0A9)
+internal val instrument = Color(0xFF1B2B23)
+internal val instrumentMuted = Color(0xFFC0CBBD)
 private val pages = listOf("总览","训练","爬坡","地图")
 
 @Composable internal fun Caption(value:String, size:Int, color:Color, modifier:Modifier=Modifier,
@@ -151,7 +151,7 @@ private fun PausedRideRoute(store: Store, id: Long, distanceM: Double, close: ()
     var mapBrowsing by remember {mutableStateOf(false)}
     val page=pager.settledPage
     val scope=rememberCoroutineScope()
-    val selectPage:(Int)->Unit={target -> scope.launch {pager.animateScrollToPage(target,animationSpec=tween(240))}}
+    val selectPage:(Int)->Unit={target -> scope.launch {pager.animateScrollToPage(target,animationSpec=tween(RoadMotion.settle))}}
     var locked by rememberSaveable(live.rideId) { mutableStateOf(false) }
     var confirmFinish by rememberSaveable { mutableStateOf(false) }
     var quickMenu by remember {mutableStateOf(false)}
@@ -280,8 +280,8 @@ private fun PausedRideRoute(store: Store, id: Long, distanceM: Double, close: ()
     showRideTiming:Boolean=false,lapNotice:Int?=null) {
     val running=l.state=="recording"
     val title=when(l.state) {"recovery"->"待恢复";"autoPaused"->"自动暂停";"paused"->"已暂停";else->"记录中"}
-    val good=if(rc.dark) ice else Color(0xFF146454)
-    val statusColor=animateColorAsState(if(running)good else ember,tween(160),label="骑行状态")
+    val good=rc.green
+    val statusColor=animateColorAsState(if(running)good else ember,tween(RoadMotion.feedback),label="骑行状态")
     BoxWithConstraints(modifier.heightIn(min=48.dp)) {
         val scale=LocalDensity.current.fontScale
         val concise=compact || maxWidth.value/scale<360f

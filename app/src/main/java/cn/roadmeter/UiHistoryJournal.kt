@@ -43,12 +43,12 @@ import java.time.ZoneId
     var menu by remember {mutableStateOf(false)}
     val header:@Composable ()->Unit = {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Text("骑行日志",Modifier.weight(1f),color=fieldInk,fontSize=29.sp,fontWeight=FontWeight.Bold)
+            Text("骑行日志",Modifier.weight(1f),color=rc.ink,fontSize=29.sp,fontWeight=FontWeight.Bold)
             if(months.isNotEmpty()) Box {
                 Row(Modifier.clip(RoundedCornerShape(16.dp)).clickable(role=Role.Button,onClickLabel="选择月份"){menu=true}
                     .heightIn(min=48.dp).padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Text(if(all)"全部" else "${month.year}.${month.monthValue.toString().padStart(2,'0')}",color=fieldInk,fontSize=14.sp)
-                    RoadSymbol(RoadIcon.ChevronDown,fieldMuted,Modifier.size(17.dp))
+                    Text(if(all)"全部" else "${month.year}.${month.monthValue.toString().padStart(2,'0')}",color=rc.ink,fontSize=14.sp)
+                    RoadSymbol(RoadIcon.ChevronDown,rc.muted,Modifier.size(17.dp))
                 }
                 DropdownMenu(menu,{menu=false}) {
                     DropdownMenuItem(text={Text("全部记录")},onClick={selected="all";menu=false})
@@ -60,7 +60,7 @@ import java.time.ZoneId
     val summary:@Composable ()->Unit = {
         if(visible.isNotEmpty()) MonthStrip(visible,if(all)null else month)
     }
-    Row(Modifier.fillMaxSize().background(fieldPaper)) {
+    Row(Modifier.fillMaxSize().background(rc.bg)) {
         if(wide) Column(Modifier.fillMaxHeight().fillMaxWidth(.38f).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement=Arrangement.spacedBy(12.dp)){header();summary()}
         key(all,month) {
@@ -72,19 +72,19 @@ import java.time.ZoneId
                 if(!loaded)item {Label("正在读取骑行记录…")}
                 else if(days.isEmpty()) item {
                     Column(Modifier.padding(vertical=24.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                        RoadSymbol(RoadIcon.Route,fieldMuted)
-                        Text("还没有骑行记录",fontSize=20.sp,color=fieldInk)
+                        RoadSymbol(RoadIcon.Route,rc.muted)
+                        Text("还没有骑行记录",fontSize=20.sp,color=rc.ink)
                         if(onDemo!=null)TextButton(onClick=onDemo){Text("查看示例活动")}
                     }
                 } else {
                     val groups=visible.groupBy {YearMonth.from(it.date)}
                     groups.forEach { (m,entries)->
                         item("entries-$m") {
-                            Text(if(all)"${m.year} 年 ${m.monthValue} 月" else "活动记录",color=fieldInk,
+                            Text(if(all)"${m.year} 年 ${m.monthValue} 月" else "活动记录",color=rc.ink,
                                 modifier=Modifier.padding(top=4.dp,bottom=3.dp),fontSize=18.sp,fontWeight=FontWeight.Bold)
                         }
                         entries.forEach { day->
-                            items(day.rides,key={it.id}){ ride->FieldRideRow(ride,store,open);HorizontalDivider(color=fieldRule)}
+                            items(day.rides,key={it.id}){ ride->FieldRideRow(ride,store,open);HorizontalDivider(color=rc.line)}
                         }
                     }
                 }
@@ -103,7 +103,7 @@ import java.time.ZoneId
             (1..month.lengthOfMonth()).map {distances[it]?:0.0}
         }
     }
-    val paper=if(rc.dark)Color(0xFF344338) else Color(0xFFE6ECDE)
+    val paper=rc.tint
     val ink=if(rc.dark)Color(0xFFEAF1DF) else Color(0xFF26382E)
     val green=if(rc.dark)Color(0xFFA7C29B) else Color(0xFF577557)
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(paper).padding(horizontal=16.dp,vertical=12.dp)) {

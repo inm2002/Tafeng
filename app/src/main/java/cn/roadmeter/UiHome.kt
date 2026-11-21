@@ -107,19 +107,19 @@ import java.util.Locale
             monitor.homeScroll(scrolling,visible.firstOrNull()?.index,visible.lastOrNull()?.index,visible.size)
         }
     }
-    LazyColumn(state=state,modifier=Modifier.fillMaxSize().background(fieldPaper),contentPadding=PaddingValues(bottom=18.dp)) {
+    LazyColumn(state=state,modifier=Modifier.fillMaxSize().background(rc.bg),contentPadding=PaddingValues(bottom=18.dp)) {
         item("start") { DepartureCover(dateLabel,week,start) {showCalendar=true} }
         item("readiness") {
             Column(Modifier.fillMaxWidth().padding(horizontal=20.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Row(Modifier.weight(1f).clickable(role=Role.Button,onClick=onGnss).heightIn(min=55.dp),
                         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-                        RoadSymbol(RoadIcon.Location,fieldMuted,Modifier.size(18.dp))
-                        Text(readings.gpsStatus.replace("卫星定位 ±0 m","定位已就绪"),color=fieldInk,fontSize=13.sp)
+                        RoadSymbol(RoadIcon.Location,rc.muted,Modifier.size(18.dp))
+                        Text(readings.gpsStatus.replace("卫星定位 ±0 m","定位已就绪"),color=rc.ink,fontSize=13.sp)
                     }
                     TextButton(onClick=devices) {
-                        RoadSymbol(RoadIcon.Bluetooth,fieldMuted,Modifier.size(17.dp))
-                        Text(if(powerName==null && hrName==null)"添加设备" else "我的设备",color=fieldInk,fontSize=13.sp)
+                        RoadSymbol(RoadIcon.Bluetooth,rc.muted,Modifier.size(17.dp))
+                        Text(if(powerName==null && hrName==null)"添加设备" else "我的设备",color=rc.ink,fontSize=13.sp)
                     }
                 }
                 if(powerName!=null || hrName!=null || readings.watts!=null || readings.heart!=null) {
@@ -130,7 +130,7 @@ import java.util.Locale
                     if(onConnectSaved!=null && ((powerName!=null && readings.watts==null) || (hrName!=null && (readings.heart ?: 0)<=0)))
                         TextButton(onClick=onConnectSaved) {Text("连接我的设备")}
                 }
-                HorizontalDivider(color=fieldRule)
+                HorizontalDivider(color=rc.line)
             }
         }
         item("weather") {
@@ -139,12 +139,12 @@ import java.util.Locale
         if(recent.isNotEmpty()) {
             item("recent_header") {
                 Row(Modifier.padding(horizontal=20.dp).fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    Text("最近骑行",Modifier.weight(1f),color=fieldInk,fontSize=21.sp,fontWeight=FontWeight.Bold)
-                    if(allHistory!=null) TextButton(onClick=allHistory) {Text("全部",color=fieldMuted);RoadSymbol(RoadIcon.ChevronRight,fieldMuted,Modifier.size(15.dp))}
+                    Text("最近骑行",Modifier.weight(1f),color=rc.ink,fontSize=21.sp,fontWeight=FontWeight.Bold)
+                    if(allHistory!=null) TextButton(onClick=allHistory) {Text("全部",color=rc.muted);RoadSymbol(RoadIcon.ChevronRight,rc.muted,Modifier.size(15.dp))}
                 }
             }
             items(recent,key={"recent_${it.id}"}) {ride->
-                Column(Modifier.padding(horizontal=20.dp)) { FieldRideRow(ride,energyStore,view,energy[ride.id]);HorizontalDivider(color=fieldRule) }
+                Column(Modifier.padding(horizontal=20.dp)) { FieldRideRow(ride,energyStore,view,energy[ride.id]);HorizontalDivider(color=rc.line) }
             }
         }
         item("week") {Box(Modifier.fillMaxWidth().padding(16.dp)){HomeWeekCard(weekModel,today.toEpochDay(),{showEnergyInfo=true})}}
@@ -184,14 +184,14 @@ import java.util.Locale
 }
 
 @Composable private fun DepartureCover(date: String, week: HomePeriod, start: () -> Unit, calendar: () -> Unit) {
-    Column(Modifier.fillMaxWidth().background(fieldPaper).padding(horizontal = 20.dp)) {
+    Column(Modifier.fillMaxWidth().background(rc.bg).padding(horizontal = 20.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("踏风", Modifier.weight(1f), color = fieldInk, fontSize = 30.sp, fontWeight = FontWeight.Black)
+            Text("踏风", Modifier.weight(1f), color = rc.ink, fontSize = 30.sp, fontWeight = FontWeight.Black)
             Row(Modifier.clip(RoadShape.control).clickable(role = Role.Button, onClickLabel = "查看骑行日历", onClick = calendar)
                 .heightIn(min = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Text(date, color = fieldMuted, fontSize = 12.sp)
-                RoadSymbol(RoadIcon.Calendar, fieldInk, Modifier.size(17.dp))
+                Text(date, color = rc.muted, fontSize = 12.sp)
+                RoadSymbol(RoadIcon.Calendar, rc.ink, Modifier.size(17.dp))
             }
         }
         BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 14.dp)) {
@@ -201,19 +201,19 @@ import java.util.Locale
             val artWidth = (maxWidth - readingWidth).coerceIn(0.dp, 300.dp)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("本周骑行", color = fieldMuted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text("本周骑行", color = rc.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(decimal(week.distanceM / 1000), color = fieldInk, fontFamily = RaceFont,
+                        Text(decimal(week.distanceM / 1000), color = rc.ink, fontFamily = RaceFont,
                             fontSize = 46.sp, lineHeight = 48.sp, modifier = Modifier.weight(1f, fill = false))
-                        Text("km", Modifier.padding(bottom = 4.dp), color = fieldMuted, fontSize = 13.sp)
+                        Text("km", Modifier.padding(bottom = 4.dp), color = rc.muted, fontSize = 13.sp)
                     }
-                    Text("${week.count} 次  ·  ${clockText(week.activeMs / 1000)}", color = fieldMuted, fontSize = 12.sp)
+                    Text("${week.count} 次  ·  ${clockText(week.activeMs / 1000)}", color = rc.muted, fontSize = 12.sp)
                     Spacer(Modifier.height(6.dp))
                     Row(Modifier.clip(RoadShape.control).background(fieldOrange)
                         .clickable(role = Role.Button, onClick = start).heightIn(min = 48.dp).padding(horizontal = 14.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("开始骑行", color = Color(0xFF201D16), fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        RoadSymbol(RoadIcon.ArrowRight, Color(0xFF201D16), Modifier.size(16.dp))
+                        Text("开始骑行", color = onFieldOrange, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        RoadSymbol(RoadIcon.ArrowRight, onFieldOrange, Modifier.size(16.dp))
                     }
                 }
                 if (artWidth >= 76.dp) {
@@ -223,7 +223,7 @@ import java.util.Locale
                 }
             }
         }
-        HorizontalDivider(color = fieldRule)
+        HorizontalDivider(color = rc.line)
     }
 }
 
@@ -276,9 +276,9 @@ import java.util.Locale
         verticalArrangement=Arrangement.spacedBy(3.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min=36.dp),verticalAlignment=Alignment.CenterVertically,
             horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            RoadSymbol(RoadIcon.Cloud,fieldMuted,Modifier.size(20.dp))
+            RoadSymbol(RoadIcon.Cloud,rc.muted,Modifier.size(20.dp))
             Column(Modifier.weight(1f)) {
-                Text(readings.weatherPlace ?: "骑行天气",color=fieldInk,fontSize=14.sp,fontWeight=FontWeight.Medium,
+                Text(readings.weatherPlace ?: "骑行天气",color=rc.ink,fontSize=14.sp,fontWeight=FontWeight.Medium,
                     maxLines=2,overflow=TextOverflow.Ellipsis)
                 val subtitle=when {
                     readings.lastWeatherTime!=null -> "上次天气 · "+dateText(readings.lastWeatherTime,"M/d HH:mm")
@@ -287,16 +287,16 @@ import java.util.Locale
                         (homeWindFrom(readings.windFrom) ?: "风速")+" "+decimal(it)+" m/s"
                     }).joinToString("  ·  ")
                 }
-                if(subtitle.isNotBlank()) Text(subtitle,color=fieldMuted,fontSize=12.sp)
+                if(subtitle.isNotBlank()) Text(subtitle,color=rc.muted,fontSize=12.sp)
             }
             if(readings.lastWeatherTime==null && readings.temperature!=null) {
-                Text(decimal(readings.temperature,0)+"°C",color=fieldInk,fontSize=19.sp,fontWeight=FontWeight.SemiBold)
+                Text(decimal(readings.temperature,0)+"°C",color=rc.ink,fontSize=19.sp,fontWeight=FontWeight.SemiBold)
             }
-            RoadSymbol(RoadIcon.ChevronRight,fieldMuted,Modifier.size(16.dp))
+            RoadSymbol(RoadIcon.ChevronRight,rc.muted,Modifier.size(16.dp))
         }
         if(fetched!=null) Row(Modifier.fillMaxWidth().padding(start=28.dp),verticalAlignment=Alignment.CenterVertically) {
             Text(dateText(fetched,if(readings.weatherOlderThanDay)"M/d HH:mm" else "HH:mm")+" 更新",Modifier.weight(1f),
-                color=fieldMuted,fontSize=11.sp)
+                color=rc.muted,fontSize=11.sp)
             readings.weatherSource?.let {WeatherProviderCredit(it)}
         }
         readings.weatherQuotaNotice?.let {Text(it,color=rc.warning,fontSize=12.sp)}
@@ -373,7 +373,7 @@ import java.util.Locale
                     .semantics {contentDescription="${date.monthValue}月${date.dayOfMonth}日，${count}次骑行";this.selected=chosen}
                     .padding(vertical=6.dp),horizontalAlignment=Alignment.CenterHorizontally,
                     verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                    val on=if(chosen) {if(rc.dark)rc.bg else Color.White} else if(future)rc.muted.copy(alpha=.4f) else rc.ink
+                    val on=if(chosen) rc.onGreen else if(future)rc.muted.copy(alpha=.4f) else rc.ink
                     Text(date.dayOfMonth.toString(),fontSize=14.sp,color=on,fontWeight=if(chosen)FontWeight.SemiBold else FontWeight.Medium)
                     Row(Modifier.height(4.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
                         repeat(count.coerceAtMost(3)) {Box(Modifier.size(4.dp).clip(CircleShape).background(if(chosen)on else rc.green))}

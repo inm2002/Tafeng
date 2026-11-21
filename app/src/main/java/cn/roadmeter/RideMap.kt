@@ -10,16 +10,10 @@ import android.view.View
 import androidx.compose.foundation.background
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -340,8 +334,8 @@ private class RideMapClient(context: Context, private val route: List<List<Route
         val readings=listOf(Triple("速度", decimal(live.speedKmh), "km/h"), Triple("3 秒功率", live.power3s?.toString() ?: "—", "W"),
             Triple("心率", live.hr?.toString() ?: "—", "bpm"), Triple("距离", decimal(live.distanceM/1000,2), "km"),
             Triple("踏频", live.cadence?.toString() ?: "—", "rpm"), Triple("坡度", decimal(live.grade), "%"))
-        AnimatedVisibility(visible=!browsing,enter=expandVertically(tween(180))+fadeIn(tween(120)),
-            exit=shrinkVertically(tween(180))+fadeOut(tween(100))) {
+        AnimatedVisibility(visible=!browsing,enter=roadExpand(),
+            exit=roadCollapse()) {
         Column(Modifier.fillMaxWidth().clip(RoadShape.inset).background(instrument)) {
             val columns=if(wide && LocalDensity.current.fontScale<=1.2f)6 else 3
             readings.chunked(columns).forEach { row ->

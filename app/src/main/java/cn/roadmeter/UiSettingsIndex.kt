@@ -2,6 +2,7 @@ package cn.roadmeter
 
 import android.content.SharedPreferences
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
@@ -46,19 +47,19 @@ import androidx.compose.ui.unit.*
         Column {
             BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
                 val tabWidth=maxWidth/3
-                val offset by animateDpAsState(tabWidth*section,label="设置分类")
-                HorizontalDivider(Modifier.align(Alignment.BottomCenter),color=fieldRule)
+                val offset by animateDpAsState(tabWidth*section,tween(RoadMotion.feedback),label="设置分类")
+                HorizontalDivider(Modifier.align(Alignment.BottomCenter),color=rc.line)
                 Row {
                     listOf("骑行","地图","应用").forEachIndexed {index,title->
                         Box(Modifier.weight(1f).heightIn(min=48.dp)
                             .selectable(selected=section==index,role=Role.Tab,onClick={section=index}),
                             contentAlignment=Alignment.Center) {
-                            Text(title,color=if(section==index)fieldInk else fieldMuted,fontSize=15.sp,
+                            Text(title,color=if(section==index)rc.ink else rc.muted,fontSize=15.sp,
                                 fontWeight=if(section==index)FontWeight.Bold else FontWeight.Normal)
                         }
                     }
                 }
-                Box(Modifier.align(Alignment.BottomStart).offset(x=offset).width(tabWidth),contentAlignment=Alignment.Center) {
+                Box(Modifier.align(Alignment.BottomStart).offset { IntOffset(offset.roundToPx(), 0) }.width(tabWidth),contentAlignment=Alignment.Center) {
                     Spacer(Modifier.width(25.dp).height(3.dp).background(fieldOrange,RoundedCornerShape(2.dp)))
                 }
             }
@@ -68,15 +69,11 @@ import androidx.compose.ui.unit.*
                     FieldSetting("语音播报",voice,RoadIcon.Speaker){open(SettingsArea.Voice)}
                     Row(Modifier.fillMaxWidth().toggleable(value=auto,role=Role.Switch,onValueChange={prefs.edit().putBoolean("autoPause",it).apply()})
                         .heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                        RoadSymbol(RoadIcon.Pause,fieldMuted,Modifier.size(19.dp))
-                        Text("自动暂停",Modifier.weight(1f),color=fieldInk,fontSize=16.sp)
-                        Switch(auto, onCheckedChange = null, colors = SwitchDefaults.colors(
-                            checkedTrackColor = fieldInk, checkedThumbColor = fieldPaper,
-                            uncheckedTrackColor = fieldPaper, uncheckedBorderColor = fieldMuted,
-                            uncheckedThumbColor = fieldMuted
-                        ))
+                        RoadSymbol(RoadIcon.Pause,rc.muted,Modifier.size(19.dp))
+                        Text("自动暂停",Modifier.weight(1f),color=rc.ink,fontSize=16.sp)
+                        RoadSwitch(auto, onCheckedChange = null)
                     }
-                    HorizontalDivider(color=fieldRule)
+                    HorizontalDivider(color=rc.line)
                     FieldSetting("功率阈值 FTP",if(ftp>0)"$ftp W" else "未设置",RoadIcon.Power){editFtp=true}
                     FieldSetting("骑行与显示","主题、常亮与免打扰",RoadIcon.Sun){open(SettingsArea.Ride)}
                 }
@@ -95,9 +92,9 @@ import androidx.compose.ui.unit.*
             }
         }
     }
-    Column(Modifier.fillMaxSize().background(fieldPaper).verticalScroll(rememberScrollState())
+    Column(Modifier.fillMaxSize().background(rc.bg).verticalScroll(rememberScrollState())
         .padding(horizontal=20.dp,vertical=14.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        Text("设置",fontSize=29.sp,color=fieldInk,fontWeight=FontWeight.Bold)
+        Text("设置",fontSize=29.sp,color=rc.ink,fontWeight=FontWeight.Bold)
         if(wide) Row(horizontalArrangement=Arrangement.spacedBy(24.dp)) {
             Box(Modifier.weight(.9f)){RiderCover(rider,profile)};Box(Modifier.weight(1.1f)){settings()}
         } else {RiderCover(rider,profile);settings()}
@@ -114,26 +111,26 @@ import androidx.compose.ui.unit.*
         Row(Modifier.fillMaxWidth().heightIn(min = 126.dp).padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("骑手与车辆", color = fieldInk, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                Text("骑手与车辆", color = rc.ink, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
                 if (rider == null) {
-                    Text("体重与装备重量", color = fieldMuted, fontSize = 13.sp)
+                    Text("体重与装备重量", color = rc.muted, fontSize = 13.sp)
                 } else {
-                    Text("骑手  ${decimal(rider.riderMassKg)} kg", color = fieldMuted, fontSize = 13.sp)
-                    Text("车与装备  ${decimal(rider.bikeMassKg)} kg", color = fieldMuted, fontSize = 13.sp)
+                    Text("骑手  ${decimal(rider.riderMassKg)} kg", color = rc.muted, fontSize = 13.sp)
+                    Text("车与装备  ${decimal(rider.bikeMassKg)} kg", color = rc.muted, fontSize = 13.sp)
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(Modifier.border(1.dp, fieldRule, RoadShape.control).padding(horizontal = 11.dp, vertical = 6.dp),
+                Row(Modifier.border(1.dp, rc.line, RoadShape.control).padding(horizontal = 11.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text("编辑资料", color = fieldInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    RoadSymbol(RoadIcon.ArrowRight, fieldInk, Modifier.size(15.dp))
+                    Text("编辑资料", color = rc.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    RoadSymbol(RoadIcon.ArrowRight, rc.ink, Modifier.size(15.dp))
                 }
             }
             if (artWidth >= 84.dp) {
                 Image(painterResource(R.drawable.bike_profile), contentDescription = null,
                     modifier = Modifier.size(artWidth, (artWidth / 1.5f).coerceAtMost(142.dp)),
                     contentScale = ContentScale.Fit, alignment = Alignment.CenterEnd,
-                    colorFilter = if (rc.dark) ColorFilter.tint(fieldInk.copy(alpha = .24f), BlendMode.SrcAtop) else null)
+                    colorFilter = if (rc.dark) ColorFilter.tint(rc.ink.copy(alpha = .24f), BlendMode.SrcAtop) else null)
             }
         }
     }
@@ -142,10 +139,10 @@ import androidx.compose.ui.unit.*
 @Composable private fun FieldSetting(label:String,value:String,icon:RoadIcon,open:()->Unit) {
     Row(Modifier.fillMaxWidth().clickable(role=Role.Button,onClick=open).heightIn(min=52.dp).padding(vertical=7.dp),
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-        RoadSymbol(icon,fieldMuted,Modifier.size(19.dp))
-        Text(label,Modifier.weight(1f),color=fieldInk,fontSize=16.sp)
-        Text(value,color=fieldMuted,fontSize=13.sp)
-        RoadSymbol(RoadIcon.ChevronRight,fieldMuted,Modifier.size(14.dp))
+        RoadSymbol(icon,rc.muted,Modifier.size(19.dp))
+        Text(label,Modifier.weight(1f),color=rc.ink,fontSize=16.sp)
+        Text(value,color=rc.muted,fontSize=13.sp)
+        RoadSymbol(RoadIcon.ChevronRight,rc.muted,Modifier.size(14.dp))
     }
-    HorizontalDivider(color=fieldRule)
+    HorizontalDivider(color=rc.line)
 }

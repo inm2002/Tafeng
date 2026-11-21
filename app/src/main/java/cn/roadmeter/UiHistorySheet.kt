@@ -73,7 +73,7 @@ private class HistorySheetMotion(initialGeometry:HistorySheetGeometry,initial:Hi
     fun moveTo(target:HistorySheetAnchor):Job {
         stop()
         return scope.launch {
-            animate(offset,geometry.offset(target),animationSpec=tween(230,easing=FastOutSlowInEasing)) {value,_->
+            animate(offset,geometry.offset(target),animationSpec=tween(RoadMotion.settle,easing=FastOutSlowInEasing)) {value,_->
                 offset=geometry.clamp(value)
             }
             anchor=target;onSettled(target)

@@ -32,41 +32,36 @@ internal enum class SettingsArea(val title:String) {
     var area by rememberSaveable { mutableStateOf<SettingsArea?>(null) }
     var weatherSettings by rememberSaveable { mutableStateOf(false) }
     val pageStates=rememberSaveableStateHolder()
-    if(weatherSettings) {
-        WeatherSettingsScreen { weatherSettings=false }
-        return
-    }
     val current=area
-    BackHandler(enabled=current!=null) {area=null}
-    if(current==null) {
-        pageStates.SaveableStateProvider("index") {
-            SettingsIndex(p,onProfile,onMaps,onCourses,onWeather,onDiagnostics,onBattery) { area = it }
-        }
-        return
-    }
-    if (current == SettingsArea.About) {
-        AboutScreen { area=null }
-        return
-    }
-    key(current) {
-        Column(Modifier.fillMaxSize()) {
-            SettingsHeader(current.title) {area=null}
-            Page {
-                when(current) {
-                    SettingsArea.Ride -> RideDisplaySettings(p,onFocus)
-                    SettingsArea.Voice -> VoiceSettings(p)
-                    SettingsArea.Rider -> RiderSettings(p,onProfile)
-                    SettingsArea.Map -> MapSettings(p,onMaps,onGnss,onWeather,onCourses) {weatherSettings=true}
-                    SettingsArea.Support -> Panel {
-                        SettingLink("手机能力与权限","CPU、GPU、NPU 与骑行传感器",onCapabilities)
-                        HorizontalDivider(color=rc.line)
-                        SettingLink("电量分析","查看骑行耗电，估算可用时长",onBattery)
-                        HorizontalDivider(color=rc.line)
-                        SettingLink("问题反馈","标记问题、导出诊断文件",onDiagnostics)
-                        HorizontalDivider(color=rc.line)
-                        SettingLink("查看示例活动","体验一次骑行的路线与分析",onDemo)
+    val depth = when { weatherSettings -> 2; current != null -> 1; else -> 0 }
+    BackHandler(enabled = current != null && !weatherSettings) { area = null }
+    Box(Modifier.fillMaxSize().pageEntrance(if (weatherSettings) "weather" else current, depth)) {
+        when {
+            weatherSettings -> WeatherSettingsScreen { weatherSettings = false }
+            current == null -> pageStates.SaveableStateProvider("index") {
+                SettingsIndex(p,onProfile,onMaps,onCourses,onWeather,onDiagnostics,onBattery) { area = it }
+            }
+            current == SettingsArea.About -> AboutScreen { area = null }
+            else -> key(current) {
+                SettingsFrame(current.title, { area = null }) {
+                    Page {
+                        when(current) {
+                            SettingsArea.Ride -> RideDisplaySettings(p,onFocus)
+                            SettingsArea.Voice -> VoiceSettings(p)
+                            SettingsArea.Rider -> RiderSettings(p,onProfile)
+                            SettingsArea.Map -> MapSettings(p,onMaps,onGnss,onWeather,onCourses) {weatherSettings=true}
+                            SettingsArea.Support -> Panel {
+                                SettingLink("手机能力与权限","CPU、GPU、NPU 与骑行传感器",onCapabilities)
+                                HorizontalDivider(color=rc.line)
+                                SettingLink("电量分析","查看骑行耗电，估算可用时长",onBattery)
+                                HorizontalDivider(color=rc.line)
+                                SettingLink("问题反馈","标记问题、导出诊断文件",onDiagnostics)
+                                HorizontalDivider(color=rc.line)
+                                SettingLink("查看示例活动","体验一次骑行的路线与分析",onDemo)
+                            }
+                            SettingsArea.About -> Unit
+                        }
                     }
-                    SettingsArea.About -> Unit
                 }
             }
         }
@@ -174,6 +169,6 @@ internal enum class SettingsArea(val title:String) {
             Text(title,color=rc.ink,fontWeight=FontWeight.SemiBold,fontSize=16.sp)
             Label(desc)
         }
-        Switch(checked=on,onCheckedChange=null)
+        RoadSwitch(checked=on,onCheckedChange=null)
     }
 }

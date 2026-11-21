@@ -111,7 +111,7 @@ private data class OverviewValue(val label:String,val value:String,val unit:Stri
 }
 
 @Composable internal fun HistoryDisclosure(title:String,subtitle:String,expanded:Boolean,onToggle:()->Unit) {
-    val angle by animateFloatAsState(if(expanded)180f else 0f,tween(180),label="详情分组展开")
+    val angle by animateFloatAsState(if(expanded)180f else 0f,tween(RoadMotion.page),label="详情分组展开")
     Surface(shape=RoadShape.card,color=rc.surface) {
         Row(Modifier.fillMaxWidth().clickable(role=Role.Button,onClick=onToggle,
             onClickLabel=if(expanded)"收起$title" else "展开$title")

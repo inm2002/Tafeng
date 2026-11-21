@@ -1,8 +1,10 @@
 package cn.roadmeter
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.IconButton
@@ -19,8 +21,10 @@ import androidx.compose.ui.unit.sp
 /** Host reserves its slot outside the primary data cells. Message updates never open another app. */
 @Composable internal fun RideMessageStrip(modifier:Modifier=Modifier) {
     val current by RideMessages.current.collectAsState()
-    AnimatedVisibility(visible=current!=null,enter=fadeIn(),exit=fadeOut(),modifier=modifier) {
-        current?.let {message ->
+    AnimatedContent(targetState = current, contentKey = { it != null }, modifier = modifier,
+        transitionSpec = { (fadeIn(tween(RoadMotion.feedback)) togetherWith fadeOut(tween(RoadMotion.exit))).using(null) },
+        label = "骑行消息") { message ->
+        if (message != null) {
             Row(Modifier.fillMaxWidth().height(48.dp).clip(RoadShape.control).background(rc.surface).padding(start=12.dp),
                 verticalAlignment=Alignment.CenterVertically) {
                 val heading=message.appName + if(message.count>1) "（${message.count}）" else ""

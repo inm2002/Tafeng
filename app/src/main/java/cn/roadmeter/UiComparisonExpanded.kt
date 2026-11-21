@@ -160,7 +160,7 @@ private val ComparisonViewportSaver=listSaver<MutableState<ComparisonViewport>,D
             Column(Modifier.fillMaxSize().padding(horizontal=if(focused)2.dp else if(compact)8.dp else 12.dp,vertical=2.dp),
                 verticalArrangement=Arrangement.spacedBy(2.dp)) {
               // Fade chrome only: no animated chart size or per-frame path rebuild during this transition.
-              AnimatedVisibility(!focused,enter=fadeIn(tween(140)),exit=fadeOut(tween(140))) {
+              AnimatedVisibility(!focused,enter=fadeIn(tween(RoadMotion.feedback)),exit=fadeOut(tween(RoadMotion.exit))) {
                 Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically,
                     horizontalArrangement=Arrangement.spacedBy(2.dp)) {
                     TextButton(onClick={close()},shape=RoadShape.control,contentPadding=PaddingValues(0.dp),
@@ -190,7 +190,7 @@ private val ComparisonViewportSaver=listSaver<MutableState<ComparisonViewport>,D
                 }
               }
                 Row(Modifier.weight(1f).fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(if(focused)0.dp else 5.dp)) {
-                  AnimatedVisibility(!focused,enter=fadeIn(tween(140)),exit=fadeOut(tween(140))) {
+                  AnimatedVisibility(!focused,enter=fadeIn(tween(RoadMotion.feedback)),exit=fadeOut(tween(RoadMotion.exit))) {
                     Column(Modifier.width(axisWidth).fillMaxHeight(),verticalArrangement=Arrangement.SpaceBetween) {
                         Caption(decimal(activeScale?.ceiling,active?.decimals ?: 0),12,rc.ink)
                         Caption(decimal(activeScale?.let {(it.floor+it.ceiling)/2},active?.decimals ?: 0),11,rc.muted)
@@ -266,7 +266,7 @@ private val ComparisonViewportSaver=listSaver<MutableState<ComparisonViewport>,D
                         Text(if(moving)"—" else clockText(view.end.roundToLong()),color=rc.muted,fontSize=10.sp,lineHeight=13.sp)
                     }
                 }
-              AnimatedVisibility(!focused,enter=fadeIn(tween(140)),exit=fadeOut(tween(140))) {
+              AnimatedVisibility(!focused,enter=fadeIn(tween(RoadMotion.feedback)),exit=fadeOut(tween(RoadMotion.exit))) {
                Column(verticalArrangement=Arrangement.spacedBy(2.dp)) {
                 Row(Modifier.fillMaxWidth().padding(start=axisWidth+5.dp),horizontalArrangement=Arrangement.SpaceBetween) {
                     Caption(if(moving)"—" else clockText(view.start.roundToLong()),10,rc.muted)

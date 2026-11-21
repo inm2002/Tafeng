@@ -128,7 +128,7 @@ import kotlin.math.roundToLong
             TextButton(onClick={choosingRange=!choosingRange},shape=RoadShape.control,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
                 Text(if(choosingRange) "收起区间选择" else "分析某段骑行")
             }
-            AnimatedVisibility(choosingRange) {
+            AnimatedVisibility(choosingRange, enter = roadExpand(), exit = roadCollapse()) {
                 Column {
                     Label(clockText(rangeStart.toLong())+" – "+clockText(rangeEnd.toLong()))
                     RangeSlider(value=rangeStart..rangeEnd,onValueChange={rangeStart=it.start;rangeEnd=it.endInclusive},

@@ -32,18 +32,6 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.*
 
-internal class RoadColors(val dark:Boolean) {
-    val bg = if(dark) Color(0xFF11191E) else Color(0xFFF5F6F8)
-    val surface = if(dark) Color(0xFF1A252C) else Color.White
-    val ink = if(dark) Color(0xFFECF2F5) else Color(0xFF18262D)
-    val muted = if(dark) Color(0xFFAAB8C1) else Color(0xFF5E6E78)
-    val line = if(dark) Color(0xFF34434D) else Color(0xFFE5E9ED)
-    val accent = Color(0xFF84E1D0)
-    val onAccent = Color(0xFF093D3E)
-    val green = if(dark) Color(0xFF84E1D0) else Color(0xFF007A80)
-    val warning = if(dark) Color(0xFFFFC080) else Color(0xFF964D12)
-    val hero = Color(0xFF182025)
-}
 internal val LocalRoadColors = staticCompositionLocalOf { RoadColors(false) }
 internal val rc:RoadColors @Composable get() = LocalRoadColors.current
 internal val round = RoadShape.card
@@ -72,7 +60,7 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
 }
 @Composable internal fun Action(text:String,onClick:()->Unit,m:Modifier=Modifier,primary:Boolean=false) {
     val bg=if(primary) rc.green else rc.surface
-    val fg=if(primary) (if(rc.dark) rc.onAccent else Color.White) else rc.ink
+    val fg=if(primary) rc.onGreen else rc.ink
     Box(m.heightIn(min=48.dp).clip(RoadShape.control).background(bg)
         .border(1.dp,if(primary) bg else rc.line,RoadShape.control)
         .clickable(role=Role.Button,onClick=onClick).padding(horizontal=10.dp,vertical=8.dp),contentAlignment=Alignment.Center) {
@@ -138,14 +126,7 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
         systemBars.isAppearanceLightStatusBars=!dark
         systemBars.isAppearanceLightNavigationBars=!dark
     }
-    val palette=remember(colors) { if(dark) darkColorScheme(primary=colors.accent,onPrimary=colors.onAccent,
-        secondary=colors.accent,onSecondary=colors.onAccent,secondaryContainer=colors.line,onSecondaryContainer=colors.ink,
-        background=colors.bg,onBackground=colors.ink,surface=colors.surface,onSurface=colors.ink,
-        surfaceVariant=colors.bg,onSurfaceVariant=colors.muted,outline=colors.muted,outlineVariant=colors.line)
-        else lightColorScheme(primary=colors.green,onPrimary=Color.White,
-            secondary=colors.green,onSecondary=Color.White,secondaryContainer=Color(0xFFE6F3F2),onSecondaryContainer=colors.ink,
-            background=colors.bg,onBackground=colors.ink,surface=colors.surface,onSurface=colors.ink,
-            surfaceVariant=colors.bg,onSurfaceVariant=colors.muted,outline=colors.muted,outlineVariant=colors.line) }
+    val palette=remember(colors) { colors.materialScheme() }
     val live=remember(rev) { e.live }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var panel by rememberSaveable { mutableStateOf<String?>(null) }
@@ -217,14 +198,14 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
         }
     }
     MaterialTheme(colorScheme=palette,shapes=RoadShape.material) {
-        CompositionLocalProvider(LocalRoadColors provides colors) {
+        CompositionLocalProvider(LocalRoadColors provides colors, LocalContentColor provides colors.ink) {
             val baseSemantics=if(panel==null)Modifier else Modifier.clearAndSetSemantics {}
             Column(Modifier.fillMaxSize().then(baseSemantics).background(colors.bg).safeDrawingPadding()) {
                 if(live.state!="idle") {
                     RideScreen(e,live,prefs,onGnss={panel="gnss"},onEnvironment={panel="weather"},onDiagnostics={panel="diagnostics"},mapActive=panel==null,onCourses={panel="courses"})
                 } else {
                     BackHandler(enabled=detail!=null) { detail=null }
-                    Box(Modifier.weight(1f)) {
+                    Box(Modifier.weight(1f).pageEntrance(detail ?: tab, if (detail == null) 0 else 1)) {
                         val visibleId=detail
                         if(visibleId!=null) key(visibleId) {
                             HistoryDetail(e.store,visibleId,prefs.getInt("ftp",0),
@@ -241,25 +222,30 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
                     }
                     if(detail==null) {
                         HorizontalDivider(color=colors.line)
-                        Row(Modifier.fillMaxWidth().background(fieldPaper).selectableGroup(),horizontalArrangement=Arrangement.SpaceEvenly) {
+                        Row(Modifier.fillMaxWidth().background(rc.bg).selectableGroup(),horizontalArrangement=Arrangement.SpaceEvenly) {
                             listOf("骑行","设备","历史","设置").forEachIndexed { i,t ->
                                 Column(Modifier.weight(1f).heightIn(min=56.dp).selectable(selected=i==tab,role=Role.Tab,onClick={openTab(i)}).padding(vertical=4.dp),
                                     horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
                                     NavIcon(i,i==tab)
-                                    Text(t,fontSize=12.sp,color=if(i==tab) fieldInk else fieldMuted,fontWeight=if(i==tab) FontWeight.Bold else FontWeight.Normal)
+                                    Text(t,fontSize=12.sp,color=if(i==tab) rc.ink else rc.muted,fontWeight=if(i==tab) FontWeight.Bold else FontWeight.Normal)
                                 }
                             }
                         }
                     }
                 }
             }
+            val panelMotion = Modifier.pageEntrance(panel, when (panel) {
+                null -> 0
+                "prepareDevices", "prepareCourses" -> 2
+                else -> 1
+            })
             panel?.let {visiblePanel -> key(visiblePanel) {
               val closePanel:()->Unit={
                 if(visiblePanel=="prepare")activity.cancelRidePreparation()
                 panel=if(visiblePanel in setOf("prepareDevices","prepareCourses")) "prepare" else null
               }
               ActivityFullscreenLayer(activity,onDismiss=closePanel,screenName=visiblePanel,immersive=false) {
-                Box(Modifier.fillMaxSize().background(colors.bg).safeDrawingPadding().imePadding()) {
+                Box(Modifier.fillMaxSize().background(colors.bg).then(panelMotion).safeDrawingPadding().imePadding()) {
                     if(visiblePanel=="prepare") RidePreparationScreen(e,live,rev,activity::startRide,
                         activity::retryPreparationSensors,activity::requestPrecision,activity::openLocationSettings,
                         onDevices={panel="prepareDevices"},onBack=closePanel,canRecord=activity.canStartRide(),onCourses={panel="prepareCourses"})

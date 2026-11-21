@@ -7,7 +7,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -151,9 +150,8 @@ import kotlin.math.sin
 
 @Composable private fun EnvironmentCurrent(live: Live) {
     val current=live.weather?.current
-    val light=Color(0xFFD1E2E9)
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(
-        Brush.linearGradient(listOf(Color(0xFF142F3A),Color(0xFF254A57)))).padding(20.dp),
+    val light=instrumentMuted
+    Column(Modifier.fillMaxWidth().clip(RoadShape.card).background(rc.hero).padding(20.dp),
         verticalArrangement=Arrangement.spacedBy(17.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             if(current?.weatherCode!=null) EnvironmentWeatherMark(current.weatherCode,ice,Modifier.size(34.dp))

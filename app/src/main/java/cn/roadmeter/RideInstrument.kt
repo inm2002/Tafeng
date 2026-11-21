@@ -17,7 +17,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.*
 import kotlin.math.*
 
-private val zoneColors=listOf(Color(0xFFA0ACB4),Color(0xFF83B9EF),ice,Color(0xFFF0D36C),
+private val zoneColors=listOf(Color(0xFFA0ACB4),Color(0xFF83B9EF),Color(0xFF8CDECE),Color(0xFFF0D36C),
     Color(0xFFFFA159),Color(0xFFFF735F),Color(0xFFDE93E8))
 internal fun powerZone(pct:Double) = listOf(55,75,90,105,120,150).count { pct>it }+1
 
@@ -202,8 +202,14 @@ internal fun powerZone(pct:Double) = listOf(55,75,90,105,120,150).count { pct>it
             if(value==null || !value.isFinite()) finish() else {
                 val pt=Offset(1.dp.toPx()+(w-2.dp.toPx())*i/(series.size-1).coerceAtLeast(1),
                     bottom-(bottom-top)*((value-origin)/span).toFloat())
-                if(first==null){first=pt;line.moveTo(pt.x,pt.y)}else line.lineTo(pt.x,pt.y)
-                last=pt;count++
+                if (first == null) {
+                    first = pt
+                    line.moveTo(pt.x, pt.y)
+                } else {
+                    line.lineTo(pt.x, pt.y)
+                }
+                last = pt
+                count++
                 if(i==series.lastIndex) drawCircle(Color.White,2.5.dp.toPx(),pt)
             }
         }
