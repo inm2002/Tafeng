@@ -68,6 +68,7 @@ import kotlinx.coroutines.withContext
                     val profile=store.physicsProfile(id)
                     val loaded=android.os.SystemClock.elapsedRealtime()
                     val result=trainingReview(ride,samples,laps,ride.ftpAtStart ?: ftp,profile)
+                        .copy(pauses=replayPauses(ride,store.events(id)))
                     Diagnostics.get(context).event("ui","history_analysis_ready",mapOf("ride" to id,
                         "samples" to samples.size,"readMs" to loaded-started,"analysisMs" to android.os.SystemClock.elapsedRealtime()-loaded))
                     result
@@ -217,7 +218,7 @@ import kotlinx.coroutines.withContext
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 // Leave the right-hand map controls a clear hit area on short landscape maps.
                 val exportEndPadding = if (maxHeight * (1f - obscured) < 200.dp) 68.dp else 16.dp
-                MapSurface("full",data.route,Modifier.fillMaxSize(),samples=data.samples,
+                MapSurface("full",data.route,Modifier.fillMaxSize(),samples=data.samples,pauses=data.pauses,
                     active=mapActive,interactive=true,bottomObscuredFraction=obscured)
                 Surface(Modifier.align(Alignment.TopStart).padding(16.dp),shape=RoadShape.control,
                     color=rc.surface.copy(alpha=.96f),shadowElevation=1.dp) {

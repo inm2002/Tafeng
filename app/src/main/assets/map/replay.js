@@ -94,15 +94,16 @@ window.RoadReplay = function (map, rows, positionChanged, staticMap) {
         }
         paint(Infinity,colors,.24);
     }
-    return function(second,metric) {
-        if(second===lastSecond && metric===lastMetric)return;
-        lastSecond=second;
+    var fixes=rows.filter(coordinate), lastPaused=null;
+    return function(second,metric,paused) {
+        if(second===lastSecond && metric===lastMetric && paused===lastPaused)return;
+        lastSecond=second;lastPaused=paused;
         setMetric(metric);paint(second,progress,1);
         if(staticMap)return;
-        var lo=0,hi=rows.length;
-        while(lo<hi){var mid=Math.floor((lo+hi)/2);if(rows[mid][0]<=second)lo=mid+1;else hi=mid;}
-        var row=rows[lo-1];
-        if(!row || row[0]!==second || !coordinate(row)) {
+        var lo=0,hi=fixes.length;
+        while(lo<hi){var mid=Math.floor((lo+hi)/2);if(fixes[mid][0]<=second)lo=mid+1;else hi=mid;}
+        var row=fixes[lo-1];
+        if(!row) {
             if(marker){map.removeLayer(marker);marker=null;}
             positionChanged(null);return;
         }
@@ -110,6 +111,11 @@ window.RoadReplay = function (map, rows, positionChanged, staticMap) {
         if(!marker)marker=L.marker(point,{interactive:false,zIndexOffset:1000,
             icon:L.divIcon({className:"rider-dot",html:"<span></span>",iconSize:[34,34],iconAnchor:[17,17]})}).addTo(map);
         else marker.setLatLng(point);
+        var element=marker.getElement();
+        if(element) {
+            element.classList.toggle("stale",row[0]!==second || !!paused);
+            element.classList.toggle("paused",!!paused);
+        }
         positionChanged(point);
     };
 };

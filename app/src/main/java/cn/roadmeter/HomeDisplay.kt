@@ -6,7 +6,7 @@ import java.time.ZoneId
 /** Only values rendered on the home page; pressure/GNSS samples and ride trends are intentionally absent. */
 internal data class HomeDisplayKey(
     val gpsStatus:String,val powerName:String?,val powerStatus:String,val heartName:String?,val heartStatus:String,
-    val watts:Int?,val heart:Int?,val weatherStatus:String,val weatherPlace:String?,
+    val watts:Int?,val heart:Int?,val powerBatteryPercent:Int?,val heartBatteryPercent:Int?,val weatherStatus:String,val weatherPlace:String?,
     val temperature:Double?,val windSpeed:Double?,val windFrom:Double?,val weatherFetchedAt:Long?,
     val localDay:Long,val weatherOlderThanDay:Boolean,val lastWeatherTime:Long?,
     val weatherSource:String?,val weatherQuotaNotice:String?,val weatherCondition:String?
@@ -21,6 +21,7 @@ internal fun homeDisplayKey(live:Live,powerName:String?,powerStatus:String,heart
                             nowMs:Long=System.currentTimeMillis(),zone:ZoneId=ZoneId.systemDefault()):HomeDisplayKey {
     val weather=live.weather
     return HomeDisplayKey(live.gpsStatus,powerName,powerStatus,heartName,heartStatus,live.power,live.hr,
+        live.powerBatteryPercent,live.heartBatteryPercent,
         live.weatherStatus,weather?.let(::weatherPlaceTitle),weather?.current?.temperatureC,
         weather?.current?.windSpeedMps,weather?.current?.windFromDegrees,weather?.fetchedAtMs,
         Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate().toEpochDay(),

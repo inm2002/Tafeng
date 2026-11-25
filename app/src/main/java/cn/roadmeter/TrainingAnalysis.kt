@@ -211,7 +211,8 @@ internal fun trainingLaps(laps: List<Lap>, samples: List<Sample>): List<Training
 internal data class TrainingReview(
     val ride: Ride, val samples: List<Sample>, val route: List<List<RoutePoint>>,
     val laps: List<TrainingLap>, val metrics: List<TrainingMetric>, val efforts: List<PowerEffort>,
-    val zoneCounts: List<Int>, val ftp: Int, val powerCoverage: PowerCoverage, val physicsProfile: RiderPhysicsProfile? = null
+    val zoneCounts: List<Int>, val ftp: Int, val powerCoverage: PowerCoverage, val physicsProfile: RiderPhysicsProfile? = null,
+    val pauses:List<ReplayPause> = emptyList()
 ) {
     val endSec = maxOf(ride.elapsedSec, samples.lastOrNull()?.elapsedSec ?: 0L)
 }

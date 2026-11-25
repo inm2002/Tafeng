@@ -135,14 +135,21 @@ def add(root, source, project=None):
             return meta, True
 
 
-def sample(root, key, metric, value):
-    if not isinstance(value,str) or len(value)>6:
-        raise ValueError("请输入 0–9999 的数值，最多保留一位小数")
-    validate_value(value)
+def sample(root, key, metric, value, event=None):
     folder = locate(root,key)
     with zipfile.ZipFile(folder/"package.tfvoice") as archive, tempfile.TemporaryDirectory(dir=root) as tmp:
         manifest=json.loads(archive.read("manifest.json"))
         coverage=manifest["coverage"]
+        if event is not None:
+            if not isinstance(event, str) or event not in coverage.get("events", []):
+                raise ValueError("这个语音包没有这条提醒，骑行中会使用系统声音")
+            clip=next((c for c in manifest["clips"] if c["id"] == "event." + event), None)
+            if clip is None:
+                raise ValueError("这个语音包缺少提醒片段")
+            return archive.read(clip["path"])
+        if not isinstance(value,str) or len(value)>6:
+            raise ValueError("请输入 0–9999 的数值，最多保留一位小数")
+        validate_value(value)
         if (metric not in coverage["metrics"] or int(Decimal(value))>coverage["numberMax"]
             or ("." in value and not coverage["decimalPlaces"])):
             raise ValueError("这个包未覆盖这条读数，手机会使用备用声音")

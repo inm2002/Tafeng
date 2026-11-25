@@ -13,6 +13,14 @@ class PackCoreTests(unittest.TestCase):
                 build_package(Path(td),"🚲"*21,"test-voice",[],{},Path("unused-ffmpeg"))
             with self.assertRaisesRegex(ValueError,"来源署名"):
                 build_package(Path(td),"测试","test-voice",[],{"referenceSource":"🚲"*31},Path("unused-ffmpeg"))
+    def test_alerts_are_present_in_every_language(self):
+        for locale in LANGUAGES:
+            items = {i["id"]: i["text"] for i in library_items(locale=locale)}
+            for key in ("cadence.low","cadence.high","power.battery_low","heart_rate.battery_low"):
+                self.assertTrue(items["event."+key])
+                if locale != "zh-CN":
+                    self.assertNotEqual(EVENTS[key], items["event."+key])
+
     def test_number_reading(self):
         for n,s in [(0,"零"),(10,"十"),(18,"十八"),(101,"一百零一"),(218,"二百一十八"),(1018,"一千零一十八"),(1100,"一千一百"),(9999,"九千九百九十九")]: self.assertEqual(integer_text(n),s)
     def test_all_numbers_lossless(self):

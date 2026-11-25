@@ -24,14 +24,15 @@ import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-internal data class DiagnosticExportOptions(val rideId:Long?,val includeLocation:Boolean=false,val note:String="",
+internal data class DiagnosticExportOptions(val rideIds:List<Long>,val includeLocation:Boolean=false,val note:String="",
     val includePreviousSessions:Boolean=false)
 internal data class DiagnosticExportResult(val files:Int,val samples:Int,val logFiles:Int)
 
 internal object DiagnosticExport {
     suspend fun write(context:Context,store:Store,live:Live,options:DiagnosticExportOptions,target:OutputStream):DiagnosticExportResult = withContext(Dispatchers.IO) {
         val log=Diagnostics.get(context)
-        log.event("diagnostics","export_start",mapOf("selectedRideId" to options.rideId,"includeLocation" to options.includeLocation))
+        val ids = options.rideIds.distinct()
+        log.event("diagnostics","export_start",mapOf("selectedRideIds" to ids,"includeLocation" to options.includeLocation))
         val temp=File(context.cacheDir,"diagnostic-export-${UUID.randomUUID()}")
         check(temp.mkdirs()) { "无法创建导出缓存，请检查存储空间" }
         try {
@@ -39,35 +40,19 @@ internal object DiagnosticExport {
             val snapshot=if(options.includePreviousSessions) all else currentDiagnosticSession(all,File(temp,"current"))
             val performance=performanceJson(snapshot,context.packageName)
             val voicePerformance=voicePerformanceJson(snapshot)
-            // Keep the DB snapshot brief; compression and log streaming never hold the DB lock.
-            val db=store.readableDatabase
-            db.beginTransactionNonExclusive()
-            val captured=try {
-                val ride=options.rideId?.let(store::ride)
-                ExportRide(ride,ride?.let { store.samples(it.id) }.orEmpty(),ride?.let { store.laps(it.id) }.orEmpty(),
-                    ride?.let { store.events(it.id) }.orEmpty(),ride?.let { store.physicsProfile(it.id) },
-                    ride?.let { store.batterySamples(it.id) }.orEmpty())
-            } finally { db.endTransaction() }
+            var sampleCount = 0
+            var batteryCount = 0
             var count=0
             ZipOutputStream(target.buffered()).use { zip ->
                 fun entry(name:String,content:String) {
                     zip.putNextEntry(ZipEntry(name));zip.write(content.toByteArray(Charsets.UTF_8));zip.closeEntry();count++
                 }
-                val manifest=jsonObject(mapOf("format" to "roadmeter-diagnostics","schema" to 1,
-                    "createdAtMs" to System.currentTimeMillis(),"createdElapsedMs" to SystemClock.elapsedRealtime(),
-                    "locationIncluded" to options.includeLocation,"selectedRideId" to options.rideId,
-                    "note" to options.note.take(2000),"sampleCount" to captured.samples.size,
-                    "logInfo" to infoMap(snapshot.info),"performanceSchema" to 1,"batterySchema" to 1,"voiceSchema" to 1,
-                    "batterySampleCount" to captured.battery.size,
-                    "logScope" to if(options.includePreviousSessions) "rolling_sessions" else "current_session",
-                    "exportScope" to if(options.includePreviousSessions) "本次及之前的使用记录" else "本次使用记录"))
-                entry("manifest.json",manifest.toString(2))
                 entry("environment.json",deviceEnvironment(context).toString(2))
                 entry("live.json",redactDiagnosticJson(liveJson(live),options.includeLocation).toString(2))
                 entry("performance.json",redactDiagnosticJson(performance,options.includeLocation).toString(2))
                 entry("voice.json",voicePerformance.toString(2))
                 val prefs=context.getSharedPreferences("settings",Context.MODE_PRIVATE)
-                val keys=setOf("ftp","keepScreen","autoPause","theme","dashboard.overview.fields","dashboard.start.page",
+                val keys=setOf("cadenceAlertEnabled","cadenceAlertLow","cadenceAlertHigh","peripheralBatteryLimit","ftp","keepScreen","autoPause","theme","dashboard.overview.fields","dashboard.start.page",
                     "voiceDistance","voiceDistanceMeters","voiceBackend","voiceEngine","voiceName","voiceRate","voicePitch","rideFocusEnabled",
                     "zipVoiceSteps","zipLastGenerationSteps","zipLastSynthesisMs","zipLastAudioMs","zipLastGeneratedAt",
                     "zipLastExecutionProvider","zipLastExecutionThreads","zipLastAccelerationDecision","zipLastNnapiKernelCount","zipLastCpuKernelCount",
@@ -83,25 +68,39 @@ internal object DiagnosticExport {
                         "localDailyLimit" to usage.dailyLimit,"localMonthlyLimit" to usage.monthlyLimit,
                         "localDayUsed" to usage.dayUsed,"localMonthUsed" to usage.monthUsed))
                 entry("settings.json",jsonObject(safeSettings).toString(2))
-                entry("README.txt",readme(options,captured.ride))
-                captured.ride?.let { ride ->
-                    entry("ride/summary.json",jsonObject(mapOf("id" to ride.id,"title" to ride.title,"isSimulated" to ride.isSimulated,
+                entry("README.txt",readme(options))
+                for (id in ids) {
+                    val captured = captureRide(store, id)
+                    val ride = captured.ride
+                    val prefix = if (ids.size == 1) "ride" else "rides/$id"
+                    sampleCount += captured.samples.size
+                    batteryCount += captured.battery.size
+                    entry("$prefix/summary.json",jsonObject(mapOf("id" to ride.id,"title" to ride.title,"isSimulated" to ride.isSimulated,
                         "startMs" to ride.startMs,"endMs" to ride.endMs,"state" to ride.status,"elapsedSec" to ride.elapsedSec,
                         "activeMs" to ride.timerMs,"distanceM" to ride.distanceM,"ascentM" to ride.ascentM,
                         "avgPower" to ride.avgPower,"maxPower" to ride.maxPower,"avgHr" to ride.avgHr,"maxHr" to ride.maxHr,
                         "maxSpeedKmh" to ride.maxSpeedKmh,"sampleCount" to captured.samples.size)).toString(2))
-                    entry("ride/physics.json",jsonObject(captured.profile?.let { mapOf("riderMassKg" to it.riderMassKg,"bikeMassKg" to it.bikeMassKg,
+                    entry("$prefix/physics.json",jsonObject(captured.profile?.let { mapOf("riderMassKg" to it.riderMassKg,"bikeMassKg" to it.bikeMassKg,
                         "cdaM2" to it.cdaM2,"rollingCoefficient" to it.rollingCoefficient,"driveEfficiency" to it.driveEfficiency) }.orEmpty()).toString(2))
-                    zip.putNextEntry(ZipEntry("ride/samples.csv"))
+                    zip.putNextEntry(ZipEntry("$prefix/samples.csv"))
                     zip.write((sampleHeader+"\n").toByteArray(Charsets.UTF_8))
                     captured.samples.forEach { s -> zip.write((sampleCsv(s,options.includeLocation)+"\n").toByteArray(Charsets.UTF_8)) }
                     zip.closeEntry();count++
-                    entry("ride/laps.csv","number,start_ms,end_ms,distance_m,elapsed_s,moving_s\n"+captured.laps.joinToString("\n") {
+                    entry("$prefix/laps.csv","number,start_ms,end_ms,distance_m,elapsed_s,moving_s\n"+captured.laps.joinToString("\n") {
                         csvRow(listOf(it.number,it.startMs,it.endMs,it.distanceM,it.elapsedSec,it.movingSec)) })
-                    entry("ride/events.csv","wall_ms,running\n"+captured.events.joinToString("\n") { csvRow(listOf(it.timeMs,it.running)) })
-                    entry("ride/battery.csv",batteryHeader+"\n"+captured.battery.joinToString("\n",transform=::batteryCsv))
-                    entry("ride/battery-summary.json",jsonObject(batterySummaryFields(summarizeBattery(captured.battery))).toString(2))
+                    entry("$prefix/events.csv","wall_ms,running,reason\n"+captured.events.joinToString("\n") { csvRow(listOf(it.timeMs,it.running,it.reason)) })
+                    entry("$prefix/battery.csv",batteryHeader+"\n"+captured.battery.joinToString("\n",transform=::batteryCsv))
+                    entry("$prefix/battery-summary.json",jsonObject(batterySummaryFields(summarizeBattery(captured.battery))).toString(2))
                 }
+                val manifest=jsonObject(mapOf("format" to "roadmeter-diagnostics","schema" to if (ids.size > 1) 2 else 1,
+                    "createdAtMs" to System.currentTimeMillis(),"createdElapsedMs" to SystemClock.elapsedRealtime(),
+                    "locationIncluded" to options.includeLocation,"selectedRideId" to ids.singleOrNull(), "selectedRideIds" to ids,
+                    "note" to options.note.take(2000),"sampleCount" to sampleCount,
+                    "logInfo" to infoMap(snapshot.info),"performanceSchema" to 1,"batterySchema" to 1,"voiceSchema" to 1,
+                    "batterySampleCount" to batteryCount,
+                    "logScope" to if(options.includePreviousSessions) "rolling_sessions" else "current_session",
+                    "exportScope" to if(options.includePreviousSessions) "本次及之前的使用记录" else "本次使用记录"))
+                entry("manifest.json",manifest.toString(2))
                 for(file in snapshot.files) {
                     zip.putNextEntry(ZipEntry("logs/"+file.name))
                     if(options.includeLocation) file.inputStream().use { it.copyTo(zip) }
@@ -114,8 +113,8 @@ internal object DiagnosticExport {
                     zip.closeEntry();count++
                 }
             }
-            log.event("diagnostics","export_complete",mapOf("files" to count,"samples" to captured.samples.size,"selectedRideId" to options.rideId))
-            DiagnosticExportResult(count,captured.samples.size,snapshot.files.size)
+            log.event("diagnostics","export_complete",mapOf("files" to count,"samples" to sampleCount,"selectedRideIds" to ids))
+            DiagnosticExportResult(count,sampleCount,snapshot.files.size)
         } finally { temp.deleteRecursively() }
     }
 
@@ -134,10 +133,21 @@ internal object DiagnosticExport {
         return DiagnosticSnapshot(selected,snapshot.info)
     }
 
-    private data class ExportRide(val ride:Ride?,val samples:List<Sample>,val laps:List<Lap>,val events:List<RideEvent>,val profile:RiderPhysicsProfile?,val battery:List<BatterySample>)
+    // Release the read transaction before compression; keep only one activity in memory.
+    private fun captureRide(store: Store, id: Long): ExportRide {
+        val db = store.readableDatabase
+        db.beginTransactionNonExclusive()
+        return try {
+            val ride = checkNotNull(store.ride(id)) { "骑行记录已删除，请重新选择" }
+            ExportRide(ride, store.samples(id, raw=true), store.laps(id), store.events(id),
+                store.physicsProfile(id), store.batterySamples(id))
+        } finally { db.endTransaction() }
+    }
+
+    private data class ExportRide(val ride:Ride,val samples:List<Sample>,val laps:List<Lap>,val events:List<RideEvent>,val profile:RiderPhysicsProfile?,val battery:List<BatterySample>)
     private fun infoMap(i:DiagnosticInfo)=mapOf("session" to i.session,"queued" to i.queued,"written" to i.written,
         "dropped" to i.dropped,"writeErrors" to i.writeErrors,"bytes" to i.bytes,"files" to i.files,"detailed" to i.detailed)
-    private fun readme(options:DiagnosticExportOptions,ride:Ride?)="""
+    private fun readme(options:DiagnosticExportOptions)="""
         踏风诊断包（UTF-8）
         manifest.json：导出时间、备注、范围、日志丢弃/写入错误计数。
         environment.json：应用版本、Android/机型、电池、权限、定位与后台限制。
@@ -156,13 +166,13 @@ internal object DiagnosticExport {
         日志按容量滚动，早期记录可能已淘汰，队列丢弃和写入异常见manifest。骑行历史的采样精度与诊断模式无关。
         ride/samples.csv：一秒采样槽，空字段表示缺测（不是0）；segment变化、暂停和GPS缺测不得跨段连线。
         power_w 为功率计读数，estimated_power_w 为模型估算。weather_source 对应该行天气值的来源（和风天气、Open-Meteo 或模拟天气），weather_time_ms 为该来源的数据时刻。weather_text 保留来源提供的天气现象原文，weather_code 为可映射的 WMO 天气代码。pressure_hpa 来自手机气压计，weather_pressure_hpa 表示天气数据中的地面气压。气温、风速和风向取自天气来源。
-        events.csv的running=false/true是停止/恢复计时，laps.csv是分圈。
+        events.csv 的 running=false/true 是停止/恢复计时，reason=auto 表示自动暂停。旧记录可能没有原因。laps.csv 是分圈。
         ride/battery.csv：本次骑行的整机电池观察（含暂停），不是踏风独立耗电。约60秒采样，并记录电量/充电/亮灭屏/省电状态变化；未额外启动采样唤醒锁。
         电池wall_ms是采集时系统时间；ride_elapsed_ms用于对应骑行图表，monotonic_ms仅可在相同battery_session内计算间隔。重启/恢复或超过125秒的采样空白不跨段积分。
         battery-summary.json：已观察时段、亮屏/插电时间与净放电百分点。温度是电池温度，不是气温。未支持字段为空；电流正值表示充入电池、负值表示放电。
         放电速度仅在有效未插电观察累计至少30分钟且下降至少3个百分点时提供；充电、缺测和异常跳变不计入速度。剩余时间仅参考最新连续放电段，不能保证实际续航。
         当前轨迹坐标导出：${options.includeLocation}。关闭时移除自动采集的坐标/地名及可能夹带位置的异常文本；异常类型和栈位置保留，用户填写的备注保留。
-        选择记录：${ride?.id ?: "无"}；模拟记录：${ride?.isSimulated ?: false}。
+        选择记录：${options.rideIds.distinct().joinToString().ifEmpty { "无" }}。单条记录位于 ride/，多条记录位于各自的 rides/<id>/ 目录，模拟标识见各自的 summary.json。
         日志仅保存在本机，本功能不自动上传。复现问题后尽快导出本包，附发生时刻、操作和设备型号。
         模拟骑行只能用于界面/长记录处理验证，不能证明实际无线或户外定位性能。
     """.trimIndent()

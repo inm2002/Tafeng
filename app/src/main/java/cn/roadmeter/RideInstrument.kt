@@ -35,7 +35,12 @@ internal fun powerZone(pct:Double) = listOf(55,75,90,105,120,150).count { pct>it
     val chart=remember(page,l.recentSpeedSeries,l.recentPowerSeries,l.recentAltitude){
         when(page){1->l.recentPowerSeries.map { it?.toDouble() };2->l.recentAltitude;else->l.recentSpeedSeries}
     }
-    BoxWithConstraints(modifier.clip(RoadShape.inset).background(instrument)) {
+    val trace=when(page) {
+        0->Modifier.readingDrawTrace(l,"speed",l.fixReceivedMs.takeIf {l.speedKmh!=null},l.fixMeasurementMs)
+        1->Modifier.readingDrawTrace(l,"power3s",l.powerPacketMs.takeIf {watts!=null})
+        else->Modifier.readingDrawTrace(l,"grade",l.fixReceivedMs.takeIf {l.grade!=null},l.fixMeasurementMs)
+    }
+    BoxWithConstraints(modifier.then(trace).clip(RoadShape.inset).background(instrument)) {
         val scale=LocalDensity.current.fontScale
         val brief=maxHeight<(230f*scale).dp
         val padding=if(brief)8.dp else 10.dp

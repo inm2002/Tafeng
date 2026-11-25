@@ -35,12 +35,12 @@ import androidx.compose.ui.unit.sp
 private enum class PairStep { Devices, Detail, Type, Prepare, Phone, Search, Test }
 
 private data class SensorReading(
-    val address: String?, val name: String?, val status: String, val value: Int?, val receivedAt: Long?
+    val address: String?, val name: String?, val status: String, val value: Int?, val receivedAt: Long?, val battery: String
 )
 
 private fun Ble.reading(role: String): SensorReading =
-    if (role == "power") SensorReading(selectedAddress(role), powerName, powerStatus, power, powerAtMs)
-    else SensorReading(selectedAddress(role), hrName, hrStatus, hr, hrAtMs)
+    if (role == "power") SensorReading(selectedAddress(role), powerName, powerStatus, power, powerAtMs, batteryLabel(role))
+    else SensorReading(selectedAddress(role), hrName, hrStatus, hr, hrAtMs, batteryLabel(role))
 
 private fun roleTitle(role: String) = if (role == "power") "功率计" else "心率设备"
 private fun unitFor(role: String) = if (role == "power") "W" else "bpm"
@@ -188,6 +188,7 @@ internal fun DeviceScreen(ble: Ble, revision: Int, scan: () -> Unit, backToRide:
                         val hasMissingData=(power.address!=null && power.value==null) || (heart.address!=null && heart.value==null)
                         if(hasMissingData)Action("连接我的设备",connectSaved,Modifier.fillMaxWidth(),true)
                     }
+                    PeripheralBatterySettings(context.getSharedPreferences("settings", Context.MODE_PRIVATE))
                     Trouble(null,showHelp,{showHelp=!showHelp})
                     if(showHelp) {
                         Action("搜索附近的骑行传感器",{manual=true;fromSaved=false;search()},Modifier.fillMaxWidth())
@@ -203,6 +204,7 @@ internal fun DeviceScreen(ble: Ble, revision: Int, scan: () -> Unit, backToRide:
                             Text(reading.status.ifBlank {"等待连接"},color=rc.ink,fontSize=15.sp)
                         }
                         Digits(reading.value?.let {"$it ${unitFor(role)}"} ?: "— ${unitFor(role)}",32,rc.ink)
+                        ValueRow("设备电量", reading.battery)
                         if(role=="power" && reading.value!=null && ble.cadence!=null)ValueRow("踏频","${ble.cadence} rpm")
                         if(reading.value==null)Label(if(role=="power")"转动曲柄唤醒功率计，然后连接。" else "戴好心率带或臂带。如果使用手表，请开启蓝牙心率广播。")
                         reading.address?.let {address->
@@ -323,6 +325,7 @@ internal fun DeviceScreen(ble: Ble, revision: Int, scan: () -> Unit, backToRide:
                 overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             Text(roleTitle(kind)+" · "+if(reading.value!=null)"正在接收" else reading.status.ifBlank {"待连接"},
                 color=rc.muted,fontSize=12.sp,maxLines=2)
+            Label("电量 · " + reading.battery)
             reading.value?.let { Text("$it ${unitFor(kind)}",color=rc.ink,fontSize=22.sp,fontWeight=FontWeight.SemiBold,
                 style=androidx.compose.ui.text.TextStyle(fontFeatureSettings="tnum")) }
         }

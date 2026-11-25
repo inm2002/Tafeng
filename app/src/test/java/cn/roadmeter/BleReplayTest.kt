@@ -56,6 +56,9 @@ class BleReplayTest {
     ) : GattConnection {
         val commands = mutableListOf<String>()
         var cccd: ByteArray? = null
+        var batterySupported = false
+        override fun hasBatteryLevel() = batterySupported
+        override fun readBattery(): Boolean { commands += "readBattery"; return true }
         var enableError: BleIssue? = null
         override fun discover() { commands += "discover" }
         override fun enableNotifications() {
@@ -74,6 +77,30 @@ class BleReplayTest {
     private fun bytes(vararg values: Int) = values.map(Int::toByte).toByteArray()
     private fun crank(watts: Int, revs: Int, ticks: Int) =
         bytes(32, 0, watts, watts ushr 8, revs, revs ushr 8, ticks, ticks ushr 8)
+
+    @Test fun batteryReadWaitsForCccdAndNeverOverwritesNewConnection() {
+        ble.select("power", powerMac)
+        val first = platform.last("power")
+        first.batterySupported = true
+        first.events.connected()
+        first.events.services(true)
+        assertFalse("readBattery" in first.commands)
+        first.events.subscribed(true)
+        assertEquals("readBattery", first.commands.last())
+        first.events.battery(0)
+        assertEquals(0, ble.batteryPercent("power"))
+        first.events.notification(bytes(0,0,123,0))
+        assertEquals(123, ble.power)
+        first.events.disconnected()
+        assertNull(ble.batteryPercent("power"))
+        platform.advance(1000)
+        val second = platform.last("power")
+        second.ready()
+        first.events.battery(88)
+        assertNull(ble.batteryPercent("power"))
+        assertEquals("设备未提供", ble.batteryLabel("power"))
+        assertFalse("readBattery" in second.commands)
+    }
 
     @Test fun preparationCancellationReleasesOnlyNewLinksAndKeepsSavedDevices() {
         platform.saved["power"]=BleDevice("4iiii",powerMac,"power")

@@ -56,22 +56,28 @@ internal class CrankCadence {
     private var stamp = 0
     private var lastEventAt = 0L
     private var rpm: Int? = null
+    private var coasting = false
 
     fun reset() {
         revolutions = null
+        coasting = false
         rpm = null
     }
 
     fun onPacket(revs: Int, event: Int, now: Long): Int? {
         val old = revolutions
         if (old == revs && event == stamp) {
-            return if (now - lastEventAt >= 4_000) 0 else rpm
+            // Repeated crank timestamps indicate coasting only while packets still arrive.
+            val stopAfterMs = rpm?.let { (105_000L / it + 250L).coerceAtLeast(1_450L) } ?: 4_000L
+            if (now - lastEventAt >= stopAfterMs) coasting = true
+            return if (coasting) 0 else rpm
         }
         val ticks = (event - stamp) and 0xffff
         val turns = (revs - (old ?: revs)) and 0xffff
-        rpm = if (old != null && now - lastEventAt < 30_000 && ticks > 0 && turns > 0) {
+        rpm = if (old != null && !coasting && now - lastEventAt < 30_000 && ticks > 0 && turns > 0) {
             (turns * 60.0 * 1024 / ticks).roundToInt().takeIf { it in 1..300 }
         } else null
+        coasting = false
         revolutions = revs
         stamp = event
         lastEventAt = now

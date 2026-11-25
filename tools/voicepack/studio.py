@@ -375,8 +375,24 @@ class Handler(BaseHTTPRequestHandler):
         if not self.safe_request():self.json({"error":"仅接受本机访问"},403);return
         path=unquote(urlparse(self.path).path)
         if path=="/":self.send(200,(HERE/"studio.html").read_text(encoding="utf-8").replace("{{TOKEN}}",TOKEN).encode(),"text/html; charset=utf-8")
-        elif path in ("/studio.css","/studio.js","/catalog.js","/guide.txt"):
-            asset,kind={"/studio.css":("studio.css","text/css"),"/studio.js":("studio.js","application/javascript"),"/catalog.js":("catalog.js","application/javascript"),"/guide.txt":("使用说明.txt","text/plain")}[path]
+        elif path in ("/guide", "/guide.txt"):
+            guide = (HERE / "README.md").read_text(encoding="utf-8")
+            page = ("<!doctype html><html lang='zh-CN'><meta charset='utf-8'>"
+                    "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+                    "<title>踏风语音工作室 · 使用指南</title>"
+                    "<style>body{max-width:48rem;margin:2rem auto;padding:0 1.2rem;"
+                    "font:1rem/1.8 system-ui,sans-serif;color:#25352c;background:#faf9f5}"
+                    "h2{margin-top:2rem}li{margin:.7rem 0}a{color:#315b44}"
+                    "pre{padding:1rem;overflow:auto;background:#eeeee7}"
+                    "code{overflow-wrap:anywhere}img{max-width:100%;height:auto}</style><main>" + guide + "</main></html>")
+            self.send(200, page.encode(), "text/html; charset=utf-8")
+        elif path in ("/studio-guide.webp", "/studio-library.gif"):
+            kind = "image/gif" if path.endswith(".gif") else "image/webp"
+            self.send(200, (HERE / path[1:]).read_bytes(), kind)
+        elif path in ("/FORMAT.md", "/index-runtime/README.md"):
+            self.send(200, (HERE / path[1:]).read_bytes(), "text/plain; charset=utf-8")
+        elif path in ("/studio.css","/studio.js","/catalog.js"):
+            asset,kind={"/studio.css":("studio.css","text/css"),"/studio.js":("studio.js","application/javascript"),"/catalog.js":("catalog.js","application/javascript")}[path]
             self.send(200,(HERE/asset).read_bytes(),kind+"; charset=utf-8")
         elif path=="/api/state":
             with LOCK:data=dict(STATE)
@@ -444,7 +460,7 @@ class Handler(BaseHTTPRequestHandler):
             request=json.loads(data)
             if not isinstance(request,dict):raise ValueError("请求内容不正确，请重新打开工具")
             if path=="/api/package-sample":
-                audio=shelf.sample(WORK/"packages",request.get("key"),request.get("metric"),request.get("value"))
+                audio=shelf.sample(WORK/"packages",request.get("key"),request.get("metric"),request.get("value"),request.get("event"))
                 self.send(200,audio,"audio/wav");return
             if path=="/api/collect":
                 project=project_path(request["projectId"])

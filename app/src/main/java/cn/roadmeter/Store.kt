@@ -29,7 +29,7 @@ data class Lap(
     val number: Int, val startMs: Long, val endMs: Long, val distanceM: Double,
     val elapsedSec: Long, val movingSec: Long
 )
-data class RideEvent(val timeMs: Long, val running: Boolean)
+data class RideEvent(val timeMs: Long, val running: Boolean, val reason:String?=null)
 internal data class Checkpoint(
     val id: Long, val start: Long, val last: Long, val elapsedMs: Long, val activeMs: Long,
     val distance: Double, val ascent: Double, val segment: Int,
@@ -39,7 +39,7 @@ internal data class Checkpoint(
 private fun Cursor.doubleOrNull(index: Int) = if (isNull(index)) null else getDouble(index)
 private fun Cursor.intOrNull(index: Int) = if (isNull(index)) null else getInt(index)
 
-internal const val rideDatabaseVersion = 6
+internal const val rideDatabaseVersion = 7
 private const val sampleInsert = """INSERT INTO samples(ride,time,elapsed,distance,speed,grade,alt,power,cadence,hr,lat,lon,segment,
     pressure,temperature,weatherPressure,windSpeed,windFrom,weatherCode,weatherTime,heading,headwind,estimatedPower,weatherSource,weatherText)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
@@ -76,6 +76,11 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
         db.execSQL("ALTER TABLE samples ADD COLUMN weatherSource TEXT DEFAULT ''")
         db.execSQL("ALTER TABLE samples ADD COLUMN weatherText TEXT")
     }
+    private fun addRecordingTimeline(db:SQLiteDatabase) {
+        db.execSQL("ALTER TABLE events ADD COLUMN reason TEXT")
+        db.execSQL("ALTER TABLE rides ADD COLUMN stableSlots INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("UPDATE rides SET energyKcal=NULL WHERE energyKcal IS NOT NULL AND isSimulated=0")
+    }
     init { setWriteAheadLoggingEnabled(true) }
     override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
     override fun onCreate(db: SQLiteDatabase) {
@@ -101,6 +106,7 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
         addBatteryTable(db)
         addRideSummaryColumns(db)
         addWeatherDetails(db)
+        addRecordingTimeline(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if(oldVersion !in 1 until rideDatabaseVersion || newVersion!=rideDatabaseVersion) throw IllegalStateException("无法识别的记录库版本 $oldVersion → $newVersion")
@@ -109,6 +115,7 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
         if(oldVersion<4) addBatteryTable(db)
         if(oldVersion<5) addRideSummaryColumns(db)
         if(oldVersion<6) addWeatherDetails(db)
+        if(oldVersion<7) addRecordingTimeline(db)
     }
     private inline fun <T> tx(block: (SQLiteDatabase) -> T): T {
         val db = writableDatabase
@@ -118,11 +125,12 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
     }
     internal fun create(start: Long, ftpAtStart:Int=0): Long = tx { db ->
         val values = android.content.ContentValues().apply {
+            put("stableSlots",1)
             put("ftpAtStart",ftpAtStart.coerceAtLeast(0))
             put("start",start); put("last",start); put("lapStart",start); put("state","recording")
         }
         val id = db.insertOrThrow("rides", null, values)
-        db.execSQL("INSERT INTO events VALUES(?,?,1)", arrayOf(id,start))
+        db.execSQL("INSERT INTO events(ride,time,running) VALUES(?,?,1)", arrayOf(id,start))
         id
     }
     internal fun demoRideId(key: String): Long? = readableDatabase.rawQuery(
@@ -166,7 +174,7 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
                 statement.executeInsert()
             }
         }
-        demo.events.forEach { event -> db.execSQL("INSERT INTO events VALUES(?,?,?)",arrayOf(id,event.timeMs,if(event.running) 1 else 0)) }
+        demo.events.forEach { event -> db.execSQL("INSERT INTO events(ride,time,running) VALUES(?,?,?)",arrayOf(id,event.timeMs,if(event.running) 1 else 0)) }
         demo.laps.forEach { lap -> db.execSQL("INSERT INTO laps VALUES(?,?,?,?,?,?,?)",
             arrayOf(id,lap.number,lap.startMs,lap.endMs,lap.distanceM,lap.elapsedSec,lap.movingSec)) }
         val p=demo.profile
@@ -203,7 +211,7 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
                     speedMax=CASE WHEN ?3 IS NOT NULL AND (speedMax IS NULL OR ?3>speedMax) THEN ?3 ELSE speedMax END
                     WHERE id=?4""", arrayOf(s.power,s.hr,s.speedKmh,c.id))
             }
-            if(event != null) db.execSQL("INSERT INTO events VALUES(?,?,?)", arrayOf(c.id,event.timeMs,if(event.running) 1 else 0))
+            if(event != null) db.execSQL("INSERT INTO events(ride,time,running,reason) VALUES(?,?,?,?)", arrayOf(c.id,event.timeMs,if(event.running) 1 else 0,event.reason))
             if(lap != null) db.execSQL("INSERT INTO laps VALUES(?,?,?,?,?,?,?)",
                 arrayOf(c.id,lap.number,lap.startMs,lap.endMs,lap.distanceM,lap.elapsedSec,lap.movingSec))
         }
@@ -224,7 +232,10 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
             if(!c.moveToFirst() || c.getLong(1)<2) return null
             c.doubleOrNull(0)?.let { return it.takeIf { value -> value>=0.0 } }
         }
-        val estimate=db.rawQuery("SELECT time,elapsed,segment,power FROM samples WHERE ride=? ORDER BY time,rowid",arrayOf(id.toString())).use { c ->
+        val legacyStart=legacySlotStart(id)
+        val estimate=if(legacyStart!=null) readSamples(id,legacyStart) { rows ->
+            energyFromObservations(rows.map {PowerObservation(it.timeMs,it.elapsedSec,it.segment,it.power)})?.kcal
+        } else db.rawQuery("SELECT time,elapsed,segment,power FROM samples WHERE ride=? ORDER BY time,rowid",arrayOf(id.toString())).use { c ->
             val readings=sequence {
                 while(c.moveToNext()) yield(PowerObservation(c.getLong(0),c.getLong(1),c.getInt(2),c.intOrNull(3)))
             }
@@ -300,27 +311,37 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
             batch.toString()
         }
     }
-    fun samples(id: Long): List<Sample> = readableDatabase.rawQuery(
+    private fun legacySlotStart(id:Long):Long? = readableDatabase.rawQuery(
+        "SELECT start FROM rides WHERE id=? AND stableSlots=0 AND isSimulated=0",arrayOf(id.toString())
+    ).use { if(it.moveToFirst()) it.getLong(0) else null }
+
+    fun samples(id:Long,raw:Boolean=false):List<Sample> =
+        readSamples(id,if(raw)null else legacySlotStart(id)) { it.toList() }
+
+    private fun <T> readSamples(id:Long,legacyStart:Long?,consume:(Sequence<Sample>)->T):T = readableDatabase.rawQuery(
         """SELECT time,elapsed,distance,speed,grade,alt,power,cadence,hr,lat,lon,segment,pressure,temperature,weatherPressure,
             windSpeed,windFrom,weatherCode,weatherTime,heading,headwind,estimatedPower,
             CASE WHEN weatherSource='' THEN CASE WHEN weatherTime IS NULL THEN NULL
                 WHEN (SELECT isSimulated FROM rides WHERE id=?1)=1 THEN '模拟天气' ELSE 'Open-Meteo' END
                 ELSE weatherSource END,weatherText
             FROM samples WHERE ride=?1 ORDER BY time,rowid""", arrayOf(id.toString())
-    ).use { c -> buildList {
-        while(c.moveToNext()) add(Sample(c.getLong(0),c.getLong(1),c.getDouble(2),c.doubleOrNull(3),c.doubleOrNull(4),
+    ).use { c ->
+        val rows=sequence {
+            while(c.moveToNext()) yield(Sample(c.getLong(0),c.getLong(1),c.getDouble(2),c.doubleOrNull(3),c.doubleOrNull(4),
             c.doubleOrNull(5),c.intOrNull(6),c.intOrNull(7),c.intOrNull(8),c.doubleOrNull(9),c.doubleOrNull(10),c.getInt(11),
             c.doubleOrNull(12),c.doubleOrNull(13),c.doubleOrNull(14),c.doubleOrNull(15),c.doubleOrNull(16),c.intOrNull(17),
             if(c.isNull(18)) null else c.getLong(18),c.doubleOrNull(19),c.doubleOrNull(20),c.doubleOrNull(21),c.getString(22),c.getString(23)))
-    } }
+        }
+        consume(if(legacyStart==null) rows else legacyRecordingSlots(rows,legacyStart))
+    }
     fun laps(id: Long): List<Lap> = readableDatabase.rawQuery(
         "SELECT number,start,end,distance,elapsed,active FROM laps WHERE ride=? ORDER BY number", arrayOf(id.toString())
     ).use { c -> buildList {
         while(c.moveToNext()) add(Lap(c.getInt(0),c.getLong(1),c.getLong(2),c.getDouble(3),c.getLong(4),c.getLong(5)))
     } }
     fun events(id: Long): List<RideEvent> = readableDatabase.rawQuery(
-        "SELECT time,running FROM events WHERE ride=? ORDER BY time,rowid", arrayOf(id.toString())
-    ).use { c -> buildList { while(c.moveToNext()) add(RideEvent(c.getLong(0),c.getInt(1)!=0)) } }
+        "SELECT time,running,reason FROM events WHERE ride=? ORDER BY time,rowid", arrayOf(id.toString())
+    ).use { c -> buildList { while(c.moveToNext()) add(RideEvent(c.getLong(0),c.getInt(1)!=0,c.getString(2))) } }
     internal fun savePhysicsProfile(id:Long,profile:RiderPhysicsProfile?) {
         val values=android.content.ContentValues().apply {
             put("ride",id)

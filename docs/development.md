@@ -1,43 +1,48 @@
-# 本地构建与测试
+# 构建与测试
 
-[返回踏风首页](../README.md)
+踏风由两个 Android 模块组成。骑行记录、码表和设置都在 `app`；`sensor-sim` 可以把另一台 Android 手机变成功率计和心率设备，供联调使用。
 
-## 安装调试版
+## 运行踏风
 
-准备 JDK 17 和 Android SDK 35，用 Android Studio 打开仓库根目录，或在根目录用 Gradle Wrapper 构建。
-
-Windows PowerShell
+准备 JDK 17 和 Android SDK 35，在 Android Studio 打开仓库根目录，选择 `app` 并运行。也可以在 Windows PowerShell 中使用仓库自带的 Gradle Wrapper。
 
 ```powershell
 .\gradlew.bat :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-macOS 和 Linux
+macOS 或 Linux 将命令开头的 `.\gradlew.bat` 换成 `./gradlew`。手机最低支持 Android 8.0（API 26）。日常安装与升级使用维护者签名的版本。[下载发布版](https://github.com/inm2002/Tafeng/releases)
 
-```sh
-./gradlew :app:assembleDebug
-```
+## 找到对应实现
 
-调试包生成在 `app/build/outputs/apk/debug/app-debug.apk`。手机开启 USB 调试后，可以用 `adb install -r app/build/outputs/apk/debug/app-debug.apk` 安装。日常骑行请从[版本发布页](https://github.com/inm2002/Tafeng/releases)获取官方签名 APK。
+| 需要查看 | 位置 |
+| --- | --- |
+| 轨迹、采样、分圈、活动存储 | `app/src/main/java/cn/roadmeter/Store.kt` |
+| 功率和心率报文、曲柄事件 | `Ble.kt`、`BleMeasurements.kt`，与 `Store.kt` 同目录 |
+| 轨迹回放、曲线与区间分析 | 同目录下的 `RouteReplay.kt`、`TrainingAnalysis.kt` 和 `UiComparison*.kt` |
+| 地图页和本地底图 | `app/src/main/assets/map/` |
+| 模拟外设、电脑语音工具 | `sensor-sim/`、`tools/voicepack/` |
 
-## 运行检查
+## 提交前检查
 
 ```powershell
-.\gradlew.bat :app:testDebugUnitTest :app:lintDebug
+.\gradlew.bat :app:testDebugUnitTest :app:lintDebug :sensor-sim:testDebugUnitTest
 ```
 
-Windows 上也可以运行 `.\tools\build.ps1`，脚本会查找 JDK 17，依次构建调试包、运行单元测试和 Lint。依赖已缓存时可加 `-Offline`。
+Windows 也可以运行 `.\tools\build.ps1`，一次生成调试包并运行主应用单元测试、Lint。所有依赖都已缓存时可加 `-Offline`。蓝牙通知、滑行和断连重连适合用两台手机复测。[蓝牙联调步骤](../sensor-sim/README.md)
 
-蓝牙联调用第二台支持 BLE 广播的 Android 手机。仓库里的 `sensor-sim` 会发送合成功率和心率，便于复现连接、滑行和断连。[双手机测试步骤](../sensor-sim/README.md)
+改动语音工作室后，从仓库根目录运行 Python 测试。制作模型与语音包的准备步骤在工作室指南中单独列出。
 
-## 构建 release 包
+```powershell
+py -3.11 -m unittest discover -s tools/voicepack -p "test_*.py"
+```
+
+## Release 构建
 
 ```powershell
 .\gradlew.bat :app:assembleRelease
 ```
 
-默认产物为 `app/build/outputs/apk/release/app-release-unsigned.apk`。本地安装前需自行签名。手机已安装官方版本时，可用发布页提供的签名 APK 直接升级。
+默认产物为 `app/build/outputs/apk/release/app-release-unsigned.apk`。自行分发需要签名。覆盖安装还需要与手机上已有版本的签名一致。
 
-## 制作语音包
-
-在 Windows 上从 `tools/voicepack/start-voice-studio.cmd` 启动语音工作室。整理好语句、试听并导出 `.tfvoice` 文件后，在手机的「设置 → 骑行 → 语音播报 → 声音库」导入。[工作室使用说明](../tools/voicepack/使用说明.txt) · [语音包格式](../tools/voicepack/FORMAT.md) · [本地语音引擎配置](../tools/voicepack/index-runtime/README.md)
+[踏风首页](../README.md) · [骑行手册](riding.md) · [语音工作室](../tools/voicepack/README.md)

@@ -1,6 +1,8 @@
 package cn.roadmeter
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,7 +35,7 @@ import kotlinx.coroutines.withContext
     var note by rememberSaveable { mutableStateOf("") }
     var feedback by remember { mutableStateOf("") }
     var rides by remember { mutableStateOf(emptyList<Ride>()) }
-    var selected by rememberSaveable { mutableStateOf<Long?>(null) }
+    var selected by rememberSaveable { mutableStateOf(longArrayOf()) }
     var choosing by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
@@ -86,7 +88,11 @@ import kotlinx.coroutines.withContext
             TextButton(onClick={choosing=true},modifier=Modifier.fillMaxWidth().heightIn(min=52.dp),enabled=!exportBusy) {
                 Column(Modifier.weight(1f)) {
                     Label("附带的骑行记录")
-                    Text(rides.firstOrNull { it.id==selected }?.let(::rideName) ?: "不附带骑行记录",color=rc.ink)
+                    Text(when (selected.size) {
+                        0 -> "不附带骑行记录"
+                        1 -> rides.firstOrNull { it.id == selected[0] }?.let(::rideName) ?: "已选 1 条"
+                        else -> "已选 ${selected.size} 条骑行记录"
+                    }, color=rc.ink)
                 }
                 Text("更改 ›")
             }
@@ -98,7 +104,7 @@ import kotlinx.coroutines.withContext
                     Label("排查路线和定位问题需要坐标；关闭后移除自动采集的坐标与地名。")
                 }
             }
-            Button(onClick={onExport(DiagnosticExportOptions(selected,includeLocation,note,previousSessions))},
+            Button(onClick={onExport(DiagnosticExportOptions(selected.toList(),includeLocation,note,previousSessions))},
                 enabled=!exportBusy && !clearing,modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)) {
                 if(exportBusy) { CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp);Spacer(Modifier.width(10.dp)) }
                 Text(if(exportBusy) "正在导出…" else "导出诊断包 ZIP")
@@ -135,14 +141,22 @@ import kotlinx.coroutines.withContext
     }
     if(choosing) AlertDialog(onDismissRequest={choosing=false},title={Text("选择骑行记录")},text={
         androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max=420.dp)) {
-            item { TextButton(onClick={selected=null;choosing=false},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) { Text("不附带骑行记录") } }
-            items(rides.size) { index -> val ride=rides[index]
-                TextButton(onClick={selected=ride.id;choosing=false},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
-                    Text((if(selected==ride.id) "✓ " else "")+rideName(ride))
+            if (rides.isEmpty()) item { Label("还没有可附带的骑行记录") }
+            items(rides.size, key={ rides[it].id }) { index ->
+                val ride = rides[index]
+                val checked = ride.id in selected
+                Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
+                    .toggleable(checked, role=Role.Checkbox) { on ->
+                        selected = if (on) selected + ride.id else selected.filter { it != ride.id }.toLongArray()
+                    }, verticalAlignment=Alignment.CenterVertically) {
+                    Checkbox(checked, onCheckedChange=null)
+                    Spacer(Modifier.width(12.dp))
+                    Text(rideName(ride))
                 }
             }
         }
-    },confirmButton={TextButton(onClick={choosing=false}) {Text("返回")} })
+    }, confirmButton={TextButton(onClick={choosing=false}) { Text("完成（${selected.size}）") }},
+        dismissButton={TextButton(enabled=selected.isNotEmpty(),onClick={selected=longArrayOf()}) { Text("清空选择") }})
     if(confirmClear) AlertDialog(onDismissRequest={confirmClear=false},title={Text("清空诊断日志？")},
         text={Text("尚未导出的连接和操作日志会被移除，历史骑行不受影响。")},
         confirmButton={TextButton(onClick={

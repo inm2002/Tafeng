@@ -105,8 +105,8 @@ private class RideMapView(context:Context,private val initialSource:String):WebV
         evaluateJavascript("window.setBottomObscured && window.setBottomObscured($obscuredFraction)",null)
         sendReplay()
     }
-    fun replay(second:Long?,metric:String,follow:Boolean) {
-        pendingReplay="window.setReplay && window.setReplay(${second ?: -1},${JSONObject.quote(metric)},$follow)"
+    fun replay(second:Long?,metric:String,follow:Boolean,paused:Boolean) {
+        pendingReplay="window.setReplay && window.setReplay(${second ?: -1},${JSONObject.quote(metric)},$follow,$paused)"
         sendReplay()
     }
     private fun sendReplay() {
@@ -117,7 +117,7 @@ private class RideMapView(context:Context,private val initialSource:String):WebV
 }
 
 private class RideMapClient(context: Context, private val route: List<List<RoutePoint>>,
-                            private val store: Store?, private val ride: Long?, private val samples: List<Sample>) : WebViewClient() {
+                            private val store: Store?, private val ride: Long?, private val samples: List<Sample>, private val pauses:List<ReplayPause>) : WebViewClient() {
     private val app = context.applicationContext
     private val offline = OfflineMaps.get(app)
     private fun response(type: String, bytes: ByteArray, status: Int = 200) =
@@ -139,6 +139,7 @@ private class RideMapClient(context: Context, private val route: List<List<Route
                         val course=(view as? RideMapView)?.planned
                         return response("application/json",(course?.segments?.coordinatesJson() ?: "[]").toByteArray())
                     }
+                    "pause-links.json" -> return response("application/json",pauseEndpoints(samples,pauses).coordinatesJson().toByteArray())
                     "route.json" -> return response("application/json", route.coordinatesJson().toByteArray())
                     "replay.json" -> {
                         val rows = JSONArray()
@@ -204,7 +205,7 @@ private class RideMapClient(context: Context, private val route: List<List<Route
                                    store: Store? = null, ride: Long? = null, pack: String = "",
                                    focus: RoutePoint? = null, samples: List<Sample> = emptyList(),
                                    replaySecond: Long? = null, replayMetric: String = "route", replayFollow: Boolean = false,active:Boolean=true,interactive:Boolean=true,
-                                   bottomObscuredFraction:Float=0f,plannedCourse:BikeCourse?=null) {
+                                   bottomObscuredFraction:Float=0f,plannedCourse:BikeCourse?=null,pauses:List<ReplayPause> = emptyList(),replayPaused:Boolean=false) {
     val theme = if (rc.dark) "dark" else "light"
     val parentView=LocalView.current
     val preferences=remember(parentView) {parentView.context.getSharedPreferences("settings",Context.MODE_PRIVATE)}
@@ -219,7 +220,7 @@ private class RideMapClient(context: Context, private val route: List<List<Route
         onDispose {lifecycle?.removeObserver(observer);target?.hostActive(false)}
     }
     // List.hashCode walks every coordinate. Do not pay that cost on each replay tick.
-    val contentKey=remember(route,samples) { Any() }
+    val contentKey=remember(route,samples,pauses) { Any() }
     key(mode, ride, theme, contentKey, pack, focus) {
         AndroidView(modifier = modifier, factory = { ctx ->
             RideMapView(ctx,chosen).apply {
@@ -233,17 +234,17 @@ private class RideMapClient(context: Context, private val route: List<List<Route
                 if(android.os.Build.VERSION.SDK_INT>=33) settings.isAlgorithmicDarkeningAllowed=false
                 settings.userAgentString = "RoadMeter/0.6 (Android; cn.roadmeter) " + settings.userAgentString
                 if (mode == "preview") { isFocusable=false;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
-                webViewClient = RideMapClient(ctx, route, store, ride, samples)
+                webViewClient = RideMapClient(ctx, route, store, ride, samples,pauses)
                 val cursor=focus?.let { "&lat=${it.lat}&lon=${it.lon}" }.orEmpty()
                 val obscured=if(bottomObscuredFraction.isFinite())bottomObscuredFraction.coerceIn(0f,1f) else 0f
-                loadUrl("https://$MAP_HOST/map/index.html?mode=$mode&theme=$theme&source=${android.net.Uri.encode(chosen)}&pack=$pack$cursor&second=${replaySecond ?: -1}&metric=$replayMetric&follow=$replayFollow&obscured=$obscured")
+                loadUrl("https://$MAP_HOST/map/index.html?mode=$mode&theme=$theme&source=${android.net.Uri.encode(chosen)}&pack=$pack$cursor&second=${replaySecond ?: -1}&metric=$replayMetric&follow=$replayFollow&obscured=$obscured&pauseLinks=${pauses.isNotEmpty()}")
             }
         }, onRelease = { if(web===it)web=null;it.release() }, update = { view ->
             view.showCourse(plannedCourse)
             view.interactive(interactive)
             if(mode!="area")view.preferredSource(chosen)
             view.bottomObscured(bottomObscuredFraction)
-            if(mode=="replay") view.replay(replaySecond,replayMetric,replayFollow)
+            if(mode=="replay") view.replay(replaySecond,replayMetric,replayFollow,replayPaused)
         })
     }
 }

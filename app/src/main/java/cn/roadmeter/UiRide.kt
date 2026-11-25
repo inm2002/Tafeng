@@ -299,7 +299,7 @@ private fun PausedRideRoute(store: Store, id: Long, distanceM: Double, close: ()
                 Caption(if(showingLapNotice)"已计圈" else visibleTitle,12,
                     if(showRideTiming && lapNotice!=null)good else rc.ink,
                     Modifier.clearAndSetSemantics {contentDescription=if(showingLapNotice)"第 $lapNotice 圈已记录" else title},bold=true)
-                if(l.state=="autoPaused") Caption("起步后继续",10,rc.muted)
+                if(l.state=="autoPaused") Caption(if((l.speedKmh ?: 0.0)>4.0) "检测到移动" else "起步后继续",10,rc.muted)
             }
             Numeral(clockText(l.movingSec),if(concise)23f else 26f,rc.ink)
             if(showTiming) {

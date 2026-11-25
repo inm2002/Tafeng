@@ -105,7 +105,8 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
         exportId = savedInstanceState?.getLong("exportId")?.takeIf { it > 0 }
         if(savedInstanceState?.getBoolean("diagnosticPending")==true) {
             diagnosticOptions=DiagnosticExportOptions(
-                savedInstanceState.getLong("diagnosticRideId").takeIf { it>0 },
+                savedInstanceState.getLongArray("diagnosticRideIds")?.toList()
+                    ?: listOfNotNull(savedInstanceState.getLong("diagnosticRideId").takeIf { it>0 }),
                 savedInstanceState.getBoolean("diagnosticLocation",false),savedInstanceState.getString("diagnosticNote").orEmpty(),
                 savedInstanceState.getBoolean("diagnosticPreviousSessions",false))
             DiagnosticExportWork.busy=true;DiagnosticExportWork.status="请选择诊断包保存位置"
@@ -170,7 +171,7 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
         exportId?.let { outState.putLong("exportId", it) }
         diagnosticOptions?.let {
             outState.putBoolean("diagnosticPending",true)
-            it.rideId?.let { id -> outState.putLong("diagnosticRideId",id) }
+            outState.putLongArray("diagnosticRideIds", it.rideIds.toLongArray())
             outState.putBoolean("diagnosticLocation",it.includeLocation)
             outState.putBoolean("diagnosticPreviousSessions",it.includePreviousSessions)
             outState.putString("diagnosticNote",it.note.take(2000))
@@ -325,7 +326,7 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
         if(exportId!=null) { DiagnosticExportWork.status="请先完成当前 FIT 文件选择";return }
         diagnosticOptions=options.copy(note=options.note.take(2000))
         DiagnosticExportWork.busy=true;DiagnosticExportWork.status="请选择诊断包保存位置"
-        diagnosticLog.event("diagnostics","export_requested",mapOf("selectedRideId" to options.rideId,"includeLocation" to options.includeLocation))
+        diagnosticLog.event("diagnostics","export_requested",mapOf("selectedRideIds" to options.rideIds,"includeLocation" to options.includeLocation))
         val date=SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(Date())
         try { saveDiagnosticZip.launch("踏风-诊断-"+date+".zip") }
         catch(error:RuntimeException) {

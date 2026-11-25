@@ -22,6 +22,16 @@ class HomeDisplayTest {
         assertNotEquals(key(baseline),key(baseline.copy(gpsStatus="正在搜索卫星")))
     }
 
+    @Test fun batteryChangesRefreshHomeEvenWhenSensorReadingsStayStill() {
+        val initial = Live(power=0,hr=88)
+        val paired = initial.copy(powerBatteryPercent=100,heartBatteryPercent=20)
+        assertNotEquals(key(initial), key(paired))
+        assertNotEquals(key(paired), key(paired.copy(heartBatteryPercent=19)))
+        assertNotEquals(key(paired), key(paired.copy(powerBatteryPercent=0)))
+        assertNotEquals(key(paired.copy(powerBatteryPercent=0)), key(paired.copy(powerBatteryPercent=null)))
+        assertEquals(key(initial).weatherDisplay(), key(paired).weatherDisplay())
+    }
+
     @Test fun weatherDisplayIgnoresSensorsAndHourlyDataButNotPlaceOrVisibleForecast() {
         val hour=WeatherHour(now,19.0,1010.0,2.0,45.0,2)
         val weather=WeatherSnapshot(30.2,120.1,now,hour,listOf(hour),placeLabel="杭州")

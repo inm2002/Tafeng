@@ -16,6 +16,8 @@ import java.util.UUID
 
 internal fun shortUuid(short: String): UUID = UUID.fromString("0000" + short + "-0000-1000-8000-00805f9b34fb")
 internal data class SensorProfile(val role: String, val service: UUID, val measurement: UUID)
+private val batteryService = shortUuid("180f")
+private val batteryLevel = shortUuid("2a19")
 internal val powerProfile = SensorProfile("power", shortUuid("1818"), shortUuid("2a63"))
 internal val heartProfile = SensorProfile("hr", shortUuid("180d"), shortUuid("2a37"))
 
@@ -28,6 +30,7 @@ internal interface GattEvents {
     fun disconnected()
     fun services(ok: Boolean)
     fun subscribed(ok: Boolean)
+    fun battery(level: Int?) {}
     fun notification(bytes: ByteArray)
     fun notificationAt(bytes: ByteArray, receivedAtMs: Long) { notification(bytes) }
     fun diagnostic(action: String, fields: Map<String, Any?>) {}
@@ -37,6 +40,8 @@ internal interface GattConnection {
     fun discover()
     fun enableNotifications()
     fun writeCccd(value: ByteArray)
+    fun hasBatteryLevel(): Boolean = false
+    fun readBattery(): Boolean = false
     fun close()
 }
 
@@ -138,6 +143,20 @@ internal class AndroidBlePlatform(context: Context) : BlePlatform {
             private fun isMeasurement(c: BluetoothGattCharacteristic) =
                 c.uuid == profile.measurement && c.service?.uuid == profile.service
 
+            private fun batteryRead(c: BluetoothGattCharacteristic, bytes: ByteArray?, status: Int) {
+                if (c.uuid != batteryLevel || c.service?.uuid != batteryService) return
+                val level = bytes?.singleOrNull()?.toInt()?.and(0xff)?.takeIf { status == BluetoothGatt.GATT_SUCCESS && it <= 100 }
+                main.post { events.battery(level) }
+            }
+
+            override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
+                batteryRead(c, value, status)
+            }
+
+            override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
+                if (Build.VERSION.SDK_INT < 33) batteryRead(c, c.value, status)
+            }
+
             override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {
                 if (isMeasurement(c)) {
                     val at=now();val copy=value.copyOf()
@@ -179,6 +198,12 @@ internal class AndroidBlePlatform(context: Context) : BlePlatform {
                 }
                 if (!ok) throw BleIssue("订阅失败")
             }
+
+            private fun batteryCharacteristic() = g.getService(batteryService)?.getCharacteristic(batteryLevel)
+            override fun hasBatteryLevel() = batteryCharacteristic()?.let {
+                it.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0
+            } == true
+            override fun readBattery() = batteryCharacteristic()?.let { g.readCharacteristic(it) } == true
 
             override fun close() {
                 try { g.disconnect() } catch (_: RuntimeException) { }

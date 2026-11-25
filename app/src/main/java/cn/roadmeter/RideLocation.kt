@@ -49,6 +49,7 @@ internal data class GnssDetail(
 internal class RideLocation(
     private val app: Context,
     private val isRecording: ()->Boolean,
+    private val onFix: ()->Unit,
     private val onDistance: (meters: Double, ascent: Double, gap: Boolean)->Unit
 ): LocationListener, SensorEventListener {
     private val locations=app.getSystemService(LocationManager::class.java)
@@ -90,6 +91,8 @@ internal class RideLocation(
     private var message="等待定位"
     private var source="无海拔数据"
     private fun fresh()=lastFixTime>0 && SystemClock.elapsedRealtime()-lastFixTime <= (capturePolicy?.freshnessMs ?: 5000L)
+    internal var fixReceivedMs=0L
+        private set
     internal val fixAtMs get()=lastFixTime
     internal val accuracyM get()=position?.accuracy?.toDouble()?.takeIf {fresh()}
     val speedKmh get()=measuredSpeed.takeIf { fresh() }
@@ -306,6 +309,7 @@ internal class RideLocation(
         val step=movement.meters
         var gap=movement.gap
         measuredSpeed=movement.mps?.times(3.6)
+        fixReceivedMs=now
         lastFixTime=t; position=fix
         message="卫星定位 ±"+fix.accuracy.toInt()+" m"
         val hasMsl=Build.VERSION.SDK_INT>=34 && fix.hasMslAltitude() && fix.hasMslAltitudeAccuracy() &&
@@ -333,7 +337,7 @@ internal class RideLocation(
         hasAbsoluteAltitude=if(pressureHeight!=null) referenceKnown else reliableAlt!=null
         diagnosticLog.event("location","fix_accepted",mapOf("meters" to step,"speedKmh" to measuredSpeed,
             "gap" to gap,"recording" to isRecording(),"altitudeM" to measuredAltitude,"altitudeSource" to source,"absolute" to hasAbsoluteAltitude))
-        if(!isRecording()) return
+        if(!isRecording()) { onFix(); return }
         if(gap || announcedGap) { horizontal=0.0; terrain.reset(); gap=true; announcedGap=false }
         horizontal+=step
         val height=measuredAltitude
@@ -349,6 +353,7 @@ internal class RideLocation(
         }
         val gain=if(usableHeight) terrain.push(horizontal,checkNotNull(height),source,verticalError) else 0.0
         onDistance(step,gain,gap)
+        onFix()
     }
     override fun onProviderEnabled(provider: String) {
         diagnosticLog.event("location","provider_enabled",mapOf("provider" to provider))

@@ -37,7 +37,8 @@ internal object VoicePackComposer {
     )
     private val fixed=mapOf("开始骑行" to "ride.started", "骑行已暂停" to "ride.paused",
         "继续骑行" to "ride.resumed", "骑行已结束" to "ride.finished", "已记圈" to "lap",
-        "功率计已断开" to "power.disconnected", "心率设备已断开" to "heart_rate.disconnected")
+        "功率计已断开" to "power.disconnected", "心率设备已断开" to "heart_rate.disconnected") +
+        RideAlert.entries.associate { it.phrase to it.event }
     private val duration=Regex("骑行时间(?:(?:$numberToken)小时)?(?:(?:$numberToken)分钟)?(?:(?:$numberToken)秒)?")
 
     private fun clauses(text:String):List<String>? {

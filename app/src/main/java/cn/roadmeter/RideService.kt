@@ -35,6 +35,8 @@ class RideService : Service() {
     private var preparedCourse:String?=null
     private var displayedGuidance:Pair<CourseState,String?>?=null
     private val settings by lazy { getSharedPreferences("settings",MODE_PRIVATE) }
+    private val cadenceAlerts = CadenceAlerts()
+    private val batteryAlerts = BatteryAlerts()
     private var voice:RideVoice?=null
     private val update: ()->Unit = {
         if(started) {
@@ -56,10 +58,30 @@ class RideService : Service() {
             val message=announcements.next(engine.live,interval)
             val direction=directions.next(guidance.selected.value?.entry?.id,guidance.progress.value,engine.live.speedKmh,
                 state=="recording",navEnabled)
+            val recording = state == "recording"
+            val target = if (recording && settings.getBoolean("cadenceAlertEnabled", false))
+                settings.getInt("cadenceAlertLow", 70)..settings.getInt("cadenceAlertHigh", 95) else null
+            val cadenceAlert = cadenceAlerts.update(engine.live.cadence, engine.live.cadencePacketMs, target)
+            val limit = settings.getInt("peripheralBatteryLimit", 20)
+            val lowDevice = if (recording) listOf("power", "hr").firstOrNull { role ->
+                batteryAlerts.pending(engine.ble.selectedAddress(role), engine.ble.batteryPercent(role), limit)
+            } else null
+            val alert = when (lowDevice) {
+                "power" -> RideAlert.PowerBattery
+                "hr" -> RideAlert.HeartBattery
+                else -> cadenceAlert
+            }
             if(direction!=null) {
                 val speaker=voice ?: RideVoice(this,"ride").also { voice=it }
                 speaker.sayNavigation(direction) {message->guidance.voiceStatus.value=message}
                 navSpeaking=true
+            } else if(alert != null && voice?.isBusy != true) {
+                val speaker = voice ?: RideVoice(this,"ride").also { voice=it }
+                navSpeaking = false
+                if (lowDevice == null) cadenceAlerts.delivered()
+                else engine.ble.selectedAddress(lowDevice)?.let(batteryAlerts::delivered)
+                Diagnostics.get(this).event("voice", "sensor_alert", mapOf("event" to alert.event))
+                speaker.say(alert.phrase)
             } else if(message!=null && !guidance.externalGuidance) {
                 val speaker=voice ?: RideVoice(this,"ride").also { voice=it }
                 if(!speaker.isBusy) {navSpeaking=false;speaker.say(message)}

@@ -12,6 +12,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalDensity
@@ -62,6 +64,7 @@ internal fun rideReadoutColumns(fieldCount:Int,wide:Boolean,width:Dp,height:Dp,f
                 "ascent"->ascent
                 "speedAvg"->Readout("平均速度",decimal(l.rideAvgSpeedKmh),"km/h","speed")
                 "speedMax"->Readout("最高速度",decimal(l.speedMax),"km/h","speed")
+                "power"->Readout("瞬时功率",l.power?.toString() ?: "—","W","bolt")
                 "powerAvg"->Readout("平均功率",decimal(l.rideAvgPower,0),"W","bolt")
                 "powerMax"->Readout("峰值功率",l.powerMax?.toString() ?: "—","W","bolt")
                 "lapTime"->Readout("本圈计时",clockText(l.lapMovingSec),"","flag")
@@ -117,6 +120,12 @@ internal fun rideReadoutColumns(fieldCount:Int,wide:Boolean,width:Dp,height:Dp,f
                         val picked=editable && selectedReadout==index
                         ReadoutCell(metric,numeralSize,headerStyle,unitStyle,iconSize,headerHeight,footerHeight,
                             showNote=cellHeightDp>(100f*scale).dp,modifier=Modifier.weight(1f).fillMaxHeight()
+                            .then(when(metric.name) {
+                                "踏频"->Modifier.readingDrawTrace(l,"cadence",l.cadencePacketMs.takeIf {l.cadence!=null})
+                                "坡度"->Modifier.readingDrawTrace(l,"grade",l.fixReceivedMs.takeIf {l.grade!=null},l.fixMeasurementMs)
+                                "瞬时功率"->Modifier.readingDrawTrace(l,"power",l.powerPacketMs.takeIf {l.power!=null})
+                                else->Modifier
+                            })
                             .then(if(editable)Modifier.clickable(role=Role.Button) {onReadoutClick?.invoke(index)} else Modifier)
                             .then(if(picked)Modifier.background(rc.green.copy(alpha=.08f)).border(2.dp,rc.green,RoadShape.small) else Modifier)
                             .semantics(mergeDescendants=true) {if(editable)selected=picked}
@@ -124,6 +133,27 @@ internal fun rideReadoutColumns(fieldCount:Int,wide:Boolean,width:Dp,height:Dp,f
                     }
                     repeat(count-group.size) {Spacer(Modifier.weight(1f))}
                 }
+            }
+        }
+    }
+}
+
+/** Time of the first Compose draw of this observation. Panel scanout and sensor-side delays are separate. */
+@Composable internal fun Modifier.readingDrawTrace(live:Live,metric:String,received:Long?,measured:Long?=received):Modifier {
+    if(live.rideId==null || received==null || received<=0)return this
+    val context=LocalContext.current
+    val log=remember(context){Diagnostics.get(context)}
+    val seen=remember(live.rideId,metric){LongArray(2)}
+    return drawWithContent {
+        drawContent()
+        if(received!=seen[0]) {
+            seen[0]=received
+            val now=android.os.SystemClock.elapsedRealtime()
+            if(log.enabled || now-seen[1]>=10_000) {
+                seen[1]=now
+                log.event("ui","readout_draw",mapOf("metric" to metric,"measuredMs" to measured,
+                    "receivedMs" to received,"publishedMs" to live.publishedMs,"drawMs" to now,
+                    "receiveToDrawMs" to now-received))
             }
         }
     }

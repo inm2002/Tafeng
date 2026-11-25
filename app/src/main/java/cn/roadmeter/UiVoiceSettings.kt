@@ -197,6 +197,7 @@ private enum class VoiceLibraryPage(val title:String) {
             TextButton(onClick={customDistance=true},shape=RoadShape.control) {Text("自定义距离")}
         }
     }
+    CadenceAlertSettings(p)
     if(customDistance) VoiceDistanceDialog(interval,onDismiss={customDistance=false},onSave={
         setDistance(it);customDistance=false
     })
@@ -470,3 +471,66 @@ private fun voiceNumber(value:Float)=String.format(Locale.ROOT,"%.2f",value)
         dismissButton={TextButton(onClick=onDismiss) {Text("取消")}})
 }
 
+
+@Composable private fun CadenceAlertSettings(p: SharedPreferences) {
+    var enabled by remember { mutableStateOf(p.getBoolean("cadenceAlertEnabled", false)) }
+    var low by remember { mutableIntStateOf(p.getInt("cadenceAlertLow", 70)) }
+    var high by remember { mutableIntStateOf(p.getInt("cadenceAlertHigh", 95)) }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    Panel {
+        Toggle("踏频提醒", "持续踩踏时，超出目标区间 5 秒后播报。暂停和滑行时静音。", enabled) {
+            enabled = it
+            p.edit().putBoolean("cadenceAlertEnabled", it).apply()
+        }
+        TextButton(onClick = { editing = true }) { Text("目标区间  $low–$high rpm") }
+    }
+    if (editing) {
+        var lower by rememberSaveable { mutableStateOf(low.toString()) }
+        var upper by rememberSaveable { mutableStateOf(high.toString()) }
+        val a = lower.toIntOrNull()
+        val b = upper.toIntOrNull()
+        val valid = a != null && b != null && a in 1..299 && b in (a + 1)..300
+        AlertDialog(onDismissRequest = { editing = false }, title = { Text("目标踏频") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                AlertNumberField("下限（rpm）", lower) { lower = it }
+                AlertNumberField("上限（rpm）", upper) { upper = it }
+                Label("范围 1–300 rpm，上限须高于下限。")
+            }
+        }, confirmButton = { TextButton(enabled = valid, onClick = {
+            low = requireNotNull(a)
+            high = requireNotNull(b)
+            p.edit().putInt("cadenceAlertLow", low).putInt("cadenceAlertHigh", high).apply()
+            editing = false
+        }) { Text("保存") } }, dismissButton = { TextButton(onClick = { editing = false }) { Text("取消") } })
+    }
+}
+
+@Composable private fun AlertNumberField(title: String, value: String, change: (String) -> Unit) {
+    OutlinedTextField(value, { if (it.length <= 3 && it.all { c -> c in '0'..'9' }) change(it) },
+        modifier = Modifier.fillMaxWidth(), label = { Text(title) }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+}
+
+@Composable internal fun PeripheralBatterySettings(p: SharedPreferences) {
+    var limit by remember { mutableIntStateOf(p.getInt("peripheralBatteryLimit", 20)) }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    Panel {
+        Section("低电量提醒")
+        Label("骑行中，功率计或心率设备达到设定电量时播报一次。")
+        TextButton(onClick = { editing = true }) { Text(if (limit == 0) "已关闭 · 更改" else "提醒阈值  $limit%") }
+    }
+    if (editing) {
+        var input by rememberSaveable { mutableStateOf(limit.toString()) }
+        val value = input.toIntOrNull()
+        AlertDialog(onDismissRequest = { editing = false }, title = { Text("设备低电量提醒") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AlertNumberField("电量阈值（%）", input) { input = it }
+                Label("输入 1–99，或输入 0 关闭提醒。")
+            }
+        }, confirmButton = { TextButton(enabled = value != null && value in 0..99, onClick = {
+            limit = requireNotNull(value)
+            p.edit().putInt("peripheralBatteryLimit", limit).apply()
+            editing = false
+        }) { Text("保存") } }, dismissButton = { TextButton(onClick = { editing = false }) { Text("取消") } })
+    }
+}

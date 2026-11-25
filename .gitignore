@@ -40,6 +40,8 @@
 !/tools/voicepack/catalog.js
 !/tools/voicepack/FORMAT.md
 !/tools/voicepack/README.md
+!/tools/voicepack/studio-guide.webp
+!/tools/voicepack/studio-library.gif
 !/tools/voicepack/start-voice-studio.cmd
 !/tools/voicepack/start-voice-studio.ps1
 !/tools/voicepack/test_pack_core.py
@@ -48,7 +50,6 @@
 !/tools/voicepack/test_studio_shelf.py
 !/tools/voicepack/test_index_pronunciation.py
 !/tools/voicepack/requirements-studio.txt
-!/tools/voicepack/使用说明.txt
 !/tools/voicepack/启动语音工作室.ps1
 !/tools/voicepack/index-runtime/
 /tools/voicepack/index-runtime/*

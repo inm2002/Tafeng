@@ -213,7 +213,8 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
                                 summary=remember(history,visibleId) {history.firstOrNull { it.id==visibleId }})
                         } else pageStates.SaveableStateProvider(tabKey) {
                             when(tab) {
-                                0 -> CyclingHome(e.ble.powerName,e.ble.powerStatus,e.ble.hrName,e.ble.hrStatus,live,history,{openTab(1)}, {panel="prepare"}, {detail=it},{panel="gnss"},{panel="weather"},onConnectSaved=activity::connectSavedSensors,energyStore=e.store,allHistory={openTab(2)})
+                                0 -> CyclingHome(e.ble.powerName,e.ble.powerStatus,e.ble.hrName,e.ble.hrStatus,live,history,{openTab(1)}, {panel="prepare"}, {detail=it},{panel="gnss"},{panel="weather"},onConnectSaved=activity::connectSavedSensors,energyStore=e.store,allHistory={openTab(2)},
+                                    lowBatteryThreshold=prefs.getInt("peripheralBatteryLimit",20))
                                 1 -> DeviceScreen(e.ble,rev,{activity.requestSensors()},{openTab(0)},activity::connectSavedSensors)
                                 2 -> HistoryScreen(history,{detail=it},onDemo=openDemo,loaded=historyLoaded,store=e.store)
                                 else -> Settings(prefs,onGnss={panel="gnss"},onMaps={panel="maps"},onProfile={editProfile=true},onWeather={panel="weather"},onDiagnostics={panel="diagnostics"},onDemo=openDemo,onBattery={panel="battery"},onCapabilities={panel="capabilities"},onFocus={panel="focus"},onCourses={panel="courses"})

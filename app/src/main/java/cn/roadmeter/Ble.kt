@@ -22,6 +22,9 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
         var generation = 0L
         var retry: Cancel? = null
         var timer: Cancel? = null
+        var batteryTimer: Cancel? = null
+        var batteryPercent: Int? = null
+        var batteryStatus = "连接后读取"
         var staleTimer: Cancel? = null
         var failures = 0
         var attemptsWithoutData = 0
@@ -35,6 +38,8 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
     private val watch = Link(heartProfile)
     private fun link(role: String) = when (role) { "power" -> meter; "hr" -> watch; else -> null }
     fun selectedAddress(role: String) = link(role)?.device?.address
+    fun batteryPercent(role: String) = link(role)?.batteryPercent
+    fun batteryLabel(role: String) = link(role)?.let { it.batteryPercent?.let { n -> "$n%" } ?: it.batteryStatus } ?: "连接后读取"
     val powerName get() = meter.device?.name
     val hrName get() = watch.device?.name
 
@@ -282,6 +287,10 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
         l.retry?.cancel()
         l.timer = null
         l.staleTimer = null
+        l.batteryTimer?.cancel()
+        l.batteryTimer = null
+        l.batteryPercent = null
+        l.batteryStatus = "连接后读取"
         l.retry = null
         l.phase = Phase.DOWN
         l.earlySample = null
@@ -351,6 +360,34 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
         catch (error: RuntimeException) { log("operation_exception",l,mapOf("type" to error.javaClass.simpleName));fail(l, "蓝牙通信失败") }
     }
 
+    private fun pollBattery(l: Link, generation: Long) {
+        val connection = l.gatt ?: return
+        if (l.generation != generation || l.phase != Phase.STREAMING) return
+        if (!runCatching { connection.hasBatteryLevel() }.getOrDefault(false)) {
+            l.batteryStatus = "设备未提供"
+            log("battery_unavailable", l)
+            return
+        }
+        val started = runCatching { connection.readBattery() }.getOrDefault(false)
+        l.batteryTimer?.cancel()
+        if (!started) {
+            l.batteryStatus = "暂未读到"
+            l.batteryPercent = null
+            l.batteryTimer = platform.later(60_000) { pollBattery(l, generation) }
+        } else {
+            // Keep measurements streaming even if the optional read times out.
+            l.batteryTimer = platform.later(15_000) {
+                if (l.generation == generation) {
+                    l.batteryPercent = null
+                    l.batteryStatus = "暂未读到"
+                    l.batteryTimer = platform.later(600_000) { pollBattery(l, generation) }
+                    changed()
+                }
+            }
+        }
+        changed()
+    }
+
     private fun callbacks(l: Link, generation: Long) = object : GattEvents {
         private val callbackAddress=l.device?.address
         private fun current(callback: String = "callback"): Boolean {
@@ -395,6 +432,7 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
             l.phase = Phase.STREAMING
             l.status = "已连接，等待数据"
             timeout(l, 30_000, "未收到数据")
+            pollBattery(l, generation)
             changed()
             // Peripherals may send the first measurement while the CCCD write acknowledgement is in flight.
             val sample = l.earlySample
@@ -402,6 +440,16 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
             if (sample != null && current("early_notification") && fresh(sample.at, if (l === meter) 5_000 else 8_000)) {
                 receive(l, sample.bytes, sample.at)
             }
+        }
+
+        override fun battery(level: Int?) {
+            if (!current("battery") || l.phase != Phase.STREAMING) return
+            l.batteryPercent = level?.takeIf { it in 0..100 }
+            l.batteryStatus = "暂未读到"
+            log("battery_level", l, mapOf("percent" to l.batteryPercent))
+            l.batteryTimer?.cancel()
+            l.batteryTimer = platform.later(if (level == null) 60_000 else 600_000) { pollBattery(l, generation) }
+            changed()
         }
 
         override fun notification(bytes: ByteArray) { notificationAt(bytes,platform.now()) }

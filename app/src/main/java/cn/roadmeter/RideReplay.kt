@@ -111,6 +111,7 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
     val second = position.toLong().coerceIn(0, duration)
     val completed=second>=duration
     val sample = remember(data, second) { replayDisplaySample(data.samples, second, duration) }
+    val pause=data.pauses.pauseAt(data.ride.startMs+second*1000L).takeUnless {completed}
     val mapSecond=if(completed)sample?.elapsedSec ?: second else second
     val diagnostics=Diagnostics.get(LocalContext.current.applicationContext)
     DisposableEffect(data.ride.id) {
@@ -150,7 +151,7 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
             if (manage) OfflineMapManager { manage = false }
             else {
                 val controls: @Composable (Modifier,(@Composable ()->Unit)?) -> Unit = { modifier,paneChoices ->
-                    ReplayControls(data, layers, layer, { layer = it }, sample, second, duration, playing, rate,
+                    ReplayControls(data, layers, layer, { layer = it }, sample.takeIf { pause==null }, second, duration, playing, rate,
                         seek = {
                             playing = false; position = it.coerceIn(0, duration).toDouble()
                         },
@@ -179,7 +180,7 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
                     if(maxWidth>=600.dp) {
                         Row(Modifier.fillMaxSize()) {
                             MapSurface("replay",data.route,Modifier.weight(1f).fillMaxHeight(),samples=data.samples,
-                                replaySecond=mapSecond,replayMetric=layer.key)
+                                pauses=data.pauses,replayPaused=pause!=null,replaySecond=mapSecond,replayMetric=layer.key)
                             controls(Modifier.width(if(density.fontScale>1.3f)360.dp else 320.dp).fillMaxHeight(),null)
                         }
                     } else {
@@ -190,7 +191,7 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
                         // Keep the WebView measured once. Only the visible native sheet height changes during dragging.
                         // Map controls/fit use the settled obscured area instead of sending a bridge update per drag event.
                         MapSurface("replay",data.route,Modifier.fillMaxSize(),samples=data.samples,
-                            replaySecond=mapSecond,replayMetric=layer.key,active=fraction<.995f,
+                            pauses=data.pauses,replayPaused=pause!=null,replaySecond=mapSecond,replayMetric=layer.key,active=fraction<.995f,
                             bottomObscuredFraction=panelAnchor.coerceAtLeast(minimum))
                         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(maxHeight*fraction)
                             .shadow(if(fraction<.995f)3.dp else 0.dp,if(fraction<.995f)sheetShape else RectangleShape)
@@ -243,6 +244,10 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
     }
     var showLayers by remember { mutableStateOf(false) }
     var showRates by remember { mutableStateOf(false) }
+    val pause=data.pauses.pauseAt(data.ride.startMs+second*1000L).takeIf {second<duration}
+    val pauseText=pause?.let {
+        (if(it.automatic) "自动暂停 " else "已暂停 ")+clockText((data.ride.startMs+second*1000L-it.startMs)/1000)
+    }
     // This is the one scroll viewport. Transport is part of its content, so users can
     // always reveal it in the map position, on short screens, or with larger text.
     Column(modifier.background(rc.surface).verticalScroll(rememberScrollState())
@@ -266,7 +271,7 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
                 }
             }
             Spacer(Modifier.weight(1f))
-            Text(if(second>=duration)"播放完成" else if (sample == null) "记录间断" else decimal(sample.distanceM / 1000, 2) + " km",
+            Text(if(second>=duration)"播放完成" else if (pauseText!=null) pauseText else if (sample == null) "记录间断" else decimal(sample.distanceM / 1000, 2) + " km",
                 fontSize = 12.sp, color = rc.muted)
 
         }
@@ -290,9 +295,10 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
                 Triple("海拔",decimal(sample?.altitudeM,0),"m"),Triple("坡度",decimal(sample?.grade),"%")))
             if(second>=duration)Text(sample?.let {"已播放完 · 最后记录 ${clockText(it.elapsedSec)} · 可重新播放"}
                 ?: "已播放完 · 没有可显示的记录样本",fontSize=11.sp,color=rc.muted)
+            else if (pauseText!=null) Text("暂停期间保留最后定位。",fontSize=11.sp,color=rc.muted)
             else if (sample == null) Text("这个时刻没有记录样本。", fontSize = 11.sp, color = rc.muted)
             else if (sample.lat == null || sample.lon == null || sample.lat !in -90.0..90.0 || sample.lon !in -180.0..180.0)
-                Text("这个时刻没有有效定位点。", fontSize = 11.sp, color = rc.muted)
+                Text("等待定位，地图保留上次位置。", fontSize = 11.sp, color = rc.muted)
         }
         ReplayTimeline(trace, chartMetric, second, duration, color, seek)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

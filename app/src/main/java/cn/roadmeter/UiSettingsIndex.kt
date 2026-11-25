@@ -42,7 +42,16 @@ import androidx.compose.ui.unit.*
     val count = remember(revision){overviewFields(prefs).size}
     val auto = remember(revision){prefs.getBoolean("autoPause",false)}
     val ftp = remember(revision){prefs.getInt("ftp",0)}
-    val voice = remember(revision){voiceDistanceLabel(readVoiceDistanceMeters(prefs))}
+    val voice = remember(revision) {
+        val interval = readVoiceDistanceMeters(prefs)
+        val cadence = prefs.getBoolean("cadenceAlertEnabled", false)
+        when {
+            cadence && interval > 0 -> "踏频 · " + voiceDistanceLabel(interval)
+            cadence -> "踏频提醒"
+            interval > 0 -> voiceDistanceLabel(interval)
+            else -> "里程与踏频关闭"
+        }
+    }
     val settings:@Composable ()->Unit = {
         Column {
             BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {

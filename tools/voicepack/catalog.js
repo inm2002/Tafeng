@@ -149,16 +149,19 @@ function renderPackages() {
         element('p',item.previewKind === 'recorded' ? '录制的完整样句' : '包内实际片段组合的播报'), audio);
       const group = element('details'), fields = element('div','','pair'), metric = element('select'), value = element('input');
       for (const [id,title] of Object.entries({power:'功率（瓦）',heart_rate:'心率（次/分钟）',distance:'距离（公里）',speed:'均速（公里/小时）',cadence:'踏频（转/分钟）'})) metric.add(new Option(title,id));
-      const label=element('label','骑行指标'), number=element('label','数值');
+      const alerts = {'cadence.low':'踏频偏低','cadence.high':'踏频偏高','power.battery_low':'功率计电量低','heart_rate.battery_low':'心率设备电量低'};
+      for (const [id,title] of Object.entries(alerts)) metric.add(new Option(title,id));
+      const label=element('label','播报内容'), number=element('label','数值');
       label.append(metric);number.append(value);
       value.type='number';value.min='0';value.max='9999';value.step='0.1';value.value='147';
+      metric.onchange = () => { number.hidden = metric.value in alerts; };
       fields.append(label,number);
-      const trySample = catalogButton('试听这条读数', async () => {
+      const trySample = catalogButton('试听这条播报', async () => {
         trySample.disabled=true;
         $('catalog-status').textContent='正在组合播报…';
         try {
           const response=await fetch('/api/package-sample',{method:'POST',headers:{'Content-Type':'application/json','X-Tafeng-Token':token},
-            body:JSON.stringify({key:item.key,metric:metric.value,value:value.value})});
+            body:JSON.stringify(metric.value in alerts ? {key:item.key,event:metric.value} : {key:item.key,metric:metric.value,value:value.value})});
           if (!response.ok) throw Error((await response.json()).error || '无法组合这条读数。');
           const wav=await response.blob();
           if (!audio.isConnected) return;
@@ -166,11 +169,11 @@ function renderPackages() {
           customSampleUrl=URL.createObjectURL(wav);
           audio.src=customSampleUrl;
           await audio.play();
-          $('catalog-status').textContent=metric.selectedOptions[0].textContent + ' · ' + value.value;
+          $('catalog-status').textContent=metric.selectedOptions[0].textContent + (metric.value in alerts ? '' : ' · ' + value.value);
         } catch (error) {if (audio.isConnected) $('catalog-status').textContent=error.message;}
         finally {trySample.disabled=false;}
       });
-      group.append(element('summary','换一条骑行读数'),fields,trySample);
+      group.append(element('summary','试听读数或骑行提醒'),fields,trySample);
       body.append(group);
       audio.play().catch(() => {});
     });

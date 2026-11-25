@@ -441,14 +441,20 @@
         }
         initialFit();
         setLayer(false);
+        if(query.get("pauseLinks")==="true") requestJson("pause-links.json",function(links){
+            displayPaths(links,bounds.getCenter().lng).forEach(function(pair){
+                if(pair.length===2 && map.distance(pair[0],pair[1])<=60)
+                    L.polyline(pair,{color:"#808982",weight:3,dashArray:"3 5",interactive:false}).addTo(map);
+            });
+        },function(){});
         if(replay) loadReplay();
         else if(preview)requestJson("replay.json",function(rows){if(rows.length)window.RoadReplay(map,rows,function(){},true)(Infinity,"speed");},function(){});
     }
     var replayUpdate=null, pendingReplay=[Number(query.get("second")),query.get("metric")||"route",query.get("follow")==="true"], desiredFollow=false;
-    window.setReplay=function(second,metric,wanted) {
-        pendingReplay=[second,metric,wanted];
+    window.setReplay=function(second,metric,wanted,paused) {
+        pendingReplay=[second,metric,wanted,paused];
         if(wanted!==desiredFollow){desiredFollow=wanted;followState(wanted);}
-        if(replayUpdate)replayUpdate(second,metric);
+        if(replayUpdate)replayUpdate(second,metric,paused);
     };
     function loadReplay() {
         requestJson("replay.json",function(rows){

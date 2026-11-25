@@ -1,5 +1,6 @@
 package cn.roadmeter
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -19,7 +20,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -46,7 +55,8 @@ import java.util.Locale
     powerName: String?, powerStatus: String, hrName: String?, hrStatus: String, live: Live,
     history: List<Ride>, devices: () -> Unit, start: () -> Unit, view: (Long) -> Unit,
     onGnss: () -> Unit, onWeather: () -> Unit, energyKcal: Map<Long, Double> = emptyMap(),
-    nowMs: Long = System.currentTimeMillis(), onConnectSaved: (() -> Unit)? = null, energyStore:Store?=null, allHistory:(()->Unit)?=null
+    nowMs: Long = System.currentTimeMillis(), onConnectSaved: (() -> Unit)? = null, energyStore:Store?=null, allHistory:(()->Unit)?=null,
+    lowBatteryThreshold:Int=20
 ) {
     ObserveUiComposition("home")
     val monitor=rememberCompositionMonitor()
@@ -110,6 +120,13 @@ import java.util.Locale
     LazyColumn(state=state,modifier=Modifier.fillMaxSize().background(rc.bg),contentPadding=PaddingValues(bottom=18.dp)) {
         item("start") { DepartureCover(dateLabel,week,start) {showCalendar=true} }
         item("readiness") {
+            val sensors = listOfNotNull(
+                HomeSensorInfo("功率计", RoadIcon.Power, powerName, powerStatus, readings.watts, "W", readings.powerBatteryPercent)
+                    .takeIf { it.name != null || it.value != null },
+                HomeSensorInfo("心率", RoadIcon.Heart, hrName, hrStatus, readings.heart?.takeIf { it > 0 }, "bpm", readings.heartBatteryPercent)
+                    .takeIf { it.name != null || it.value != null }
+            )
+            val connect = onConnectSaved?.takeIf { sensors.any { it.name != null && it.value == null } }
             Column(Modifier.fillMaxWidth().padding(horizontal=20.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Row(Modifier.weight(1f).clickable(role=Role.Button,onClick=onGnss).heightIn(min=55.dp),
@@ -117,18 +134,28 @@ import java.util.Locale
                         RoadSymbol(RoadIcon.Location,rc.muted,Modifier.size(18.dp))
                         Text(readings.gpsStatus.replace("卫星定位 ±0 m","定位已就绪"),color=rc.ink,fontSize=13.sp)
                     }
-                    TextButton(onClick=devices) {
+                    TextButton(onClick=connect ?: devices) {
                         RoadSymbol(RoadIcon.Bluetooth,rc.muted,Modifier.size(17.dp))
-                        Text(if(powerName==null && hrName==null)"添加设备" else "我的设备",color=rc.ink,fontSize=13.sp)
+                        Spacer(Modifier.width(4.dp))
+                        Text(when {
+                            sensors.isEmpty() -> "添加设备"
+                            connect != null -> "连接我的设备"
+                            else -> "我的设备"
+                        },color=rc.ink,fontSize=13.sp)
                     }
                 }
-                if(powerName!=null || hrName!=null || readings.watts!=null || readings.heart!=null) {
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                        if(powerName!=null || readings.watts!=null) HomeSensor("功率计",powerName,powerStatus,readings.watts?.let {"$it W"},devices,Modifier.weight(1f))
-                        if(hrName!=null || readings.heart!=null) HomeSensor("心率",hrName,hrStatus,readings.heart?.takeIf {it>0}?.let {"$it bpm"},devices,Modifier.weight(1f))
+                if (sensors.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom=12.dp)) {
+                    // Leave room for the title and a three-digit battery percentage at the actual text scale.
+                    val minCardWidth = 72.dp + with(LocalDensity.current) { 12.sp.toDp() } * 6
+                    if (sensors.size > 1 && maxWidth < minCardWidth * 2 + 8.dp) {
+                        Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                            sensors.forEach { HomeSensor(it, lowBatteryThreshold, devices, Modifier.fillMaxWidth()) }
+                        }
+                    } else {
+                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            sensors.forEach { HomeSensor(it, lowBatteryThreshold, devices, Modifier.weight(1f)) }
+                        }
                     }
-                    if(onConnectSaved!=null && ((powerName!=null && readings.watts==null) || (hrName!=null && (readings.heart ?: 0)<=0)))
-                        TextButton(onClick=onConnectSaved) {Text("连接我的设备")}
                 }
                 HorizontalDivider(color=rc.line)
             }
@@ -303,23 +330,63 @@ import java.util.Locale
     }
 }
 
-@Composable private fun HomeSensor(title: String, name: String?, status: String, reading: String?, open: () -> Unit, modifier: Modifier) {
-    val deviceName=name?.takeIf { it.isNotBlank() }
-    val currentStatus=status.ifBlank { if(deviceName==null) "点击连接设备" else "等待数据" }
-    Column(modifier.clickable(role=Role.Button,onClick=open).padding(14.dp),
-        verticalArrangement=Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            Box(Modifier.size(6.dp).clip(CircleShape).background(if(reading!=null) rc.green else if(deviceName!=null) rc.warning else rc.line))
-            Text(title,color=rc.muted,fontSize=12.sp)
-            Spacer(Modifier.weight(1f))
-            HomeGlyph("next",rc.muted,Modifier.size(12.dp))
+private data class HomeSensorInfo(
+    val title: String, val icon: RoadIcon, val name: String?, val status: String,
+    val value: Int?, val unit: String, val batteryPercent: Int?
+)
+
+@Composable private fun HomeSensor(sensor: HomeSensorInfo, lowThreshold: Int, open: () -> Unit, modifier: Modifier) {
+    val name = sensor.name?.takeIf { it.isNotBlank() }
+    val status = sensor.status.substringBefore(" · ").ifBlank { "等待数据" }
+    val density = LocalDensity.current
+    val muted = rc.muted
+    Column(modifier.clip(RoadShape.inset).background(rc.surface)
+        .clickable(role=Role.Button, onClickLabel="管理设备", onClick=open)
+        .padding(horizontal=12.dp, vertical=11.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
+            RoadSymbol(sensor.icon, muted, Modifier.size(15.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(sensor.title, Modifier.weight(1f), color=muted, fontSize=12.sp, lineHeight=17.sp,
+                maxLines=1, overflow=TextOverflow.Ellipsis)
+            sensor.batteryPercent?.let { HomeSensorBattery(it, lowThreshold) }
         }
-        Text(reading ?: currentStatus,fontSize=if(reading==null) 15.sp else 23.sp,fontWeight=FontWeight.SemiBold,color=rc.ink,
-            maxLines=1,overflow=TextOverflow.Ellipsis)
-        Text(deviceName ?: "可选配件",fontSize=12.sp,color=rc.muted,
-            maxLines=1,minLines=1,overflow=TextOverflow.Ellipsis)
-        if(deviceName!=null && reading!=null)Text("正在接收",fontSize=11.sp,color=rc.muted,minLines=1,maxLines=2,
-            lineHeight=16.sp,overflow=TextOverflow.Ellipsis)
+        val readout = buildAnnotatedString {
+            if (sensor.value == null) {
+                withStyle(SpanStyle(fontSize=15.sp, fontWeight=FontWeight.Medium)) { append(status) }
+            } else {
+                append(sensor.value.toString())
+                withStyle(SpanStyle(fontSize=13.sp, fontWeight=FontWeight.Normal, color=muted)) {
+                    append(" " + sensor.unit)
+                }
+            }
+        }
+        Text(readout, Modifier.paddingFromBaseline(top=with(density) { 31.sp.toDp() }, bottom=with(density) { 8.sp.toDp() }),
+            fontSize=25.sp, fontWeight=FontWeight.SemiBold, color=rc.ink, maxLines=1, overflow=TextOverflow.Ellipsis,
+            style=TextStyle(fontFeatureSettings="tnum"))
+        Text(name ?: status, color=muted, fontSize=12.sp, lineHeight=17.sp,
+            maxLines=1, overflow=TextOverflow.Ellipsis)
+    }
+}
+
+@Composable private fun HomeSensorBattery(percent: Int, threshold: Int) {
+    val low = threshold > 0 && percent <= threshold
+    val color = if (low) rc.warning else rc.green
+    val description = if (low) "设备电量低，剩余百分之$percent" else "设备电量百分之$percent"
+    Row(Modifier.clearAndSetSemantics { contentDescription=description },
+        verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(3.dp)) {
+        Canvas(Modifier.size(width=19.dp, height=12.dp)) {
+            val u = size.width / 21f
+            val stroke = 1.5f * u
+            val top = center.y - 4.75f * u
+            drawRoundRect(color, Offset(u,top), Size(16.5f*u,9.5f*u),
+                CornerRadius(2.2f*u), style=Stroke(stroke))
+            drawLine(color, Offset(20f*u,center.y-1.75f*u), Offset(20f*u,center.y+1.75f*u),
+                strokeWidth=stroke, cap=StrokeCap.Round)
+            if (percent > 0) drawRoundRect(color, Offset(3f*u,top+2f*u),
+                Size((12.5f*u*percent/100).coerceAtLeast(u),5.5f*u), CornerRadius(u))
+        }
+        Text("$percent%", color=color, fontSize=12.sp, lineHeight=17.sp, maxLines=1,
+            style=TextStyle(fontFeatureSettings="tnum"))
     }
 }
 

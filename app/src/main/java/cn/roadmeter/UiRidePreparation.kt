@@ -70,7 +70,8 @@ import kotlin.math.roundToInt
                     Text("骑行设备",Modifier.weight(1f),fontSize=17.sp,fontWeight=FontWeight.SemiBold,color=rc.ink)
                     TextButton(onClick=onDevices,modifier=Modifier.heightIn(min=48.dp)) {Text("管理")}
                 }
-                PreparationSensor("功率计",powerName,engine.ble.powerStatus,live.power?.let {"$it W"},readiness.powerReady)
+                PreparationSensor("功率计",powerName,engine.ble.powerStatus,live.power?.let {"$it W"},readiness.powerReady,
+                    engine.ble.batteryPercent("power"), prefs.getInt("peripheralBatteryLimit",20))
                 if(powerName!=null && ftpPrompt) {
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         TextButton(onClick={editFtp=true},modifier=Modifier.weight(1f).heightIn(min=48.dp)) {
@@ -82,7 +83,8 @@ import kotlin.math.roundToInt
                     }
                 }
                 HorizontalDivider(color=rc.line)
-                PreparationSensor("心率",heartName,engine.ble.hrStatus,live.hr?.takeIf {it>0}?.let {"$it bpm"},readiness.heartReady)
+                PreparationSensor("心率",heartName,engine.ble.hrStatus,live.hr?.takeIf {it>0}?.let {"$it bpm"},readiness.heartReady,
+                    engine.ble.batteryPercent("hr"), prefs.getInt("peripheralBatteryLimit",20))
                 if(readiness.pendingSensors) {
                     if (readiness.powerReady == false) {
                         Text("转动曲柄唤醒功率计。",fontSize=12.sp,lineHeight=19.sp,color=rc.muted)
@@ -115,13 +117,17 @@ import kotlin.math.roundToInt
     }
 }
 
-@Composable private fun PreparationSensor(title:String,name:String?,status:String,value:String?,ready:Boolean?) {
+@Composable private fun PreparationSensor(title:String,name:String?,status:String,value:String?,ready:Boolean?, battery:Int?, threshold:Int) {
     Row(Modifier.fillMaxWidth().padding(vertical=4.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
         RoadSymbol(if(title=="功率计")RoadIcon.Power else RoadIcon.Heart,if(ready==true)rc.green else rc.muted,Modifier.size(22.dp))
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
             Text(title,color=rc.ink,fontSize=15.sp,fontWeight=FontWeight.SemiBold)
             Text(name ?: "未添加 · 可选",color=rc.muted,fontSize=12.sp,lineHeight=18.sp)
             if(name!=null)Text(if(ready==true)"正在接收" else status,color=rc.muted,fontSize=12.sp,lineHeight=18.sp)
+            if (battery != null) {
+                val low = threshold > 0 && battery <= threshold
+                Label(if (low) "电量低 · $battery%" else "电量 $battery%", color=if (low) rc.warning else rc.muted)
+            }
         }
         if(value!=null)Text(value,color=rc.ink,fontSize=20.sp,fontWeight=FontWeight.SemiBold)
     }

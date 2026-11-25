@@ -192,6 +192,30 @@ class StudioTests(unittest.TestCase):
         self.assertEqual("trial_ready",studio.STATE["status"])
         self.assertEqual("周末的声音",studio.STATE["name"])
 
+    def test_guide_and_legacy_bookmark_serve_the_current_manual(self):
+        server = studio.ThreadingHTTPServer(("127.0.0.1", 0), studio.Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        try:
+            guide = (studio.HERE / "README.md").read_text(encoding="utf-8")
+            for path in ("/guide", "/guide.txt"):
+                connection.request("GET", path)
+                response = connection.getresponse()
+                self.assertEqual(200, response.status)
+                self.assertIn("text/html", response.getheader("Content-Type"))
+                self.assertIn(guide, response.read().decode("utf-8"))
+            for name in ("studio-guide.webp", "studio-library.gif", "FORMAT.md", "index-runtime/README.md"):
+                connection.request("GET", "/" + name)
+                response = connection.getresponse()
+                self.assertEqual(200, response.status)
+                self.assertEqual((studio.HERE / name).read_bytes(), response.read())
+        finally:
+            connection.close()
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
     def test_http_create_requires_language_and_limits_name_before_trial_only_start(self):
         token="c"*32
         incoming=studio.WORK/"incoming";incoming.mkdir()
