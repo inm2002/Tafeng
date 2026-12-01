@@ -24,6 +24,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.io.Closeable
+import java.io.DataInputStream
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -35,8 +37,8 @@ internal data class OfflineMapPack(
     val id: String, val name: String, val attribution: String,
     val minZoom: Int, val maxZoom: Int,
     val west: Double, val south: Double, val east: Double, val north: Double,
-    val bytes: Long, val xyz: Boolean
-) {
+    val bytes: Long, val xyz: Boolean, val mapsforge: Boolean = false
+) : java.io.Serializable {
     fun contains(lat: Double, lon: Double): Boolean {
         if (!lon.isFinite() || lat !in south..north) return false
         val x = if (lon in -180.0..180.0) lon else ((lon + 180) % 360 + 360) % 360 - 180
@@ -44,8 +46,11 @@ internal data class OfflineMapPack(
     }
 }
 internal data class OfflineMapTile(val mime: String, val bytes: ByteArray)
+internal interface OfflineTileReader : Closeable {
+    fun tile(z: Int, x: Int, y: Int): OfflineMapTile?
+}
 internal data class MapImportState(val running: Boolean = false, val read: Long = 0, val total: Long? = null,
-    val result: String = "", val revision: Long = 0)
+    val result: String = "", val revision: Long = 0, val phase: String = "", val readyId: String? = null)
 
 private val onlineMaps = setOf("vector", "street", "cycle")
 private val packSource = Regex("pack-[0-9a-f]{64}")
@@ -111,10 +116,14 @@ internal class OfflineMaps private constructor(private val app: Context) {
     private val status = MutableStateFlow(MapImportState())
     val importState = status.asStateFlow()
     private var job: Job? = null
-    // Tile requests arrive on WebView worker threads. Only the current two SQLite handles stay open.
-    private val handles = LinkedHashMap<String, Pair<OfflineMapPack, SQLiteDatabase>>(2, 0.75f, true)
+    private val tileLock = Any()
+    private val handles = LinkedHashMap<Pair<String, Boolean>, Pair<OfflineMapPack, OfflineTileReader>>(2, 0.75f, true)
     private val settings = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private var installedIds: Set<String> = emptySet()
+    private val downloads = MapPackDownloads(app)
+    init {
+        downloads.pendingRegion?.let { startOperation(null, it, resume = true) }
+    }
 
     fun selectSource(source:String):Boolean = synchronized(mapChoiceLock) {
         if(source!="offline" && source !in onlineMaps &&
@@ -167,26 +176,38 @@ internal class OfflineMaps private constructor(private val app: Context) {
         SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
         DatabaseErrorHandler { /* Imported archives must remain read-only, including on SQLite errors. */ })
 
-    @Synchronized fun tile(id: String, z: Int, x: Int, y: Int): OfflineMapTile? {
-        if (!idPattern.matches(id)) return null
-        return try {
-            val (pack, db) = handles[id] ?: run {
+    fun tile(id: String, z: Int, x: Int, y: Int, dark: Boolean = false): OfflineMapTile? = synchronized(tileLock) {
+        if (!idPattern.matches(id) || offlineTileRow(z, x, y, true) == null) return null
+        try {
+            val key = id to dark
+            val (pack, reader) = handles[key] ?: run {
                 val dir = File(root, id)
                 if (!dir.isDirectory) return null
                 if (handles.size >= 2) {
                     val oldest = handles.entries.first()
                     handles.remove(oldest.key)?.second?.close()
                 }
-                (readInfo(dir) to open(File(dir, "tiles.db"))).also { handles[id] = it }
+                val info = readInfo(dir)
+                val file = File(dir, "tiles.db")
+                val handle = if (info.mapsforge) MapsforgeTiles.open(app, file, dark) else rasterReader(file, info.xyz)
+                (info to handle).also { handles[key] = it }
             }
             if (z !in pack.minZoom..pack.maxZoom) return null
-            val row = offlineTileRow(z, x, y, pack.xyz) ?: return null
+            reader.tile(z, x, y)
+        } catch (_: IOException) { null }
+          catch (_: RuntimeException) { null }
+          catch (_: org.json.JSONException) { null }
+    }
+
+    private fun rasterReader(file: File, xyz: Boolean) = object : OfflineTileReader {
+        private val db = open(file)
+        override fun tile(z: Int, x: Int, y: Int): OfflineMapTile? {
+            val row = offlineTileRow(z, x, y, xyz) ?: return null
             val bytes = tileBytes(db, z, x, row) ?: return null
             val mime = rasterMime(bytes) ?: return null
-            OfflineMapTile(mime, bytes)
-        } catch (_: android.database.SQLException) { null }
-          catch (_: IOException) { null }
-          catch (_: org.json.JSONException) { null }
+            return OfflineMapTile(mime, bytes)
+        }
+        override fun close() = db.close()
     }
 
     private fun tileBytes(db: SQLiteDatabase, z: Int, x: Int, row: Int): ByteArray? {
@@ -212,27 +233,45 @@ internal class OfflineMaps private constructor(private val app: Context) {
         return bytes
     }
 
-    @Synchronized fun beginImport(uri: Uri) {
-        if (job?.isActive == true) return
+    fun beginImport(uri: Uri) = startOperation(uri, null)
+    fun beginDownload(region: MapRegion, mirror: Boolean) = startOperation(null, region, mirror)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Synchronized private fun startOperation(uri: Uri?, region: MapRegion?, mirror: Boolean = false, resume: Boolean = false) {
+        if (job?.isCompleted == false) return
         val revision = status.value.revision
-        status.value = MapImportState(running = true, revision = revision)
-        job = importScope.launch {
+        fun report(n: Long, total: Long?, stage: String) {
+            status.value = MapImportState(true, n, total, revision = revision,
+                phase = listOfNotNull(stage, region?.name).joinToString(" · "))
+        }
+        report(0, null, if (region == null) "正在导入" else "准备下载")
+        // Even an immediate cancel must enter the cleanup below. All file and download work runs on IO.
+        job = importScope.launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
+            var readyId: String? = null
             val message = try {
-                val pack = importPack(uri) { n, total ->
-                    status.value = MapImportState(running = true, read = n, total = total, revision = revision)
-                }
+                currentCoroutineContext().ensureActive()
+                val source = if (region != null) {
+                    if (!resume) downloads.enqueue(region, mirror)
+                    downloads.awaitFile(::report)
+                } else requireNotNull(uri)
+                val pack = importPack(source, region?.name) { n, total -> report(n, total, "正在安装地图") }
+                synchronized(mapChoiceLock) { installedIds = installedIds + pack.id }
+                readyId = pack.id
                 "已就绪 · " + pack.name
-            } catch (_: CancellationException) { "导入已取消" }
+            } catch (_: CancellationException) { "已取消" }
               catch (e: IOException) { e.localizedMessage ?: "无法读取文件，请检查可用空间后重试。" }
               catch (_: SecurityException) { "文件访问权限已失效，请重新选择文件。" }
-              catch (_: RuntimeException) { "文件未能导入，请确认它是完整的栅格 MBTiles 地图包。" }
-            status.value = MapImportState(result = message, revision = revision + 1)
+              catch (_: RuntimeException) { "无法打开地图，请检查下载服务或重新选择完整的地图文件。" }
+              finally {
+                  if (region != null) downloads.clear()
+              }
+            status.value = MapImportState(result = message, revision = revision + 1, readyId = readyId)
         }
     }
 
     @Synchronized fun cancelImport() { job?.cancel() }
 
-    internal suspend fun importPack(uri: Uri, progress: (Long, Long?) -> Unit): OfflineMapPack = withContext(Dispatchers.IO) {
+    internal suspend fun importPack(uri: Uri, preferredName: String? = null, progress: (Long, Long?) -> Unit): OfflineMapPack = withContext(Dispatchers.IO) {
         importLock.withLock {
             if (!root.isDirectory && !root.mkdirs()) throw IOException("无法创建离线地图目录。")
             // An interrupted copy never appears in the installed catalog.
@@ -276,11 +315,12 @@ internal class OfflineMaps private constructor(private val app: Context) {
                         out.fd.sync()
                     }
                 }
+                if (total != null && copied != total) throw IOException("文件长度不完整，请重新下载。")
                 val id = digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
                 val target = File(root, id)
                 if (target.exists()) return@withLock readInfo(target)
                 progress(copied, copied)
-                val pack = try { inspect(file, id, fallbackName) }
+                val pack = try { inspect(file, id, preferredName ?: fallbackName) }
                     catch (_: android.database.SQLException) { throw IOException("无法读取 MBTiles 数据库，请确认文件完整并重新选择。") }
                 writeInfo(stage, pack)
                 currentCoroutineContext().ensureActive()
@@ -294,10 +334,13 @@ internal class OfflineMaps private constructor(private val app: Context) {
 
     @Synchronized fun remove(id: String): Boolean {
         if (!idPattern.matches(id) || id == bundledId) return false
-        handles.remove(id)?.second?.close()
         val dir = File(root, id)
         val discarded = File(root, ".removed-" + UUID.randomUUID())
-        if (dir.exists() && !dir.renameTo(discarded)) return false
+        synchronized(tileLock) {
+            handles.remove(id to false)?.second?.close()
+            handles.remove(id to true)?.second?.close()
+            if (dir.exists() && !dir.renameTo(discarded)) return false
+        }
         synchronized(mapChoiceLock) {
             installedIds=installedIds-id
             updateMapSources(settings) { it.removed(id) }
@@ -306,7 +349,20 @@ internal class OfflineMaps private constructor(private val app: Context) {
         return true
     }
 
-    private fun inspect(file: File, id: String, fallbackName: String): OfflineMapPack = open(file).use { db ->
+    private fun inspect(file: File, id: String, fallbackName: String): OfflineMapPack {
+        val prefix = ByteArray(20)
+        if (file.length() < prefix.size) throw IOException("文件太小，请选择完整的地图包。")
+        DataInputStream(file.inputStream()).use { it.readFully(prefix) }
+        val header = String(prefix, Charsets.US_ASCII)
+        return when {
+            header == "mapsforge binary OSM" -> MapsforgeTiles.inspect(file, id, fallbackName)
+            header.startsWith("SQLite format 3\u0000") -> inspectMbtiles(file, id, fallbackName)
+            header.startsWith("PK") -> throw IOException("请先解压，再选择其中的 .map 或 .mbtiles 文件。")
+            else -> throw IOException("请选择 Mapsforge .map 或栅格 .mbtiles 地图文件。")
+        }
+    }
+
+    private fun inspectMbtiles(file: File, id: String, fallbackName: String): OfflineMapPack = open(file).use { db ->
         val metadata = mutableMapOf<String,String>()
         db.rawQuery("SELECT name,substr(value,1,4096) FROM metadata WHERE name IN ('name','format','bounds','scheme','attribution') LIMIT 32", null).use {
             while (it.moveToNext()) if (!it.isNull(1)) metadata[it.getString(0)] = it.getString(1).trim()
@@ -365,11 +421,12 @@ internal class OfflineMaps private constructor(private val app: Context) {
     private fun writeInfo(dir: File, p: OfflineMapPack) = File(dir, "info.json").writeText(JSONObject()
         .put("name", p.name).put("credit", p.attribution).put("min", p.minZoom).put("max", p.maxZoom)
         .put("west", p.west).put("south", p.south).put("east", p.east).put("north", p.north)
-        .put("size", p.bytes).put("xyz", p.xyz).toString())
+        .put("size", p.bytes).put("xyz", p.xyz).put("mapsforge", p.mapsforge).toString())
 
     private fun readInfo(dir: File): OfflineMapPack {
         val j = JSONObject(File(dir, "info.json").readText())
         return OfflineMapPack(dir.name, j.getString("name"), j.getString("credit"), j.getInt("min"), j.getInt("max"),
-            j.getDouble("west"), j.getDouble("south"), j.getDouble("east"), j.getDouble("north"), j.getLong("size"), j.getBoolean("xyz"))
+            j.getDouble("west"), j.getDouble("south"), j.getDouble("east"), j.getDouble("north"), j.getLong("size"),
+            j.getBoolean("xyz"), j.optBoolean("mapsforge", false))
     }
 }

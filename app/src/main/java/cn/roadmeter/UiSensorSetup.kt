@@ -83,6 +83,10 @@ internal fun DeviceScreen(ble: Ble, revision: Int, scan: () -> Unit, backToRide:
     val phone = remember(SystemClock.elapsedRealtime() / 1000) { checkPhone(context) }
     val power = remember(revision) { ble.reading("power") }
     val heart = remember(revision) { ble.reading("hr") }
+    val meterDetails = ble.meterDetails
+    val fouriiii = ble.fouriiiiMeter
+    val canZero = ble.canStartZero
+    val inRide = ble.inRide
     val found = remember(revision) { ble.devices.toList() }
     var step by rememberSaveable { mutableStateOf(PairStep.Devices) }
     var role by rememberSaveable { mutableStateOf("power") }
@@ -212,6 +216,10 @@ internal fun DeviceScreen(ble: Ble, revision: Int, scan: () -> Unit, backToRide:
                                 fromSaved=true;manual=false;test(role,address,reading.value==null)
                             },Modifier.fillMaxWidth(),reading.value==null)
                         }
+                    }
+                    if (role == "power" && reading.address != null) {
+                        MeterManagementPanel(ble, reading.address, meterDetails, fouriiii,
+                            canZero, inRide)
                     }
                     Trouble(role,showHelp,{showHelp=!showHelp})
                     if(showHelp)Panel {

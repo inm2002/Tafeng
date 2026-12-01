@@ -64,6 +64,19 @@ async function fixture(browser,query,{packs=localPacks,track=[],routePoints=reco
     await page.waitForFunction(()=>typeof window.setMapBrowsing==="function" && document.querySelector("#source").textContent);
     return {page,state,errors};
 }
+async function offlineTileThemes(browser){
+    for(const [mapsforge,theme] of [[true,"light"],[true,"dark"],[false,"dark"]]){
+        const pack={...localPacks[1],mapsforge};
+        const {page,state}=await fixture(browser,"mode=area&pack=lake&theme="+theme,{packs:[pack]});
+        await page.waitForSelector(".leaflet-tile-loaded",{state:"attached"});
+        const urls=await page.locator(".leaflet-tile-loaded").evaluateAll(tiles=>tiles.map(tile=>tile.src));
+        const expected=mapsforge && theme==="dark"?"dark":null;
+        assert.ok(urls.every(url=>new URL(url).pathname.startsWith("/map/tiles/lake/") &&
+            new URL(url).searchParams.get("theme")===expected));
+        assert.equal(state.onlineTiles,0);
+        await page.close();
+    }
+}
 async function sheetAndPacks(browser){
     const {page,state,errors}=await fixture(browser,"mode=full&source=offline&theme=dark");
     await page.waitForFunction(()=>document.querySelector("#source").textContent==="西湖与周边");
@@ -185,6 +198,6 @@ async function dateLineRoutes(browser){
 (async()=>{
     const browser=await chromium.launch(process.env.MAP_BROWSER?{executablePath:process.env.MAP_BROWSER}:{channel:"chrome"});
     try {
-        for(const test of [sheetAndPacks,retryAndEmpty,liveAndCourse,localRetryAndFallback,dateLineRoutes]){await test(browser);console.log("PASS",test.name);}
+        for(const test of [offlineTileThemes,sheetAndPacks,retryAndEmpty,liveAndCourse,localRetryAndFallback,dateLineRoutes]){await test(browser);console.log("PASS",test.name);}
     } finally {await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -132,7 +132,7 @@ internal enum class SettingsArea(val title:String) {
             SettingLink("我的路书","导入、预览和导出骑行路线",onCourses,RoadIcon.Route)
             HorizontalDivider(color=rc.line)
         }
-        SettingLink("离线地图","导入和管理常骑区域的地图",onMaps)
+        SettingLink("离线地图","按地区下载，或导入手机里的地图",onMaps)
         HorizontalDivider(color=rc.line)
         Toggle("只使用离线底图","开启后使用已下载的区域，关闭时恢复上次使用的在线地图",sources.offlineOnly) {enabled->
             updateMapSources(p) { it.copy(offlineOnly=enabled) }

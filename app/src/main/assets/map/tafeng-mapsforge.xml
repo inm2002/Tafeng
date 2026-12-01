@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Colour roles are resolved from the active online standard map by TafengMapTheme. -->
+<rendertheme xmlns="http://mapsforge.org/renderTheme" version="5"
+    map-background="@land" map-background-outside="@building">
+
+    <rule e="way" k="natural" v="issea|sea"><area fill="@water"/></rule>
+    <rule e="way" k="natural" v="nosea"><area fill="@land" stroke="@land" stroke-width="0.5"/></rule>
+    <rule e="way" k="landuse" v="residential|commercial|retail|industrial" zoom-min="10">
+        <area fill="@residential"/>
+    </rule>
+    <rule e="way" k="landuse|natural" v="forest|wood|scrub" zoom-min="10"><area fill="@wood"/></rule>
+    <rule e="way" k="leisure|landuse|natural" v="park|garden|recreation_ground|village_green|grass|meadow|grassland" zoom-min="11">
+        <area fill="@park"/>
+    </rule>
+    <rule e="way" k="natural|landuse|waterway|leisure" v="water|reservoir|basin|riverbank|swimming_pool">
+        <area fill="@water"/>
+    </rule>
+    <rule e="way" k="waterway" v="river|canal" zoom-min="8" zoom-max="10"><line stroke="@river" stroke-width="0.65"/></rule>
+    <rule e="way" k="waterway" v="river|canal" zoom-min="11"><line stroke="@river" stroke-width="1.2"/></rule>
+    <rule e="way" k="waterway" v="stream|ditch|drain" zoom-min="14"><line stroke="@river" stroke-width="0.55"/></rule>
+    <rule e="way" k="building|building:part" v="*" closed="yes" zoom-min="14"><area fill="@building"/></rule>
+    <rule e="way" k="boundary" v="administrative">
+        <rule e="way" k="admin_level" v="2|4"><line stroke="@rail" stroke-width="0.8" stroke-dasharray="4,3" scale="none"/></rule>
+    </rule>
+    <rule e="way" k="route" v="ferry" zoom-min="12"><line stroke="@waterLabel" stroke-width="0.8" stroke-dasharray="3,4" scale="none"/></rule>
+    <rule e="way" k="railway" v="rail|light_rail|tram" zoom-min="12">
+        <line stroke="@rail" stroke-width="0.85" stroke-dasharray="5,2"/>
+    </rule>
+
+    <!-- On the regional overview only the through roads need to read as a network. -->
+    <rule e="way" k="highway" v="motorway|trunk" zoom-max="9"><line stroke="@motor" stroke-width="1.45"/></rule>
+    <rule e="way" k="highway" v="primary" zoom-min="8" zoom-max="9"><line stroke="@major" stroke-width="0.65"/></rule>
+    <rule e="way" k="highway" v="footway|path|bridleway|steps|track" zoom-min="14">
+        <line stroke="@path" stroke-width="0.8" stroke-dasharray="3,2"/>
+    </rule>
+    <rule e="way" k="highway" v="cycleway" zoom-min="12"><line stroke="@path" stroke-width="1.35"/></rule>
+    <rule e="way" k="highway" v="pedestrian|service|living_street" zoom-min="14">
+        <line stroke="@minor" stroke-width="1.4"/>
+    </rule>
+    <rule e="way" k="highway" v="residential|unclassified|road" zoom-min="12">
+        <line stroke="@minor" stroke-width="1.9"/>
+    </rule>
+    <rule e="way" k="highway" v="tertiary|tertiary_link|secondary_link|primary_link|trunk_link|motorway_link" zoom-min="11">
+        <line stroke="@majorCase" stroke-width="2.1"/><line stroke="@major" stroke-width="1.15"/>
+    </rule>
+    <rule e="way" k="highway" v="primary|secondary" zoom-min="10">
+        <line stroke="@majorCase" stroke-width="2.7"/><line stroke="@major" stroke-width="1.65"/>
+    </rule>
+    <rule e="way" k="highway" v="motorway|trunk" zoom-min="10">
+        <line stroke="@motorCase" stroke-width="3.2"/><line stroke="@motor" stroke-width="2.05"/>
+    </rule>
+    <rule e="way" k="highway" v="*" zoom-min="14">
+        <rule e="way" k="tunnel" v="yes|true|building_passage">
+            <line stroke="@land" stroke-width="1.0" stroke-dasharray="3,3"/>
+        </rule>
+    </rule>
+
+    <rule e="node" k="place" v="country|state|province" zoom-max="7">
+        <caption k="name" position="center" fill="@city" stroke="@halo" stroke-width="2.6" font-size="14" priority="120"/>
+    </rule>
+    <rule e="node" k="place" v="city" zoom-min="6">
+        <caption k="name" position="center" fill="@city" stroke="@halo" stroke-width="2.5" font-size="14" font-style="bold" priority="105"/>
+    </rule>
+    <rule e="node" k="place" v="town|county|borough" zoom-min="10">
+        <caption k="name" position="center" fill="@label" stroke="@halo" stroke-width="2" font-size="12" priority="80"/>
+    </rule>
+    <rule e="node" k="place" v="village|suburb|quarter" zoom-min="13">
+        <caption k="name" position="center" fill="@label" stroke="@halo" stroke-width="2" font-size="11" priority="60"/>
+    </rule>
+    <rule e="node" k="place" v="hamlet|neighbourhood|locality" zoom-min="15">
+        <caption k="name" position="center" fill="@label" stroke="@halo" stroke-width="2" font-size="10" priority="40"/>
+    </rule>
+    <rule e="any" k="natural|landuse" v="water|reservoir" zoom-min="12">
+        <caption k="name" position="center" fill="@waterLabel" stroke="@halo" stroke-width="1.7" font-size="11" priority="42"/>
+    </rule>
+    <rule e="way" k="waterway" v="river|canal" zoom-min="13">
+        <pathText k="name" fill="@waterLabel" stroke="@halo" stroke-width="1.7" font-size="10" repeat-gap="240" priority="38"/>
+    </rule>
+    <rule e="way" k="highway" v="primary|secondary|tertiary|motorway|trunk" zoom-min="13">
+        <pathText k="name" fill="@label" stroke="@halo" stroke-width="2" font-size="11" repeat-gap="240" priority="52"/>
+    </rule>
+    <rule e="way" k="highway" v="residential|unclassified|living_street|cycleway|pedestrian" zoom-min="15">
+        <pathText k="name" fill="@label" stroke="@halo" stroke-width="1.8" font-size="10" repeat-gap="200" priority="33"/>
+    </rule>
+    <rule e="any" k="leisure" v="park|garden" zoom-min="14">
+        <caption k="name" position="center" fill="@label" stroke="@halo" stroke-width="1.8" font-size="10" priority="35"/>
+    </rule>
+    <rule e="any" k="amenity|shop" v="drinking_water|bicycle_repair_station|bicycle" zoom-min="16">
+        <circle radius="2.7" fill="@path" stroke="@label" stroke-width="0.8"/>
+        <caption k="name" position="above" dy="-3" fill="@label" stroke="@halo" stroke-width="2" font-size="10" priority="35"/>
+    </rule>
+</rendertheme>

@@ -21,7 +21,8 @@ private val batteryLevel = shortUuid("2a19")
 internal val powerProfile = SensorProfile("power", shortUuid("1818"), shortUuid("2a63"))
 internal val heartProfile = SensorProfile("hr", shortUuid("180d"), shortUuid("2a37"))
 
-internal data class Advertisement(val name: String?, val address: String, val services: Set<UUID>, val rssi: Int? = null)
+internal data class Advertisement(val name: String?, val address: String, val services: Set<UUID>, val rssi: Int? = null,
+                                  val fouriiii: Boolean = false)
 internal class BleIssue(val detail: String, val retryable: Boolean = true) : RuntimeException(detail)
 internal fun interface Cancel { fun cancel() }
 
@@ -31,6 +32,10 @@ internal interface GattEvents {
     fun services(ok: Boolean)
     fun subscribed(ok: Boolean)
     fun battery(level: Int?) {}
+    fun meterField(field: MeterField, bytes: ByteArray?) {}
+    fun zeroSubscribed(ok: Boolean) {}
+    fun zeroWritten(ok: Boolean) {}
+    fun zeroIndication(bytes: ByteArray) {}
     fun notification(bytes: ByteArray)
     fun notificationAt(bytes: ByteArray, receivedAtMs: Long) { notification(bytes) }
     fun diagnostic(action: String, fields: Map<String, Any?>) {}
@@ -42,6 +47,11 @@ internal interface GattConnection {
     fun writeCccd(value: ByteArray)
     fun hasBatteryLevel(): Boolean = false
     fun readBattery(): Boolean = false
+    fun hasFouriiiiService(): Boolean = false
+    fun readMeterField(field: MeterField): Boolean = false
+    fun hasZeroControl(): Boolean = false
+    fun enableZeroIndications(): Boolean = false
+    fun writeZeroCommand(): Boolean = false
     fun close()
 }
 
@@ -72,11 +82,13 @@ internal class AndroidBlePlatform(context: Context) : BlePlatform {
 
     override fun remembered(role: String): BleDevice? {
         val address = prefs.getString(role, null) ?: return null
-        return BleDevice(prefs.getString(role + "_name", null) ?: address, address, role)
+        return BleDevice(prefs.getString(role + "_name", null) ?: address, address, role,
+            prefs.getBoolean(role + "_4iiii", false))
     }
 
     override fun remember(role: String, device: BleDevice?) {
-        prefs.edit().putString(role, device?.address).putString(role + "_name", device?.name).apply()
+        prefs.edit().putString(role, device?.address).putString(role + "_name", device?.name)
+            .putBoolean(role + "_4iiii", device?.fouriiii == true).apply()
     }
 
     private fun granted(permission: String) = app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
@@ -98,7 +110,8 @@ internal class AndroidBlePlatform(context: Context) : BlePlatform {
                 val rec = report.scanRecord ?: return
                 val ad = try {
                     Advertisement(rec.deviceName ?: report.device.name, report.device.address,
-                        (rec.serviceUuids.orEmpty().map { it.uuid } + rec.serviceData.orEmpty().keys.map { it.uuid }).toSet(),report.rssi)
+                        (rec.serviceUuids.orEmpty().map { it.uuid } + rec.serviceData.orEmpty().keys.map { it.uuid }).toSet(),
+                        report.rssi, rec.getManufacturerSpecificData(0x0679) != null)
                 } catch (_: SecurityException) { return }
                 main.post { result(ad) }
             }
@@ -134,6 +147,7 @@ internal class AndroidBlePlatform(context: Context) : BlePlatform {
             }
 
             override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
+                if (d.uuid == cccd && isControl(d.characteristic)) main.post { events.zeroSubscribed(status == BluetoothGatt.GATT_SUCCESS) }
                 if (d.uuid == cccd && isMeasurement(d.characteristic)) main.post {
                     events.diagnostic("android_cccd_ack",mapOf("statusCode" to status,"descriptor" to d.uuid.toString()))
                     events.subscribed(status == BluetoothGatt.GATT_SUCCESS)
@@ -143,32 +157,47 @@ internal class AndroidBlePlatform(context: Context) : BlePlatform {
             private fun isMeasurement(c: BluetoothGattCharacteristic) =
                 c.uuid == profile.measurement && c.service?.uuid == profile.service
 
-            private fun batteryRead(c: BluetoothGattCharacteristic, bytes: ByteArray?, status: Int) {
+            private fun isControl(c: BluetoothGattCharacteristic) =
+                c.uuid == powerControlPoint && c.service?.uuid == powerProfile.service
+
+            override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
+                if (isControl(c)) main.post { events.zeroWritten(status == BluetoothGatt.GATT_SUCCESS) }
+            }
+
+            private fun readResult(c: BluetoothGattCharacteristic, bytes: ByteArray?, status: Int) {
+                MeterField.match(c.service?.uuid, c.uuid)?.let { field ->
+                    val data = bytes?.takeIf { status == BluetoothGatt.GATT_SUCCESS }?.copyOf()
+                    main.post { events.meterField(field, data) }
+                    return
+                }
                 if (c.uuid != batteryLevel || c.service?.uuid != batteryService) return
                 val level = bytes?.singleOrNull()?.toInt()?.and(0xff)?.takeIf { status == BluetoothGatt.GATT_SUCCESS && it <= 100 }
                 main.post { events.battery(level) }
             }
 
             override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
-                batteryRead(c, value, status)
+                readResult(c, value, status)
             }
 
             override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
-                if (Build.VERSION.SDK_INT < 33) batteryRead(c, c.value, status)
+                if (Build.VERSION.SDK_INT < 33) readResult(c, c.value, status)
             }
 
-            override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {
+            private fun valueChanged(c: BluetoothGattCharacteristic, value: ByteArray) {
                 if (isMeasurement(c)) {
                     val at=now();val copy=value.copyOf()
                     main.post { events.notificationAt(copy,at) }
+                } else if (isControl(c)) {
+                    val data = value.copyOf()
+                    main.post { events.zeroIndication(data) }
                 }
             }
 
+            override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) =
+                valueChanged(c, value)
+
             override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
-                if (Build.VERSION.SDK_INT >= 33 || !isMeasurement(c)) return
-                val at=now()
-                val copy = c.value?.copyOf() ?: return
-                main.post { events.notificationAt(copy,at) }
+                if (Build.VERSION.SDK_INT < 33) c.value?.let { valueChanged(c, it) }
             }
         }
         val g = radio().getRemoteDevice(address).connectGatt(app, false, cb,
@@ -204,6 +233,36 @@ internal class AndroidBlePlatform(context: Context) : BlePlatform {
                 it.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0
             } == true
             override fun readBattery() = batteryCharacteristic()?.let { g.readCharacteristic(it) } == true
+
+            override fun hasFouriiiiService() = fouriiiiServices.any { g.getService(it) != null }
+            override fun readMeterField(field: MeterField): Boolean {
+                val c = g.getService(field.service)?.getCharacteristic(field.characteristic) ?: return false
+                return c.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0 && g.readCharacteristic(c)
+            }
+            private fun control() = g.getService(powerProfile.service)?.getCharacteristic(powerControlPoint)
+            override fun hasZeroControl(): Boolean {
+                val c = control() ?: return false
+                val required = BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_INDICATE
+                return c.properties and required == required && c.getDescriptor(cccd) != null
+            }
+            override fun enableZeroIndications(): Boolean {
+                val c = control() ?: return false
+                val d = c.getDescriptor(cccd) ?: return false
+                if (!g.setCharacteristicNotification(c, true)) return false
+                val value = BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+                if (Build.VERSION.SDK_INT >= 33) return g.writeDescriptor(d, value) == BluetoothStatusCodes.SUCCESS
+                d.value = value
+                return g.writeDescriptor(d)
+            }
+            override fun writeZeroCommand(): Boolean {
+                val c = control() ?: return false
+                val bytes = byteArrayOf(0x0c)
+                val type = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                if (Build.VERSION.SDK_INT >= 33) return g.writeCharacteristic(c, bytes, type) == BluetoothStatusCodes.SUCCESS
+                c.writeType = type
+                c.value = bytes
+                return g.writeCharacteristic(c)
+            }
 
             override fun close() {
                 try { g.disconnect() } catch (_: RuntimeException) { }

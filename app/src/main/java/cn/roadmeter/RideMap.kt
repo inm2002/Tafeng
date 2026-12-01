@@ -159,14 +159,15 @@ private class RideMapClient(context: Context, private val route: List<List<Route
                         val packs = JSONArray()
                         offline.packs().forEach { p -> packs.put(JSONObject()
                             .put("id",p.id).put("name",p.name).put("credit",p.attribution)
-                            .put("min",p.minZoom).put("max",p.maxZoom)
+                            .put("min",p.minZoom).put("max",p.maxZoom).put("mapsforge",p.mapsforge)
                             .put("bounds",JSONArray(listOf(p.west,p.south,p.east,p.north)))) }
                         return response("application/json", packs.toString().toByteArray())
                     }
                 }
                 val parts = localTile.matchEntire(name)?.groupValues
                 if (parts != null) {
-                    val tile = offline.tile(parts[1], parts[2].toInt(), parts[3].toInt(), parts[4].toInt())
+                    val tile = offline.tile(parts[1], parts[2].toInt(), parts[3].toInt(), parts[4].toInt(),
+                        dark = uri.getQueryParameter("theme") == "dark")
                     if (tile != null) return response(tile.mime, tile.bytes)
                 }
             } catch (_: java.io.IOException) { return response("text/plain", byteArrayOf(), 503) }
@@ -299,7 +300,7 @@ private class RideMapClient(context: Context, private val route: List<List<Route
 }
 
 @Composable internal fun OfflineMapManager(close: () -> Unit) {
-    var pack by remember { mutableStateOf<OfflineMapPack?>(null) }
+    var pack by rememberSaveable { mutableStateOf<OfflineMapPack?>(null) }
     val current = pack
     androidx.activity.compose.BackHandler(current != null) { pack = null }
     if (current == null) OfflineMapsScreen(onBack=close, onPreview={pack=it})

@@ -6,6 +6,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -72,7 +75,9 @@ private fun coord(value: Double, positive: String, negative: String) =
     if(details) AlertDialog(onDismissRequest={details=false},title={Text("地图详情")},text={
         Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text(pack.name)
-            Label("缩放级别 ${pack.minZoom}–${pack.maxZoom} · "+mapSize(pack.bytes))
+            Label((if (pack.mapsforge) "Mapsforge 矢量地图" else "MBTiles 栅格地图") +
+                " · 缩放 ${pack.minZoom}–${pack.maxZoom} · "+mapSize(pack.bytes))
+            Label(if (pack.mapsforge) "地图样式：踏风标准，随应用切换日夜" else "地图样式：地图包原图")
             Label("覆盖范围 "+coord(pack.west,"E","W")+" – "+coord(pack.east,"E","W")+"，"+
                 coord(pack.south,"N","S")+" – "+coord(pack.north,"N","S"))
             if(pack.attribution.isNotBlank())Label(pack.attribution)
@@ -90,39 +95,59 @@ private fun coord(value: Double, positive: String, negative: String) =
     var remove by remember { mutableStateOf<OfflineMapPack?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     var deleteError by remember { mutableStateOf(false) }
+    var regionsOpen by rememberSaveable { mutableStateOf(false) }
+    var mirror by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(state.revision, revision) { list = withContext(Dispatchers.IO) { maps.packs() } }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) maps.beginImport(uri)
     }
+    if (regionsOpen && !state.running) {
+        RegionPicker(list.orEmpty(), mirror, { mirror = it }, { regionsOpen = false }) {
+            regionsOpen = false
+            maps.beginDownload(it, mirror)
+        }
+        return
+    }
     BackHandler(onBack = onBack)
     SettingsFrame("离线地图",onBack) { Page {
+        Panel {
+            Section("获取离线地图")
+            if (state.running) {
+                Text(state.phase, color = rc.ink)
+                val total = state.total
+                if (total != null && total > 0) {
+                    LinearProgressIndicator(progress = { (state.read.toFloat() / total).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth())
+                    Label(mapSize(state.read) + " / " + mapSize(total))
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    if (state.read > 0) Label(mapSize(state.read))
+                }
+                TextButton(onClick = maps::cancelImport) { Text("取消") }
+            } else {
+                Label("出发前存好沿途地区，断网时也能看道路和地名。")
+                Action("按地区下载", { regionsOpen = true }, Modifier.fillMaxWidth(), primary = true)
+                Action("从手机导入", { picker.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth())
+                val ready = list?.find { it.id == state.readyId }
+                if (state.result.isNotEmpty() && (state.readyId == null || ready != null)) Label(state.result)
+                if (ready != null && onPreview != null) {
+                    TextButton(onClick = { onPreview(ready) }) { Text("查看「${ready.name}」") }
+                }
+            }
+        }
         Label(list?.let { "已安装 ${it.size} 个区域  ·  占用 " + mapSize(it.sumOf(OfflineMapPack::bytes)) } ?: "正在读取本机地图…")
         list.orEmpty().forEach { pack ->
             Panel {
                 Text(pack.name + if (pack.id == OfflineMaps.bundledId) "　·　内置" else "",
                     color = rc.ink, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                 Label(listOfNotNull(if(selected=="pack-${pack.id}")"骑行地图使用中" else null,
-                    if(pack.id==OfflineMaps.bundledId)"苏堤、白堤与西湖周边" else null,mapSize(pack.bytes)).joinToString(" · "))
+                    if(pack.id==OfflineMaps.bundledId)"苏堤、白堤与西湖周边"
+                    else if (pack.mapsforge) "矢量地图" else "栅格地图",mapSize(pack.bytes)).joinToString(" · "))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (onPreview != null) Action("预览地图", { onPreview(pack) }, Modifier.weight(1f), primary = true)
                     if (pack.id != OfflineMaps.bundledId) Action("移除地图包", { remove = pack }, Modifier.weight(1f))
                 }
-            }
-        }
-        Panel {
-            Section("导入地图包")
-            Label("选择手机里的 .mbtiles 地图文件，下载的区域可在断网时查看。")
-            if (state.running) {
-                val total = state.total
-                if (total != null && total > 0 && state.read < total) {
-                    LinearProgressIndicator(progress = { (state.read.toFloat() / total).coerceIn(0f,1f) }, modifier = Modifier.fillMaxWidth())
-                } else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Label(if (state.read > 0 && total == state.read) "正在准备地图…" else "已读取 " + mapSize(state.read))
-                TextButton(onClick = maps::cancelImport) { Text("取消导入") }
-            } else {
-                Action("选择 MBTiles 文件", { picker.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth())
-                if (state.result.isNotEmpty()) Label(state.result)
             }
         }
         if (deleteError) Label("未能移除此地图包，请重试。", color = rc.warning)
@@ -143,5 +168,55 @@ private fun coord(value: Double, positive: String, negative: String) =
                 }
             }) { Text("移除") } },
             dismissButton = { TextButton(onClick = { remove = null }) { Text("取消") } })
+    }
+}
+
+@Composable private fun RegionPicker(installed: List<OfflineMapPack>, mirror: Boolean, setMirror: (Boolean) -> Unit,
+    onDismiss: () -> Unit, onDownload: (MapRegion) -> Unit) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    val regions = remember(query) {
+        val term = query.trim()
+        mapRegions.filter { it.name.contains(term) || it.slug.contains(term, ignoreCase = true) }
+    }
+    BackHandler(onBack = onDismiss)
+    SettingsFrame("下载地区地图", onDismiss) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+            OutlinedTextField(query, { query = it }, label = { Text("搜索地区") },
+                placeholder = { Text("例如：浙江") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { focus.clearFocus() }))
+            Spacer(Modifier.height(8.dp))
+            if (regions.isEmpty()) Label("没有找到该地区。已有地图文件可以返回后从手机导入。")
+            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                items(regions, key = { it.slug }) { item ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable {
+                        focus.clearFocus()
+                        selected = item.slug
+                    }, verticalAlignment = Alignment.CenterVertically) {
+                        Text(item.name, Modifier.weight(1f), color = rc.ink)
+                        if (installed.any { it.mapsforge && it.name == item.name }) Label("已安装 · ")
+                        Label("约 ${item.approximateMb} MB")
+                        RoadSymbol(RoadIcon.ChevronRight, rc.muted, Modifier.padding(start = 6.dp).size(16.dp))
+                    }
+                    HorizontalDivider(color = rc.line)
+                }
+            }
+        }
+    }
+    mapRegions.find { it.slug == selected }?.let { region ->
+        AlertDialog(onDismissRequest = { selected = null }, title = { Text("下载${region.name}地图？") }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("约 ${region.approximateMb} MB。可在后台下载，完成后会自动安装。")
+                Row(Modifier.fillMaxWidth().clickable { setMirror(!mirror) }, verticalAlignment = Alignment.CenterVertically) {
+                    Text("使用备用镜像", Modifier.weight(1f))
+                    Switch(checked = mirror, onCheckedChange = setMirror)
+                }
+                Label(if (mirror) "来源：埃斯林根应用技术大学镜像" else "来源：Mapsforge 地图下载站")
+            }
+        }, confirmButton = {
+            TextButton(onClick = { onDownload(region) }) { Text("开始下载") }
+        }, dismissButton = { TextButton(onClick = { selected = null }) { Text("取消") } })
     }
 }

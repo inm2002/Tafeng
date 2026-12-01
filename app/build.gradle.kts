@@ -15,8 +15,8 @@ android {
         minSdk = 26
         targetSdk = 35
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
-        versionCode = 31
-        versionName = "1.0.5"
+        versionCode = 35
+        versionName = "1.0.8"
     }
     buildTypes {
         if (hasShowcase) create("optimized") {
@@ -54,6 +54,8 @@ androidComponents.onVariants { variant ->
 }
 
 dependencies {
+    implementation("org.mapsforge:mapsforge-map-android:0.25.0")
+    implementation("org.mapsforge:mapsforge-map-reader:0.25.0")
     if (hasShowcase) add("showcaseImplementation", files(showcaseSdk))
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.core:core-ktx:1.15.0")

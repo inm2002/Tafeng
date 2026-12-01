@@ -31,6 +31,13 @@ https://operations.osmfoundation.org/policies/tiles/
 
 地图软件
 
+Mapsforge 0.25.0 在手机上读取 .map 文件。踏风编写离线绘图规则，日间和夜间颜色取自上文所列的在线标准地图样式。Mapsforge 采用 LGPL v3，项目豁免第 4(d) 与 4(e) 项要求。分地区地图由 Mapsforge 项目提供，基础数据 © OpenStreetMap contributors，采用 ODbL 1.0。
+https://github.com/mapsforge/mapsforge/tree/0.25.0
+https://download.mapsforge.org/
+
+AndroidSVG 1.4 为地图主题绘制 SVG 图标，版权归 Paul LeBeau 及项目贡献者所有，采用 Apache License 2.0。
+https://github.com/BigBadaboom/androidsvg
+
 Leaflet 1.9.4（Volodymyr Agafonkin、CloudMade，BSD 2-Clause），MapLibre GL JS 4.7.1（MapLibre 贡献者，BSD 3-Clause），MapLibre GL Leaflet 0.1.4（MapLibre 贡献者及 Mapbox，ISC）。引擎和各内嵌库的完整署名、许可和免责声明可在「第三方许可与署名」中逐项阅读。
 https://github.com/Leaflet/Leaflet/tree/v1.9.4
 https://github.com/maplibre/maplibre-gl-js/tree/v4.7.1

@@ -164,7 +164,8 @@
                 var key="pack-" + p.id, option = document.createElement("option");
                 var options={minZoom:Math.max(0,p.min-2),minNativeZoom:p.min, maxNativeZoom:p.max};
                 if(p.bounds[0]<=p.bounds[2]) options.bounds=[[p.bounds[1],p.bounds[0]],[p.bounds[3],p.bounds[2]]];
-                if(!layers[key])register(key,"tiles/"+p.id+"/{z}/{x}/{y}",options,p.name,p.credit || ("离线地图 · "+p.name));
+                var themeQuery = p.mapsforge && query.get("theme") === "dark" ? "?theme=dark" : "";
+                if(!layers[key])register(key,"tiles/"+p.id+"/{z}/{x}/{y}"+themeQuery,options,p.name,p.credit || ("离线地图 · "+p.name));
                 option.value=key; option.textContent=p.name; selector.appendChild(option);
             });
             next(true);

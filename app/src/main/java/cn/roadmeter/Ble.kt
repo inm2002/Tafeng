@@ -3,7 +3,7 @@ package cn.roadmeter
 import android.content.Context
 import java.util.Locale
 
-data class BleDevice(val name: String, val address: String, val role: String)
+data class BleDevice(val name: String, val address: String, val role: String, val fouriiii: Boolean = false)
 
 internal interface BlePreparationLease:Cancel {fun retry()}
 
@@ -23,6 +23,7 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
         var retry: Cancel? = null
         var timer: Cancel? = null
         var batteryTimer: Cancel? = null
+        var batteryPending = false
         var batteryPercent: Int? = null
         var batteryStatus = "连接后读取"
         var staleTimer: Cancel? = null
@@ -36,6 +37,20 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
 
     private val meter = Link(powerProfile)
     private val watch = Link(heartProfile)
+    private var management: PowerMeterManagement? = null
+    internal val meterDetails get() = management?.details
+    internal val fouriiiiMeter get() = meter.device?.fouriiii == true || meterDetails?.fouriiii == true
+    internal val inRide get() = riding
+    internal val canStartZero get() = !riding && !meter.batteryPending &&
+        meterDetails?.let { it.zeroSupported && !it.reading && !it.calibrating } == true
+
+    internal fun calibrateMeter() {
+        if (canStartZero) {
+            log("zero_requested", meter)
+            management?.startZero()
+        }
+    }
+
     private fun link(role: String) = when (role) { "power" -> meter; "hr" -> watch; else -> null }
     fun selectedAddress(role: String) = link(role)?.device?.address
     fun batteryPercent(role: String) = link(role)?.batteryPercent
@@ -242,7 +257,9 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
         for (role in roles) {
             val key = role to ad.address
             val label = name ?: seen[key]?.name ?: if (role == "hr") "心率传感器" else "功率计"
-            val entry = BleDevice(label, ad.address, role)
+            val branded = role == "power" && (ad.fouriiii || ad.services.any { it in fouriiiiServices } ||
+                seen[key]?.fouriiii == true || (meter.device?.let { it.address == ad.address && it.fouriiii } == true))
+            val entry = BleDevice(label, ad.address, role, branded)
             if (seen.put(key, entry) != entry) {
                 update = true
                 log("compatible_advertisement",fields=mapOf("role" to role,"address" to ad.address,
@@ -289,6 +306,7 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
         l.staleTimer = null
         l.batteryTimer?.cancel()
         l.batteryTimer = null
+        l.batteryPending = false
         l.batteryPercent = null
         l.batteryStatus = "连接后读取"
         l.retry = null
@@ -299,6 +317,8 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
         l.sampleAt = null
         l.staleLogged=false
         if (l === meter) {
+            management?.close()
+            management = null
             lastPower = null
             lastCadence = null
             crankAt = null
@@ -333,6 +353,10 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
         l.timer?.cancel()
         val generation = l.generation
         l.timer = platform.later(delay) { if (l.generation == generation) {
+            if (l === meter && meterDetails?.calibrating == true) {
+                timeout(l, delay, reason)
+                return@later
+            }
             log("timeout",l,mapOf("reason" to reason,"timeoutMs" to delay));fail(l, reason)
         } }
     }
@@ -363,12 +387,17 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
     private fun pollBattery(l: Link, generation: Long) {
         val connection = l.gatt ?: return
         if (l.generation != generation || l.phase != Phase.STREAMING) return
+        if (l === meter && meterDetails?.calibrating == true) {
+            l.batteryTimer = platform.later(5_000) { pollBattery(l, generation) }
+            return
+        }
         if (!runCatching { connection.hasBatteryLevel() }.getOrDefault(false)) {
             l.batteryStatus = "设备未提供"
             log("battery_unavailable", l)
             return
         }
         val started = runCatching { connection.readBattery() }.getOrDefault(false)
+        l.batteryPending = started
         l.batteryTimer?.cancel()
         if (!started) {
             l.batteryStatus = "暂未读到"
@@ -378,6 +407,7 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
             // Keep measurements streaming even if the optional read times out.
             l.batteryTimer = platform.later(15_000) {
                 if (l.generation == generation) {
+                    l.batteryPending = false
                     l.batteryPercent = null
                     l.batteryStatus = "暂未读到"
                     l.batteryTimer = platform.later(600_000) { pollBattery(l, generation) }
@@ -432,7 +462,26 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
             l.phase = Phase.STREAMING
             l.status = "已连接，等待数据"
             timeout(l, 30_000, "未收到数据")
-            pollBattery(l, generation)
+            if (l === meter) {
+                val gatt = checkNotNull(l.gatt)
+                val branded = l.device?.fouriiii == true || runCatching { gatt.hasFouriiiiService() }.getOrDefault(false)
+                val session = PowerMeterManagement(gatt, platform, branded, changed) {
+                    val selected = l.device
+                    meterDetails?.let { info ->
+                        log("power_meter_info", l, mapOf("fouriiii" to info.fouriiii, "model" to info.model,
+                            "firmware" to info.firmware, "zeroSupported" to info.zeroSupported))
+                    }
+                    if (selected != null && !selected.fouriiii && meterDetails?.fouriiii == true) {
+                        val identified = selected.copy(fouriiii = true)
+                        l.device = identified
+                        seen["power" to identified.address]?.let { seen["power" to identified.address] = identified }
+                        platform.remember("power", identified)
+                    }
+                    pollBattery(l, generation)
+                }
+                management = session
+                session.readNext()
+            } else pollBattery(l, generation)
             changed()
             // Peripherals may send the first measurement while the CCCD write acknowledgement is in flight.
             val sample = l.earlySample
@@ -444,6 +493,7 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
 
         override fun battery(level: Int?) {
             if (!current("battery") || l.phase != Phase.STREAMING) return
+            l.batteryPending = false
             l.batteryPercent = level?.takeIf { it in 0..100 }
             l.batteryStatus = "暂未读到"
             log("battery_level", l, mapOf("percent" to l.batteryPercent))
@@ -452,6 +502,21 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
             changed()
         }
 
+        override fun meterField(field: MeterField, bytes: ByteArray?) {
+            if (l === meter && current("device_info")) management?.fieldRead(field, bytes)
+        }
+        override fun zeroSubscribed(ok: Boolean) {
+            if (l === meter && current("calibration_subscribed")) management?.indicationsEnabled(ok && !riding)
+        }
+        override fun zeroWritten(ok: Boolean) {
+            if (l === meter && current("calibration_written")) management?.commandWritten(ok)
+        }
+        override fun zeroIndication(bytes: ByteArray) {
+            if (l === meter && current("calibration_indication")) {
+                management?.indication(bytes)
+                log("zero_indication", l, mapOf("length" to bytes.size, "result" to meterDetails?.result))
+            }
+        }
         override fun notification(bytes: ByteArray) { notificationAt(bytes,platform.now()) }
         override fun notificationAt(bytes: ByteArray, receivedAtMs: Long) {
             if (!current("notification")) return

@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OfflineMapsTest {
+    @Test fun regionCatalogUsesPublishedPathsAndRecognizesDownloadedFileNames() {
+        assertEquals(mapRegions.size, mapRegions.distinctBy { it.path }.size)
+        assertEquals("浙江", provinceName("ZHEJIANG"))
+        assertEquals("陕西", provinceName("shaanxi"))
+        assertEquals("山西", provinceName("shanxi"))
+        assertEquals("asia/china/hong-kong.map", mapRegions.single { it.name == "香港" }.path)
+        assertEquals("asia/taiwan.map", mapRegions.single { it.name == "台湾" }.path)
+        assertNull(provinceName("西湖环线"))
+    }
+
     @Test fun switchingBetweenOfflineAndOnlineRestoresBothChoicesAcrossRestarts() {
         val region="pack-"+"a".repeat(64)
         val online=mapSources(false,"cycle",null,null)

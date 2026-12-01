@@ -28,6 +28,7 @@ private val credits = listOf(
     CreditDocument("Android 与 Kotlin", "依赖版本及原生图形组件", "licenses/android-runtime.txt"),
     CreditDocument("Apache License 2.0", "AndroidX、Kotlin、Guava 等", "licenses/Apache-2.0.txt"),
     CreditDocument("Leaflet", "1.9.4 · BSD 2-Clause", "map/LEAFLET-LICENSE.txt"),
+    CreditDocument("Mapsforge", "离线矢量地图引擎 · LGPL v3", "licenses/Mapsforge.txt"),
     CreditDocument("MapLibre GL JS", "4.7.1 · BSD 3-Clause 及原始声明", "map/MAPLIBRE-LICENSE.txt"),
     CreditDocument("MapLibre 内嵌组件", "地图引擎的第三方库与版权声明", "licenses/maplibre-dependencies.txt"),
     CreditDocument("MapLibre GL Leaflet", "0.1.4 · ISC", "map/MAPLIBRE-LEAFLET-LICENSE.txt"),

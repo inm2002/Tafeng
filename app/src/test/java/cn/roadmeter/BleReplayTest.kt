@@ -57,6 +57,14 @@ class BleReplayTest {
         val commands = mutableListOf<String>()
         var cccd: ByteArray? = null
         var batterySupported = false
+        var infoSupported = false
+        override fun readMeterField(field: MeterField): Boolean {
+            if (infoSupported) commands += field.name
+            return infoSupported
+        }
+        override fun hasZeroControl() = infoSupported
+        override fun enableZeroIndications(): Boolean { commands += "indicate"; return true }
+        override fun writeZeroCommand(): Boolean { commands += "zero"; return true }
         override fun hasBatteryLevel() = batterySupported
         override fun readBattery(): Boolean { commands += "readBattery"; return true }
         var enableError: BleIssue? = null
@@ -77,6 +85,118 @@ class BleReplayTest {
     private fun bytes(vararg values: Int) = values.map(Int::toByte).toByteArray()
     private fun crank(watts: Int, revs: Int, ticks: Int) =
         bytes(32, 0, watts, watts ushr 8, revs, revs ushr 8, ticks, ticks ushr 8)
+
+    private fun connectedMeter(flags: Int = 2, battery: Boolean = false): Connection {
+        ble.scan()
+        platform.onAd!!(Advertisement("1234", powerMac, setOf(powerProfile.service)))
+        ble.select("power", powerMac)
+        val link = platform.last("power")
+        link.infoSupported = true
+        link.batterySupported = battery
+        link.ready()
+        assertEquals("Maker", link.commands.last())
+        assertFalse(ble.fouriiiiMeter)
+        link.events.meterField(MeterField.Maker, "4iiii Innovations Inc.".encodeToByteArray())
+        link.events.meterField(MeterField.VendorId, null)
+        link.events.meterField(MeterField.Model, null)
+        link.events.meterField(MeterField.Firmware, "2.3.0".encodeToByteArray())
+        link.events.meterField(MeterField.Feature, bytes(0, flags, 0, 0))
+        return link
+    }
+
+    @Test fun numericMeterIdentificationAndConfirmedCalibration() {
+        val link = connectedMeter(battery = true)
+        assertEquals(listOf("Maker","VendorId","Model","Firmware","Feature","readBattery"), link.commands.takeLast(6))
+        assertEquals("2.3.0", ble.meterDetails?.firmware)
+        assertTrue(platform.saved["power"]!!.fouriiii)
+        ble.calibrateMeter()
+        assertFalse("indicate" in link.commands)
+        link.events.battery(90)
+        ble.calibrateMeter()
+        ble.calibrateMeter()
+        assertEquals(1, link.commands.count { it == "indicate" })
+        link.events.zeroSubscribed(true)
+        assertEquals("zero", link.commands.last())
+        link.events.zeroWritten(true)
+        link.events.zeroIndication(bytes(0x20, 1, 1))
+        assertTrue(ble.meterDetails!!.calibrating)
+        link.events.notification(bytes(0,0,0,0))
+        link.events.zeroIndication(bytes(0x20, 12, 1, 0, 0))
+        assertEquals("零点校准成功", ble.meterDetails?.result)
+        assertTrue(ble.canStartZero)
+    }
+
+    @Test fun featureIndicatorAloneDoesNotAllowCalibrationAndDisconnectRejectsLateDetails() {
+        val link = connectedMeter(flags = 1)
+        ble.select("hr", heartMac)
+        val heart = platform.last("hr")
+        heart.ready()
+        assertFalse(ble.canStartZero)
+        link.events.disconnected()
+        assertTrue("close" in link.commands)
+        assertFalse("close" in heart.commands)
+        link.events.meterField(MeterField.Firmware, "stale".encodeToByteArray())
+        assertNull(ble.meterDetails)
+        assertTrue(ble.fouriiiiMeter)
+        assertEquals(powerMac, ble.selectedAddress("power"))
+    }
+
+    @Test fun timeoutRequiresFreshConnectionAndRejectsLateSuccess() {
+        val link = connectedMeter()
+        ble.calibrateMeter()
+        platform.advance(10_001)
+        link.events.zeroSubscribed(true)
+        assertFalse("zero" in link.commands)
+        link.events.zeroIndication(bytes(0x20, 12, 1, 0, 0))
+        assertTrue(ble.meterDetails!!.needsReconnect)
+        assertFalse(ble.canStartZero)
+    }
+
+    @Test fun rideRejectsCalibration() {
+        val link = connectedMeter()
+        ble.start()
+        ble.calibrateMeter()
+        assertFalse("indicate" in link.commands)
+        assertFalse("close" in link.commands)
+    }
+
+    @Test fun missingOptionalReadReplyLeavesPowerStreamingAndStartsBatteryPoll() {
+        ble.select("power", powerMac)
+        val link = platform.last("power")
+        link.infoSupported = true
+        link.batterySupported = true
+        link.ready()
+        link.events.meterField(MeterField.Maker, null)
+        link.events.meterField(MeterField.VendorId, bytes(1, 0x79, 6, 0, 0, 0, 0))
+        platform.advance(5_001)
+        link.events.meterField(MeterField.Model, "late".encodeToByteArray())
+        assertNull(ble.meterDetails?.model)
+        assertTrue(ble.fouriiiiMeter)
+        assertEquals("readBattery", link.commands.last())
+        link.events.notification(bytes(0,0,145,0))
+        assertEquals(145, ble.power)
+    }
+
+    @Test fun numericNameWithRecordedFouriiiiServiceIdentifiesBrandButDoesNotEnableCalibration() {
+        val service = java.util.UUID.fromString("5b774111-d526-7b9a-4ae7-e59d015d79ed")
+        ble.scan()
+        platform.onAd!!(Advertisement("1234", powerMac, setOf(powerProfile.service, service)))
+        ble.select("power", powerMac)
+        platform.last("power").ready()
+        assertTrue(ble.fouriiiiMeter)
+        assertFalse(ble.canStartZero)
+    }
+
+    @Test fun malformedSuccessAndSensorErrorAreNotReportedAsCalibrated() {
+        val link = connectedMeter()
+        for (reply in listOf(bytes(0x20,12,1), bytes(0x20,12,4))) {
+            ble.calibrateMeter()
+            link.events.zeroSubscribed(true)
+            link.events.zeroIndication(reply)
+            assertFalse(ble.meterDetails!!.calibrating)
+            assertNotEquals("零点校准成功", ble.meterDetails!!.result)
+        }
+    }
 
     @Test fun batteryReadWaitsForCccdAndNeverOverwritesNewConnection() {
         ble.select("power", powerMac)
