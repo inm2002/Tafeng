@@ -49,7 +49,6 @@ internal class RideCourse(private val context:Context, recoveredRideId:Long?, pr
         val chosen=selectedValue.value ?: return
         val id=rideId ?: return
         val start=rideStart ?: return
-        if(!diagnostics.enabled)return
         routeEvent(action,mapOf("courseLengthM" to chosen.entry.distanceM,"blocks" to chosen.course.segments.size,
             "cueCount" to chosen.course.cues.size,"state" to progressValue.value.state.name,"spoken" to spoken.value))
         val reference=chosen.entry.id
@@ -141,10 +140,11 @@ internal class RideCourse(private val context:Context, recoveredRideId:Long?, pr
             lastFixMs=fixMs
             val progress=navigator.update(lat,lon,accuracy,fixMs)
             val previous=progressValue.value
-            if(previous.state!=progress.state || previous.confirmingRejoin!=progress.confirmingRejoin) {
+            if(previous.state!=progress.state || previous.confirmingRejoin!=progress.confirmingRejoin ||
+                previous.rejoinApproach!=progress.rejoinApproach) {
                 val fields=mapOf("previous" to previous.state.name,"state" to progress.state.name,
                     "accuracyM" to accuracy,"fixAgeMs" to now-fixMs,"offRouteM" to progress.offRouteM,
-                    "confirmingRejoin" to progress.confirmingRejoin)
+                    "confirmingRejoin" to progress.confirmingRejoin,"rejoinApproach" to progress.rejoinApproach)
                 if(diagnostics.enabled && rideId!=null && rideStart!=null)routeEvent("route_status",fields+
                     mapOf("fixElapsedMs" to fixMs,"remainingM" to progress.remainingM,"cueId" to progress.nextCueId,
                         "cueDistanceM" to progress.nextCueM,"deviationFixMs" to progress.deviationFixMs))
@@ -178,23 +178,35 @@ internal enum class TurnStage(val durationMs: Long) {
     }
 }
 
+internal val CourseProgress.hasTurnGuidance get() =
+    state==CourseState.ON_ROUTE || (state==CourseState.OFF_ROUTE && rejoinApproach)
+
 internal data class TurnPrompt(val cueId: String, val turn: CourseTurn, val label: String,
                                val stage: TurnStage, val untilMs: Long, val detail:String?=null) {
     fun isCurrent(progress: CourseProgress, now: Long) =
-        progress.state==CourseState.ON_ROUTE && progress.nextCueId==cueId && now<untilMs
+        progress.hasTurnGuidance && progress.nextCueId==cueId && progress.maneuver?.turn==turn && now<untilMs
 }
 
 internal class TurnPromptTracker {
     private val reached=mutableMapOf<String,TurnStage>()
-    fun reset() = reached.clear()
+    private val rejoinCues=mutableSetOf<String>()
+    fun endDeviation() = rejoinCues.clear()
+    fun reset() {reached.clear();endDeviation()}
     fun next(progress: CourseProgress, speedKmh: Double?, now: Long): TurnPrompt? {
-        if(progress.state!=CourseState.ON_ROUTE) return null
+        if(progress.state==CourseState.ON_ROUTE)endDeviation()
+        if(!progress.hasTurnGuidance) return null
         val id=progress.nextCueId ?: return null
         val maneuver=progress.maneuver ?: return null
         if(maneuver.turn==CourseTurn.STRAIGHT)return null
-        val stage=TurnStage.at(progress.nextCueM ?: return null,speedKmh) ?: return null
-        if(reached[id]?.let { it>=stage }==true) return null
-        reached[id]=stage
+        val stage=if(progress.rejoinApproach) {
+            if(!rejoinCues.add(id))return null
+            TurnStage.IMMINENT
+        } else {
+            val next=TurnStage.at(progress.nextCueM ?: return null,speedKmh) ?: return null
+            if(reached[id]?.let { it>=next }==true) return null
+            reached[id]=next
+            next
+        }
         return TurnPrompt(id,maneuver.turn,maneuver.label,stage,now+stage.durationMs,
             maneuver.detail ?: progress.landmark)
     }
@@ -214,33 +226,48 @@ internal class CourseAnnouncements {
     private var repeated=false
     private var offRoute=false
     private var entered=false
-    private var approachingEntry=false
+    private var pendingRejoin=false
+    private var confirmationPlaying=false
     private var cue:String?=null
     private var stage=0
     @JvmOverloads
-    fun next(selection:String?,progress:CourseProgress,speedKmh:Double?,recording:Boolean,enabled:Boolean,rideId:Long?=null):String? {
+    fun next(selection:String?,progress:CourseProgress,speedKmh:Double?,recording:Boolean,enabled:Boolean,
+             rideId:Long?=null,canSpeakConfirmation:Boolean=true):String? {
         if(key!=selection || ride!=rideId) {
             turns.reset();key=selection;ride=rideId;offRoute=false;cue=null;stage=0
-            entered=false;approachingEntry=false;spokenStraights.clear()
+            entered=false;spokenStraights.clear()
+            pendingRejoin=false;confirmationPlaying=false
             reachedDestination=false
         }
         val state=progress.state
+        if(state!=CourseState.ON_ROUTE || !recording || !enabled) {
+            pendingRejoin=false;confirmationPlaying=false
+        }
         // ARRIVED stays on the dashboard after the rider sets off again. Consume the transition
         // while muted as well so enabling sound later does not announce an old destination.
         if(selection!=null && state==CourseState.ARRIVED) {
-            offRoute=false;approachingEntry=false
+            offRoute=false
             val announce=recording && enabled && !reachedDestination
             reachedDestination=true
             return if(announce) "已到达终点。" else null
         }
         if(selection==null || !recording || !enabled) {
-            offRoute=false;approachingEntry=false
+            furtherSince=null
+            if(!enabled) {
+                offRoute=false
+                if(recording && state==CourseState.ON_ROUTE)entered=true
+            }
             return null
         }
         if(state==CourseState.WAITING) {furtherSince=null;return null}
-        if(state==CourseState.JOINING) {approachingEntry=true;return null}
+        if(state==CourseState.JOINING)return null
         if(state==CourseState.OFF_ROUTE) {
             val distance=progress.offRouteM ?: 0.0
+            if(progress.rejoinApproach) {
+                if(!offRoute) {offRoute=true;firstDeviation=distance;repeated=false}
+                furtherSince=null
+                return turns.next(progress,speedKmh,0)?.let { "${progress.maneuver!!.spoken}。" }
+            }
             if(offRoute) {
                 val fix=progress.deviationFixMs
                 if(repeated || distance<firstDeviation+100 || fix==null) {furtherSince=null;return null}
@@ -253,18 +280,29 @@ internal class CourseAnnouncements {
             return "已偏离路线。"
         }
         if(offRoute) {
-            offRoute=false
-            if(progress.rejoinedUntilMs>0) {
-                val imminent=progress.maneuver!=null &&
-                    progress.nextCueM?.let { TurnStage.at(it,speedKmh) }==TurnStage.IMMINENT
-                if(!imminent) return "已回到原路线。"
-                val prompt=turns.next(progress,speedKmh,0)
-                return if(prompt!=null) "${progress.maneuver!!.spoken}。" else "已回到原路线。"
-            }
+            offRoute=false;entered=true;turns.endDeviation()
+            pendingRejoin=progress.rejoinedUntilMs>0
         }
-        val firstEntry=approachingEntry && !entered
-        entered=true;approachingEntry=false
-        return cueSpeech(progress,speedKmh) ?: if(firstEntry) "已进入路线。" else null
+        val imminent=progress.maneuver!=null && progress.nextCueM?.let { TurnStage.at(it,speedKmh) }==TurnStage.IMMINENT
+        if(progress.rejoinedUntilMs==0L)pendingRejoin=false
+        if(pendingRejoin) {
+            if(imminent)cueSpeech(progress,speedKmh)?.let {pendingRejoin=false;return it}
+            if(!canSpeakConfirmation)return null
+            pendingRejoin=false;confirmationPlaying=true
+            return "已回到原路线。"
+        }
+        if(confirmationPlaying && !canSpeakConfirmation && !imminent)return null
+        confirmationPlaying=false
+        val instruction=cueSpeech(progress,speedKmh)
+        if(instruction!=null) {
+            entered=true
+            return instruction
+        }
+        if(entered || !canSpeakConfirmation)return null
+        // A fast approach may leave too little time to speak even the distance to the junction.
+        if(progress.maneuver!=null && progress.nextCueM?.let { TurnStage.at(it,speedKmh) }!=null)return null
+        entered=true;confirmationPlaying=true
+        return "已进入路线。"
     }
     private fun cueSpeech(progress:CourseProgress,speedKmh:Double?):String? {
         val name=progress.nextCueName?.trim()?.takeIf { it.isNotEmpty() } ?: return null

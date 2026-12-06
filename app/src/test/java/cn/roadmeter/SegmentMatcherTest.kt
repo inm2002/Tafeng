@@ -227,6 +227,170 @@ class SegmentMatcherTest {
         assertNull(tracker.takeInterruption())
     }
 
+    @Test fun closelyAlignedFixesOnABendCanRejoinAfter153MetresAndCrossOffsetTimingLines() {
+        // Synthetic circular arc, with lateral offsets based on the ride diagnostics.
+        val radius=520.0
+        fun arc(s:Int,offset:Double=0.0):RoutePoint {
+            val angle=s/radius
+            val x=(radius-offset)*kotlin.math.sin(angle)
+            val y=radius-(radius-offset)*kotlin.math.cos(angle)
+            return RoutePoint(Math.toDegrees(y/6371000.0),Math.toDegrees(x/6371000.0))
+        }
+        val track=matcher(*(0..720 step 6).map {arc(it)}.toTypedArray())
+        val events=mutableListOf<String>()
+        track.diagnosticEvent={action,_->events.add(action)}
+        val pass=(-6..726 step 6).mapIndexedNotNull {i,s->
+            val offset=when(s) {
+                in -6..6 -> 12.4
+                12 -> 9.0
+                18,204,366 -> 6.36
+                in 210..360 -> 8.3+1.58*kotlin.math.sin((s-210)*Math.PI/150)
+                696 -> 5.0
+                702 -> 8.2
+                708 -> 10.0
+                714,720,726 -> 12.4
+                else -> 0.0
+            }
+            track.update(arc(s,offset),1000L+i*1000,3.79)
+        }.single()
+        assertTrue(pass.eligible)
+        assertTrue(pass.start in 1950L..2050L)
+        assertTrue(pass.end in 121_950L..122_050L)
+        assertTrue("corridor_rejoined" in events)
+        assertFalse("attempt_interrupted" in events)
+        assertFalse("finish_gate_missed" in events)
+    }
+
+    @Test fun wideningEndpointLinesDoesNotAcceptParallelSidewaysOrTooDistantPasses() {
+        fun passes(path:List<RoutePoint>)=matcher(p(0),p(180)).follow(path)
+        val beforeFinish=(0..150 step 6).map {p(it)}
+        assertTrue(passes((-6..186 step 6).map {p(it,12)}).isEmpty())
+        assertTrue(passes((0..108 step 6).map {p(it)}+(114..186 step 6).map {p(it,10)}).isEmpty())
+        assertTrue(passes(beforeFinish+listOf(p(156,3),p(162,7),p(168,10),p(174,14),p(183,16))).isEmpty())
+        assertTrue(passes(beforeFinish+listOf(p(156),p(162),p(170),p(176),p(179,10),p(181,14))).isEmpty())
+        assertTrue(passes(beforeFinish+listOf(p(156,3),p(162,7),p(168,10),p(174,12),p(178,12))).isEmpty())
+        val uncertain=matcher(p(0),p(180))
+        val path=beforeFinish+listOf(p(156,3),p(162,7),p(168,10),p(174,12),p(184,12),p(190,12))
+        val results=path.mapIndexedNotNull {i,fix->
+            uncertain.update(fix,1000L+i*1000,if(i==path.size-3)23.0 else 3.79)
+        }
+        assertTrue(results.isEmpty())
+    }
+
+    @Test fun nearParallelProgressStillRequiresRejoiningWithinTimeDistanceAndCourseFraction() {
+        for((length,step,offsetLength) in listOf(Triple(1000,3,150),Triple(1000,7,240),Triple(360,4,120))) {
+            val track=matcher(p(0),p(length))
+            val path=(0..length+step step step).map {x->p(x,when(x) {
+                in 42 until 52 -> 6
+                in 52 until 52+offsetLength -> 10
+                else -> 0
+            })}
+            assertTrue("length=$length",track.follow(path).isEmpty())
+            assertFalse(requireNotNull(track.takeInterruption()).eligible)
+        }
+    }
+
+    // Long GPX chords under-sample the road near the finish. Use the same approach
+    // for the positive case and the parallel-road / missed-line counterexamples.
+    private fun rideSparseApproach(tracker:SegmentMatcher,stopAt:Int=1196) {
+        for(x in -4..stopAt step 8) {
+            val offset=when {
+                x<=1020 -> 0
+                x<=1084 -> (x-1020)/5
+                x in 1120..1155 -> 15
+                else -> 12
+            }
+            assertNull(tracker.update(p(x,offset),(x+4)/8*1000L+1000,4.0))
+        }
+    }
+
+    @Test fun sparseFinishUsesTheCrossingTimeOnceTwoFixesConfirmTheExit() {
+        val tracker=matcher(p(0),p(820),p(1040),p(1200))
+        rideSparseApproach(tracker)
+        val t=151_000L // x=1196
+        assertNull(tracker.update(p(1204,12),t+1000,4.0))
+        assertNull(tracker.update(p(1212,10),t+2000,4.0))
+        assertNull(tracker.update(p(1220,7),t+3000,4.0))
+        val pass=tracker.update(p(1228,5),t+4000,4.0)!!
+        assertTrue(pass.eligible)
+        assertEquals(t+500,pass.end)
+        assertNull(tracker.update(p(1236,4),t+5000,4.0))
+        assertNull(tracker.takeInterruption())
+    }
+
+    @Test fun sparseFinishNeedsFreshOrderedFixesOnBothSidesOfTheLine() {
+        for(mode in listOf("parallel","turnAway","reverse","jump","poorAccuracy","noLine","endAtGate","pause",
+            "lateMerge","denseTrack","lostApproach")) {
+            val route=if(mode=="denseTrack")(0..1200 step 10).map {p(it)} else listOf(p(0),p(820),p(1040),p(1200))
+            val tracker=matcher(*route.toTypedArray())
+            rideSparseApproach(tracker,if(mode=="lostApproach")1180 else 1196)
+            val t=151_000L
+            if(mode=="lostApproach") {
+                tracker.update(p(1188,12),t-1000,18.0)
+                tracker.update(p(1196,12),t,4.0)
+            }
+            val results=mutableListOf<SegmentResult>()
+            if(mode=="noLine") {
+                tracker.update(p(1198,12),t+1000,4.0)?.let(results::add)
+            } else {
+                tracker.update(p(1204,12),t+1000,4.0)?.let(results::add)
+                if(mode=="pause"){tracker.pause(t+1100,true);tracker.resume(t+1900)}
+                for(i in 2..15) {
+                    if(mode=="endAtGate")break
+                    val x=when(mode) {"reverse"->1204-i*3; "jump"->1200+i*40; else->1196+i*8}
+                    val y=when(mode) {"parallel"->12;"turnAway"->12+i*4;"lateMerge"->if(i<10)12 else 3;else->maxOf(4,14-i*2)}
+                    tracker.update(p(x,y),t+i*1000,if(mode=="poorAccuracy" && i==2)18.0 else 4.0)?.let(results::add)
+                }
+            }
+            tracker.interrupt("骑行结束")
+            assertTrue(mode,results.isEmpty())
+            assertFalse(mode,requireNotNull(tracker.takeInterruption()){mode}.eligible)
+        }
+    }
+
+    @Test fun twoSecondSamplesCanConfirmAnExitObservedInsideTheWindow() {
+        for(insideAt52m in listOf(true,false)) {
+            val tracker=matcher(p(0),p(820),p(1040),p(1200))
+            rideSparseApproach(tracker)
+            val points=listOf(p(1204,12),p(1220,12),p(1236,10),p(1252,if(insideAt52m)6 else 10),
+                p(1268,6),p(1284,5))
+            val results=points.mapIndexedNotNull {i,pt->tracker.update(pt,152_000L+i*2000,4.0)}
+            if(insideAt52m)assertEquals(151_500L,results.single().end)
+            else assertTrue(results.isEmpty())
+        }
+    }
+
+    @Test fun theNextFreshFixCanRejoinAcrossBudgetBoundaryButAnExtraOutsideFixCannot() {
+        for (perSecond in listOf(4,5)) for (next in listOf("rejoin","outside","delayed","jump","reverse")) {
+            val tracker=matcher(p(0),p(900))
+            val events=mutableListOf<Pair<String,Map<String,Any?>>>()
+            tracker.diagnosticEvent={action,fields->events.add(action to fields)}
+            tracker.follow((0..95 step 5).map {p(it)})
+            var time=21_000L
+            var x=100
+            tracker.update(p(x,6),time,3.79)
+            // At 4 m/s the last outer fix is exactly 45 s old. At 5 m/s progress
+            // reaches 220 m a second before the time limit.
+            repeat(if(perSecond==4)45 else 44) {
+                time+=1000
+                x+=perSecond
+                tracker.update(p(x,10),time,3.79)
+            }
+            assertNotNull("last permitted fix $perSecond",tracker.started)
+            time+=if(next=="delayed")3200 else 1000
+            x+=when(next) {"jump"->24; "reverse"->-8; else->perSecond}
+            tracker.update(p(x,if(next=="outside")10 else 6),time,3.79)
+            val result=tracker.follow(((x+perSecond)..(900+perSecond) step perSecond).map {p(it)},time+1000)
+            if(next=="rejoin") {
+                assertTrue(result.single().eligible)
+                assertTrue(events.any {(action,fields)->action=="corridor_rejoined" && fields["boundaryRejoin"]==true})
+            } else {
+                assertTrue("$perSecond $next",result.isEmpty())
+                assertFalse(requireNotNull(tracker.takeInterruption()).eligible)
+            }
+        }
+    }
+
     @Test fun aParallelRoadNeverStartsOrFinishesAndASustainedDepartureEndsTheAttempt() {
         for(mode in listOf("time","distance","fraction","far","side","finish","reverse")) {
             val length=if(mode=="fraction")160 else 650

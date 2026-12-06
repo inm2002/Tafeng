@@ -188,7 +188,7 @@ import kotlinx.coroutines.withContext
     }, confirmButton={TextButton(enabled=ridesLoaded,onClick={selected=pending.copyOf();choosing=false}) { Text("完成（${pending.size}）") }},
         dismissButton={TextButton(onClick={choosing=false}) { Text("取消") }})
     if(confirmClear) AlertDialog(onDismissRequest={confirmClear=false},title={Text("清空诊断日志？")},
-        text={Text("将删除本机诊断日志、问题标记和调试时留下的路线副本。骑行记录和路线库会保留。")},
+        text={Text("将清空本机诊断日志、问题标记和用于诊断的路线副本。")},
         confirmButton={TextButton(onClick={
             confirmClear=false;clearing=true
             scope.launch {

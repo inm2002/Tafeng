@@ -27,6 +27,27 @@ class RecordedSegmentReplayTest {
         assertEquals(12_000L,passes[1].end)
     }
 
+    @Test fun newReviewReplaysCloseParallelExcursionAndOffsetFinishUsingOriginalFixTimes() {
+        val review=RecordedSegmentReplay(listOf(track(0,700)),emptyList())
+        for((i,x) in (-6..714 step 6).withIndex()) {
+            val offset=when(x) {
+                90,258,678 -> 6
+                in 96..252 -> 9
+                684 -> 8
+                690 -> 10
+                in 696..714 -> 12
+                else -> 0
+            }
+            val t=1000L+i*1000L
+            review.sample(row(t+400,x).copy(lat=Math.toDegrees(offset/6371000.0),fixObservedMs=t,horizontalAccuracyM=3.79))
+        }
+        val pass=review.finish().single().single()
+        assertTrue(pass.eligible)
+        assertEquals(2000L,pass.start)
+        assertEquals(118_667L,pass.end)
+        assertEquals(pass.end-pass.start,pass.ridingMs)
+    }
+
     @Test fun legacyPauseWithoutAccuracyKeepsActualOdometerEvidencePastAnEmptyResumeSlot() {
         val events=listOf(RideEvent(7200,false,"auto"),RideEvent(27_200,true,"auto"))
         val review=RecordedSegmentReplay(listOf(track()),events)
@@ -60,6 +81,7 @@ class RecordedSegmentReplayTest {
         val original=BikeCourse("原名",listOf(listOf(point(0),point(100))))
         val entry=CourseEntry("id","原名",100.0,legacyGeometry=true)
         val renamed=entry.copy(name="新名",category="训练")
+        assertEquals("4",segmentReviewKey(entry.copy(legacyGeometry=false),original))
         assertEquals(segmentReviewKey(entry,original),segmentReviewKey(renamed,original.copy(name="新名")))
         assertNotEquals(segmentReviewKey(entry,original),segmentReviewKey(entry,original.copy(segments=listOf(listOf(point(0),point(105))))))
         val pass=SegmentResult("id","原名",1000,40_000)

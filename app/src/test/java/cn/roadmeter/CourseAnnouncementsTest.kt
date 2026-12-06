@@ -16,7 +16,7 @@ class CourseAnnouncementsTest {
         speech.next(id,p,speed,ride,enabled)
 
     @Test fun threeStagesSkipCrossedDistancesAndDoNotRepeatAfterJitter() {
-        assertNull(next(cue(110.0)))
+        assertEquals("已进入路线。",next(cue(110.0)))
         assertEquals("前方100米，右转。",next(cue(98.0)))
         assertNull(next(cue(75.0)))
         assertEquals("前方50米，右转。",next(cue(48.0)))
@@ -109,7 +109,7 @@ class CourseAnnouncementsTest {
         assertNull(next(joining,id="another"))
         assertEquals("右转。",next(cue(7.0),id="another"))
         assertNull(next(on,id="another"))
-        assertNull(next(on,id="startOnRoute"))
+        assertEquals("已进入路线。",next(on,id="startOnRoute"))
     }
 
     @Test fun pausedAndMutedRidersGetNoDirectionsAndEventsTakePriority() {
@@ -142,9 +142,9 @@ class CourseAnnouncementsTest {
         assertNull(next(on))
         assertEquals("已偏离路线。",next(off))
         assertNull(next(off,ride=false))
-        assertNull(next(on.copy(rejoinedUntilMs=2600)))
+        assertEquals("已回到原路线。",next(on.copy(rejoinedUntilMs=2600)))
         assertEquals("已偏离路线。",next(off))
-        assertNull(next(on,id="new"))
+        assertEquals("已进入路线。",next(on,id="new"))
     }
 
     @Test fun immediateTurnOnRejoinIsSpokenOnlyOnce() {
@@ -152,6 +152,77 @@ class CourseAnnouncementsTest {
         val atTurn=cue(9.0).copy(rejoinedUntilMs=2600)
         assertEquals("右转。",next(atTurn))
         assertNull(next(atTurn))
+    }
+
+    @Test fun rejoinTurnSharesCardAndSpeechOnceAndLeavesTheNextJunctionIntact() {
+        val visual=TurnPromptTracker()
+        val off=CourseProgress(CourseState.OFF_ROUTE,offRouteM=63.0)
+        val approach=off.copy(nextCueId="rejoin-point-0-left",nextCueName="左转",nextCueM=18.0,rejoinApproach=true)
+        assertEquals("已偏离路线。",next(off))
+        val popup=visual.next(approach,17.0,1000)!!
+        assertEquals(CourseTurn.LEFT,popup.turn)
+        assertEquals(TurnStage.IMMINENT,popup.stage)
+        assertTrue(popup.isCurrent(approach,1200))
+        assertNull(approach.deviationNotice(true,true,1200))
+        assertEquals("左转。",next(approach))
+        val closer=approach.copy(nextCueM=8.0)
+        assertNull(visual.next(closer,17.0,1700))
+        assertNull(next(closer))
+        val confirmed=cue(66.0,"point-1").copy(rejoinedUntilMs=4_000)
+        assertFalse(popup.isCurrent(confirmed,2000))
+        assertEquals("已回到原路线。",next(confirmed))
+        assertEquals(CourseTurn.RIGHT,visual.next(confirmed,17.0,2100)?.turn)
+        assertEquals("前方70米，右转。",next(confirmed))
+        assertEquals("已偏离路线。",next(off))
+        assertEquals("左转。",next(approach))
+        assertNotNull(visual.next(approach,17.0,5000))
+    }
+
+    @Test fun directStartWaitsForOpeningVoiceAndConfirmsOncePerSelection() {
+        val waiting=CourseProgress()
+        val on=CourseProgress(CourseState.ON_ROUTE)
+        val queue=RideEventQueue()
+        queue.offer(RideVoiceEvent.Start,0)
+        assertTrue(queue.hasPendingStart(0))
+        assertNull(speech.next("home",waiting,12.0,true,true,16,false))
+        assertNull(speech.next("home",on,12.0,true,true,16,!queue.hasPendingStart(1)))
+        assertEquals(RideVoiceEvent.Start,queue.next(1,{true},{_,_->false}))
+        assertFalse(queue.hasPendingStart(1))
+        // The recorded ON_ROUTE transition arrived while the opening audio was still playing.
+        assertNull(speech.next("home",on,12.0,true,true,16,false))
+        assertEquals("已进入路线。",speech.next("home",on,12.0,true,true,16,true))
+        assertNull(speech.next("home",on,12.0,false,true,16))
+        assertNull(speech.next("home",on,12.0,true,true,16))
+        assertEquals("已进入路线。",speech.next("other",on,12.0,true,true,16))
+    }
+
+    @Test fun aStopDuringDeviationDoesNotRepeatTheSameWarning() {
+        val off=CourseProgress(CourseState.OFF_ROUTE,offRouteM=54.0)
+        assertEquals("已偏离路线。", next(off))
+        assertNull(next(off,ride=false))
+        assertNull(next(CourseProgress()))
+        assertNull(next(off))
+        assertEquals("已回到原路线。",next(CourseProgress(CourseState.ON_ROUTE,rejoinedUntilMs=3_000)))
+        assertEquals("已偏离路线。",next(off))
+    }
+
+    @Test fun returnConfirmationWaitsForSideTurnAndCanYieldToAnImmediateNextTurn() {
+        fun speak(p:CourseProgress,free:Boolean)=speech.next("route",p,18.0,true,true,16,free)
+        val off=CourseProgress(CourseState.OFF_ROUTE,offRouteM=50.0)
+        val confirmed=cue(65.0).copy(rejoinedUntilMs=4000)
+        speak(off,true)
+        assertNull(speak(confirmed,false))
+        assertEquals("已回到原路线。",speak(confirmed,true))
+        assertNull(speak(confirmed,false))
+        assertEquals("右转。",speak(confirmed.copy(nextCueM=8.0),false))
+        assertNull(speak(confirmed.copy(nextCueM=8.0),true))
+    }
+
+    @Test fun diagnosticsDescribeWhatWasSpokenWithoutRoadNames() {
+        assertEquals("joined",VoicePackComposer.navigationAction("已进入路线。"))
+        assertEquals("rejoin",VoicePackComposer.navigationAction("已回到原路线。"))
+        assertEquals("right",VoicePackComposer.navigationAction("前方50米，右转进入测试路。"))
+        assertEquals("waypoint",VoicePackComposer.navigationAction("前方，测试地标。"))
     }
     @Test fun destinationIsAnnouncedOnceAcrossTheRecordedStopsOnTheRideHome() {
         val arrived=CourseProgress(CourseState.ARRIVED)

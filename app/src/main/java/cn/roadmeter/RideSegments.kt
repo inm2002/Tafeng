@@ -38,11 +38,21 @@ internal class RideSegments(private val context:Context,private val store:Store,
     private var riding=ride
     private var rideStart=ride?.let(store::ride)?.startMs
     private var challenge=ride?.let(store::challenge)
+    private val capturedLiveSegments=mutableSetOf<String>()
     private var warmed=ride?.let(store::warmupEnd)!=null
     private var noticeUntil=0L
     private var serial=android.os.SystemClock.elapsedRealtime()
     private var spokenThrough=0L
     val notices=MutableStateFlow<List<SegmentNotice>>(emptyList())
+    private fun captureUsedSegment(m:SegmentMatcher) {
+        val rideId=riding ?: return
+        val start=rideStart ?: return
+        if(!capturedLiveSegments.add(m.entry.id))return
+        val revision=segmentReviewKey(m.entry,m.course)
+        RouteDiagnosticGeometry.capture(context.filesDir,rideId,start,"segment",m.entry.id,revision,m.course) { reason ->
+            diagnostics.eventForRide(rideId,"segment","geometry_unavailable",mapOf("reference" to m.entry.id,"reason" to reason),start)
+        }
+    }
     private fun watch(m:SegmentMatcher,id:Long,start:Long,source:String,target:String?,revision:String?=null) {
         val key by lazy {revision ?: segmentReviewKey(m.entry,m.course)}
         var requested=false
@@ -66,6 +76,7 @@ internal class RideSegments(private val context:Context,private val store:Store,
         val id=riding
         val start=rideStart
         for(m in matchers) {
+            if(m.entry.id==challenge)captureUsedSegment(m)
             if(enabled && id!=null && start!=null)watch(m,id,start,"live",challenge)
             else m.diagnosticEvent=null
         }
@@ -175,6 +186,7 @@ internal class RideSegments(private val context:Context,private val store:Store,
         }
     }
     fun begin(rideId:Long,target:String?,startMs:Long?=null) {
+        capturedLiveSegments.clear()
         clearNotices();matchers.forEach {it.reset()};riding=rideId; challenge=target; warmed=false; pendingChallenge=null; noticeUntil=0
         rideStart=startMs ?: store.ride(rideId)?.startMs
         debugModeChanged(diagnostics.enabled)
@@ -208,7 +220,10 @@ internal class RideSegments(private val context:Context,private val store:Store,
             val wasTiming=matcher.started!=null
             val result=matcher.update(point,observation,accuracy,true,s)
             recordInterruption(matcher)
-            if(!wasTiming && matcher.started!=null)starts.add(matcher.entry to 0L)
+            if(!wasTiming && matcher.started!=null) {
+                captureUsedSegment(matcher)
+                starts.add(matcher.entry to 0L)
+            }
             if(result!=null) {
                 store.saveSegment(rideId,result)
                 finishes.add(matcher.entry to ((result.end-result.start)/1000))

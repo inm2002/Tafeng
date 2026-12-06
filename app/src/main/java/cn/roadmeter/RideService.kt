@@ -62,7 +62,8 @@ class RideService : Service() {
             val message=announcements.next(engine.live,interval,settings.getBoolean(MILESTONE_CADENCE,false),
                 settings.getBoolean(MILESTONE_DURATION,false))
             val direction=directions.next(guidance.selected.value?.entry?.id,guidance.progress.value,engine.live.recordedSpeedKmh,
-                state=="recording",navEnabled,rideId=engine.live.rideId)
+                state=="recording",navEnabled,rideId=engine.live.rideId,
+                canSpeakConfirmation=voice?.isBusy!=true && !engine.voiceEvents.hasPendingStart(now))
             val recording = state == "recording"
             val target = if (recording && settings.getBoolean("cadenceAlertEnabled", false))
                 settings.getInt("cadenceAlertLow", 70)..settings.getInt("cadenceAlertHigh", 95) else null
@@ -84,9 +85,11 @@ class RideService : Service() {
                 milestoneSpeaking=false
                 val speaker=voice ?: RideVoice(this,"ride").also { voice=it }
                 val progress=guidance.progress.value
-                engine.diagnostics.event("navigation","announcement",mapOf("state" to progress.state.name,"offRouteM" to progress.offRouteM))
+                val action=VoicePackComposer.navigationAction(direction)
+                engine.diagnostics.event("navigation","announcement",mapOf("state" to progress.state.name,"offRouteM" to progress.offRouteM,
+                    "action" to action,"cueDistanceM" to progress.nextCueM))
                 speaker.sayNavigation(direction,onPlayback={outcome->
-                    engine.diagnostics.event("navigation","playback",mapOf("state" to progress.state.name,"outcome" to outcome.toString()))
+                    engine.diagnostics.event("navigation","playback",mapOf("state" to progress.state.name,"action" to action,"outcome" to outcome.toString()))
                 }) {message->guidance.voiceStatus.value=message}
                 navSpeaking=true
             } else if(segment!=null) {

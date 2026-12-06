@@ -75,6 +75,12 @@ internal object RouteDiagnosticGeometry {
         }.sortedBy { it.file.name }
     }.get()
 
+    fun removeRide(filesDir:File,rideId:Long,startMs:Long) {
+        if(rideId>0 && startMs>0)writer.execute {
+            File(File(filesDir,"diagnostic-routes"),"$rideId-$startMs").deleteRecursively()
+        }
+    }
+
     fun clear(filesDir:File) {
         writer.submit { val root=File(filesDir,"diagnostic-routes");check(!root.exists() || root.deleteRecursively()) }.get()
     }

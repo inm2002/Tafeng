@@ -349,7 +349,9 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
                         DiagnosticExport.write(app,store,captured,options,output)
                     }
                 }
-                DiagnosticExportWork.status="诊断包已保存 · ${result.logFiles} 份日志 · ${result.samples} 条样本"
+                val attachments=if(options.includeLocation && options.rideIds.isNotEmpty())
+                    " · 附路书 ${result.routes} 份、赛段 ${result.segments} 份" else ""
+                DiagnosticExportWork.status="诊断包已保存 · ${result.logFiles} 份日志 · ${result.samples} 条样本$attachments"
                 Toast.makeText(app,"诊断包已保存",Toast.LENGTH_LONG).show()
             } catch(error:Exception) {
                 DiagnosticExportWork.status="导出失败，请检查保存位置和可用空间后重试"

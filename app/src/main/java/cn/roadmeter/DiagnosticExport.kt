@@ -26,7 +26,7 @@ import java.util.zip.ZipOutputStream
 
 internal data class DiagnosticExportOptions(val rideIds:List<Long>,val includeLocation:Boolean=false,val note:String="",
     val includePreviousSessions:Boolean=false)
-internal data class DiagnosticExportResult(val files:Int,val samples:Int,val logFiles:Int)
+internal data class DiagnosticExportResult(val files:Int,val samples:Int,val logFiles:Int,val routes:Int,val segments:Int)
 
 internal data class DiagnosticRidePeriod(val id:Long,val startMs:Long,val endMs:Long) {
     fun owns(id:Long?,start:Long?,wall:Long?):Boolean = this.id==id &&
@@ -93,6 +93,7 @@ internal object DiagnosticExport {
             val files=mutableListOf<String>()
             val geometry=mutableListOf<Map<String,Any?>>()
             val geometryIssues=mutableListOf<Map<String,Any>>()
+            val attachmentCounts=mutableListOf<Map<String,Any>>()
             ZipOutputStream(target.buffered()).use { zip ->
                 fun open(name:String) { zip.putNextEntry(ZipEntry(name));files.add(name) }
                 fun entry(name:String,content:String) {
@@ -159,14 +160,18 @@ internal object DiagnosticExport {
                         geometryIssues.add(mapOf("rideId" to id,"reason" to "snapshot_unavailable"))
                         emptyList()
                     }
+                    val attached=mutableListOf<DiagnosticRouteDefinition>()
                     for(def in definitions) {
                         val path="$prefix/definitions/"+def.file.name
                         val stream=try { def.file.inputStream() } catch (_:java.io.FileNotFoundException) {
                             geometryIssues.add(mapOf("rideId" to id,"reason" to "snapshot_removed","reference" to def.reference));continue
                         }
                         stream.use { input -> open(path);input.copyTo(zip);zip.closeEntry();count++ }
+                        attached.add(def)
                         geometry.add(mapOf("rideId" to id,"role" to def.role,"reference" to def.reference,"revision" to def.revision,"path" to path))
                     }
+                    if(options.includeLocation)attachmentCounts.add(mapOf("rideId" to id,
+                        "routes" to attached.count {it.role=="route"},"segments" to attached.count {it.role=="segment"}))
                 }
                 for(file in snapshot.files) {
                     open("logs/"+file.name)
@@ -181,6 +186,7 @@ internal object DiagnosticExport {
                     "selectedLogEventsByRide" to selection.coverage,"logSessions" to selection.sessions,"logFiles" to selection.files,
                     "unreadableSourceLinesSkipped" to selection.unreadable,"routeDefinitions" to geometry,
                     "routeDefinitionsRequested" to (ids.isNotEmpty() && options.includeLocation),"routeDefinitionIssues" to geometryIssues,
+                    "routeAttachmentCounts" to attachmentCounts,
                     "entries" to (files+"manifest.json"),
                     "performanceSchema" to 1,"batterySchema" to 1,"voiceSchema" to 1,
                     "batterySampleCount" to batteryCount,
@@ -189,7 +195,8 @@ internal object DiagnosticExport {
                 entry("manifest.json",manifest.toString(2))
             }
             log.event("diagnostics","export_complete",mapOf("files" to count,"samples" to sampleCount,"selectedRideIds" to ids))
-            DiagnosticExportResult(count,sampleCount,snapshot.files.size)
+            DiagnosticExportResult(count,sampleCount,snapshot.files.size,
+                geometry.count {it["role"]=="route"},geometry.count {it["role"]=="segment"})
         } finally { temp.deleteRecursively() }
     }
 
@@ -319,7 +326,7 @@ internal object DiagnosticExport {
         selectedLogEventsByRide 给出留存条数、骑行期间首末事件时间以及骑后补算条数。零条表示本机没有找到可关联记录。首末时间不保证区间内连续，无法从旧记录确认调试状态时计入 modeUnknownEvents。
         选择活动时，logs/session-context.jsonl 仅含关联进程仍留存的版本头。未找到历史版本时保持空值，environment.json 始终描述导出时的设备与应用。
         ride/segments.json 是导出时已存的赛段成绩、目标与热身边界。elapsedMs 含经过的暂停时间，ridingMs 是赛段骑行用时，eligible 标明是否可参与成绩排名。
-        同时选择骑行和轨迹坐标后，ride/definitions/ 附上该次骑行实际使用且仍保存在本机的路书及赛段 GPX。使用 manifest 的 role、reference、revision 与日志对应。多选时相同文件位于 rides/<id>/ 下。
+        同时选择骑行和轨迹坐标后，ride/definitions/ 附上该次骑行实际使用且仍保存在本机的路书及赛段 GPX。manifest 的 routeAttachmentCounts 列出每条活动实际附上的路书和赛段数，0 表示没有可附的副本。使用 role、reference、revision 与日志对应。多选时相同文件位于 rides/<id>/ 下。
         ride/samples.csv：一秒采样槽，空字段表示缺测（不是0）；segment变化、暂停和GPS缺测不得跨段连线。
         power_w 为功率计读数，estimated_power_w 为稳态阻力估算，cycling_estimate_w 为本次骑行的动态估算功率（较早版本没有该字段）。weather_source 对应该行天气值的来源（和风天气、Open-Meteo 或模拟天气），weather_time_ms 为该来源的数据时刻。weather_text 保留来源提供的天气现象原文，weather_code 为可映射的 WMO 天气代码。pressure_hpa 来自手机气压计，weather_pressure_hpa 表示天气数据中的地面气压。气温、风速和风向取自天气来源。
         events.csv 的 running=false/true 是停止/恢复计时，reason=auto 表示自动暂停。旧记录可能没有原因。laps.csv 是分圈。

@@ -705,9 +705,81 @@ async function disconnectedWithoutUsableLocalTile(browser){
     const u=new URL(request.url());assert.equal(u.searchParams.get("covered"),"");assert.equal(u.searchParams.get("actual"),"");
     assert.deepEqual(errors,[]);await page.close();
 }
+async function rideHeadingAndRotatedGestures(browser){
+    const ride=await fixture(browser,"mode=live&source=vector&priority=online",{
+        vectorFixture:true,touch:true,track:[[Date.now(),1,1,30.245,120.145]]});
+    const {page,errors}=ride;
+    const angle=()=>page.evaluate(()=>parseFloat(document.body.style.getPropertyValue("--map-turn")));
+    const settled=a=>page.waitForFunction(value=>parseFloat(document.body.style.getPropertyValue("--map-turn"))===value,a);
+    await page.waitForSelector(".rider-dot");
+    await page.evaluate(()=>{setMapBrowsing(true);setRideDirection(true,true,90);});
+    await settled(-90);
+    await page.waitForFunction(()=>Object.values(testMap._layers).some(l=>l.getMaplibreMap && l.getMaplibreMap()?.getSource("openmaptiles")));
+    await page.waitForFunction(()=>{
+        const gl=Object.values(testMap._layers).find(l=>l.getMaplibreMap).getMaplibreMap();
+        const point=[30.2457,120.1458], xy=gl.project([point[1],point[0]]);
+        const mark=document.createElement("i");
+        mark.style.cssText="position:absolute;width:0;height:0;left:"+xy.x+"px;top:"+xy.y+"px";
+        gl.getCanvasContainer().appendChild(mark);
+        const icon=L.marker(point,{icon:L.divIcon({className:"projection-probe",iconSize:[0,0],iconAnchor:[0,0]})}).addTo(testMap);
+        const a=mark.getBoundingClientRect(),b=icon.getElement().getBoundingClientRect();
+        mark.remove();icon.remove();
+        window.vectorRenderingCheck={vector:[a.x,a.y],leaflet:[b.x,b.y]};
+        return Math.hypot(a.x-b.x,a.y-b.y)<2;
+    },null,{timeout:5000}).catch(async err=>{throw new Error(err.message+" "+JSON.stringify(await page.evaluate(()=>window.vectorRenderingCheck)));});
+    assert.equal(await page.locator(".rider-dot.directed").count(),1);
+    assert.equal(await page.locator("#mapNorth").isVisible(),true);
+    const handle=await page.locator("#layers").boundingBox();
+    assert.ok(handle.x>=0 && handle.x+handle.width<=320 && handle.y<50);
+    await page.getByRole("button",{name:"选择地图图层"}).click();
+    await page.getByRole("button",{name:/基础地图 街道与建筑/}).click();
+    await page.getByRole("button",{name:"完成",exact:true}).click();
+    await page.waitForSelector(".street-tiles .leaflet-tile-loaded",{state:"attached"});
+    assert.equal(await angle(),-90);
+    const pixel=(x,y)=>page.evaluate(([x,y])=>{
+        const p=testMap.mouseEventToLatLng({clientX:x,clientY:y});return [p.lat,p.lng];
+    },[x,y]);
+    const before=await pixel(100,180);
+    await page.mouse.move(100,180);await page.mouse.down();
+    await page.mouse.move(160,210,{steps:10});await page.waitForTimeout(80);await page.mouse.up();
+    const after=await pixel(160,210);
+    assert.ok(Math.abs(before[0]-after[0])<.00004 && Math.abs(before[1]-after[1])<.00004,`drag anchor ${before} → ${after}`);
+    assert.equal(await page.locator("#follow").getAttribute("aria-pressed"),"false");
+    await page.evaluate(()=>setRideDirection(true,true,165));
+    assert.equal(await angle(),-90,"browsing keeps the map still while the rider turns");
+    const anchor=await pixel(125,145),zoom=await page.evaluate(()=>testMap.getZoom());
+    const cdp=await page.context().newCDPSession(page);
+    const touches=(type,dx)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:dx==null?[]:[
+        {x:125-dx,y:145,id:1},{x:125+dx,y:145,id:2}]});
+    await touches("touchStart",24);
+    for(const distance of [28,34,42,48]){await touches("touchMove",distance);await page.waitForTimeout(30);}
+    await touches("touchEnd");
+    await page.waitForFunction(z=>!testMap._animatingZoom && testMap.getZoom()>=z+.7,zoom);
+    const afterPinch=await pixel(125,145);
+    assert.ok(Math.abs(anchor[0]-afterPinch[0])<.00009 && Math.abs(anchor[1]-afterPinch[1])<.00009,`pinch anchor ${anchor} → ${afterPinch}`);
+    await page.evaluate(()=>setMapBrowsing(false));
+    await settled(-165);
+    await page.evaluate(()=>{setRideDirection(true,false,30);setHostActive(false);setRideDirection(true,true,20);});
+    assert.equal(await angle(),-165);
+    await page.evaluate(()=>{setHostActive(true);setRideDirection(false,true,165);});
+    await settled(0);
+    assert.equal(await page.locator(".course-camera").count(),0);
+    await page.setViewportSize({width:520,height:290});
+    await page.evaluate(()=>setRideDirection(true,true,43));await settled(-43);
+    assert.ok(await page.evaluate(()=>testMap.getSize().x>=Math.hypot(innerWidth,innerHeight)));
+    await page.evaluate(()=>setRideDirection(true,true,45));
+    assert.equal(await angle(),-43,"small bearing fluctuations do not move the map");
+    assert.deepEqual(errors,[]);await page.close();
+    const history=await fixture(browser,"mode=full&source=street");
+    assert.equal(await history.page.evaluate(()=>typeof window.setRideDirection),"undefined");
+    assert.equal(await history.page.locator("#mapNorth").isVisible(),false);
+    await history.page.close();
+}
 (async()=>{
     const browser=await chromium.launch(process.env.MAP_BROWSER?{executablePath:process.env.MAP_BROWSER}:{channel:"chrome"});
     try {
+        await rideHeadingAndRotatedGestures(browser);console.log("PASS",rideHeadingAndRotatedGestures.name);
+        if(process.env.MAP_TEST==="heading")return;
         await selectTerrainByVisibleFrame(browser);console.log("PASS",selectTerrainByVisibleFrame.name);
         for(const test of [offlinePriorityUsesActualTilesAcrossPackages,rasterWeakNetworkFallbackAndRecovery,partialVectorCoverageRecoversWithoutDiscardingPreferredStyle,vectorOfflinePanAndReconnectDrawsRoadsAtRest,emptyVector404CannotHideDownloadedRoads,partialRasterFailuresKeepHealthyTilesAndRetryOnlyHoles,adjacentPackExtentsShareOneVisibleTile,sharedAttributionOnceWhenOnlineFillsTheEdge,disconnectedWithoutUsableLocalTile,numberedClimbsStayOnRecordedGeometry,cachedTerrainLibraryWithoutSavedCourses,recordedOverviewExcludesDistantCourse,layerChoicesAcrossMapScreens,standaloneLayerChoicesStayOnMap,nativePickerOpensWithoutRegionData,preferredRegionOnlyWinsWhereItHasCoverage,trimAcrossRecordedPause,editorMapGestures,optionalTerrainOverlay,coursePackPreview,drawingWithoutGps,offlineTileThemes,sheetAndPacks,retryAndEmpty,liveAndCourse,localRetryAndFallback,dateLineRoutes]){await test(browser);console.log("PASS",test.name);}
     } finally {await browser.close();}

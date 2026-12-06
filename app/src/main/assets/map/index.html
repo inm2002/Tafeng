@@ -5,6 +5,7 @@
 <title>路线地图</title><link rel="stylesheet" href="leaflet.css"><link rel="stylesheet" href="maplibre-gl.css"><link rel="stylesheet" href="ride.css">
 </head><body>
 <div id="map" aria-label="骑行路线地图"></div>
+<div id="mapNorth" aria-label="正北方向" hidden><i></i><b>N</b></div>
 <div id="mapAccess" class="map-access"><button id="accessIn">放大地图</button><button id="accessOut">缩小地图</button></div>
 <select id="roads" hidden><option value="vector">标准地图</option><option value="cycle">骑行地图</option><option value="street">基础地图</option><option value="offline">离线底图</option></select>
 <div class="map-actions">
@@ -21,5 +22,5 @@
 <p id="osmCredit" hidden><a href="https://www.openstreetmap.org/copyright">OpenStreetMap 数据许可</a></p>
 <p id="vectorCredit" hidden><a href="https://openfreemap.org/">OpenFreeMap</a> · <a href="https://openmaptiles.org/">© OpenMapTiles</a></p>
 <button id="dismiss">关闭</button></dialog>
-<script src="leaflet.js"></script><script src="maplibre-gl.js"></script><script src="leaflet-maplibre-gl.js"></script><script src="replay.js"></script><script src="viewport.js"></script><script src="map-policy.js"></script><script src="ride.js"></script>
+<script src="leaflet.js"></script><script src="maplibre-gl.js"></script><script src="leaflet-maplibre-gl.js"></script><script src="replay.js"></script><script src="viewport.js"></script><script src="map-policy.js"></script><script src="ride-heading.js"></script><script src="ride.js"></script>
 </body></html>

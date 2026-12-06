@@ -612,7 +612,10 @@ class Engine private constructor(private val app: Context) {
         val chosen=if(replacing==null) course.segments.pendingChallenge else store.challenge(replacing)
         val id=try { store.create(start,settings.getInt("ftp",0),replacing,chosen,factor) }
             catch(e:android.database.SQLException) {error="创建新记录失败，请检查存储空间";publish();return}
-        if(replacing!=null) batteryRecorder.stop(false)
+        if(replacing!=null) {
+            checkpoint?.takeIf { it.id==replacing }?.let { RouteDiagnosticGeometry.removeRide(app.filesDir,it.id,it.start) }
+            batteryRecorder.stop(false)
+        }
         powerModel=RidePowerEstimate(factor); climbData=false
         diagnostics.setRide(id,start)
         course.segments.begin(id,chosen,start)

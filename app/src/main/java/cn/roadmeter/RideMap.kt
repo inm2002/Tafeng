@@ -45,7 +45,7 @@ private const val MAP_HOST = "appassets.androidplatform.net"
 private val mapAssets = mapOf("index.html" to "text/html", "leaflet.js" to "application/javascript",
     "maplibre-gl.js" to "application/javascript", "leaflet-maplibre-gl.js" to "application/javascript",
     "maplibre-gl.css" to "text/css", "online-positron.json" to "application/json", "online-dark.json" to "application/json",
-    "ride.js" to "application/javascript", "map-policy.js" to "application/javascript", "viewport.js" to "application/javascript", "replay.js" to "application/javascript", "leaflet.css" to "text/css", "ride.css" to "text/css")
+    "ride.js" to "application/javascript", "ride-heading.js" to "application/javascript", "map-policy.js" to "application/javascript", "viewport.js" to "application/javascript", "replay.js" to "application/javascript", "leaflet.css" to "text/css", "ride.css" to "text/css")
 private val tilePath = Regex("/[0-9]{1,2}/[0-9]+/[0-9]+\\.png")
 private val terrainTile = Regex("terrain/12/([0-9]{1,4})/([0-9]{1,4})[.]png")
 private val localTile = Regex("tiles/([A-Za-z0-9_-]+)/([0-9]{1,2})/([0-9]{1,10})/([0-9]{1,10})")
@@ -53,6 +53,15 @@ private val localTile = Regex("tiles/([A-Za-z0-9_-]+)/([0-9]{1,2})/([0-9]{1,10})
 /** Retain a single page; recomposition only sends a changed cursor/metric once it is ready. */
 private class RideMapView(context:Context,private val initialSource:MapSources,private val staticPreview:Boolean):WebView(context) {
     private var pageReady=false
+    private var direction: RideMapDirection? = null
+    fun direction(value: RideMapDirection?) {
+        if (direction == value || released) return
+        direction = value
+        if (pageReady && hostActive) sendDirection()
+    }
+    private fun sendDirection() {
+        direction?.let { evaluateJavascript("window.setRideDirection && window.setRideDirection(${it.courseUp},${it.moving},${it.bearing})", null) }
+    }
     private var pendingReplay:String?=null
     private var sentReplay:String?=null
     private var hostActive=true
@@ -191,7 +200,7 @@ private class RideMapView(context:Context,private val initialSource:MapSources,p
         hostActive=value
         if(value)onResume() else onPause()
         if(pageReady)evaluateJavascript("window.setHostActive && window.setHostActive($value)",null)
-        if(value)sendReplay()
+        if(value){sendReplay();if(pageReady)sendDirection()}
     }
     fun pageStarted() { pageReady=false;sentReplay=null }
     fun pageFinished() {
@@ -204,6 +213,7 @@ private class RideMapView(context:Context,private val initialSource:MapSources,p
         evaluateJavascript("window.setMapBrowsing && window.setMapBrowsing($interactive)",null)
         if(source!=initialSource)sendSource()
         evaluateJavascript("window.setHostActive && window.setHostActive($hostActive)",null)
+        if(hostActive)sendDirection()
         evaluateJavascript("window.setBottomObscured && window.setBottomObscured($obscuredFraction)",null)
         sendReplay()
         sendOverview()
@@ -345,6 +355,7 @@ internal class DrawingMapController {
 }
 
 internal data class MapTrim(val from:Double,val to:Double,val fit:Boolean)
+internal data class RideMapDirection(val courseUp:Boolean, val moving:Boolean, val bearing:Int?)
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable internal fun MapSurface(mode: String, route: List<List<RoutePoint>>, modifier: Modifier,
@@ -354,7 +365,8 @@ internal data class MapTrim(val from:Double,val to:Double,val fit:Boolean)
                                    bottomObscuredFraction:Float=0f,plannedCourse:BikeCourse?=null,guidePoint:RoutePoint?=null,pauses:List<ReplayPause> = emptyList(),replayPaused:Boolean=false,trim:MapTrim?=null,drawing:DrawingMapController?=null,
                                    terrainClimbs:List<TerrainClimb> = emptyList(),selectedClimb:Int=-1,
                                    overviewRequest:Int=0,onOverviewShown:()->Unit={},
-                                   terrainSelection:TerrainSelectionController?=null,terrainCoverage:Set<TerrainTile>?=null) {
+                                   terrainSelection:TerrainSelectionController?=null,terrainCoverage:Set<TerrainTile>?=null,
+                                   rideDirection:RideMapDirection?=null) {
     val theme = if (rc.dark) "dark" else "light"
     val parentView=LocalView.current
     val preferences=remember(parentView) {parentView.context.getSharedPreferences("settings",Context.MODE_PRIVATE)}
@@ -448,6 +460,7 @@ internal data class MapTrim(val from:Double,val to:Double,val fit:Boolean)
             }
         }, onRelease = { if(web===it)web=null;it.release() }, update = { view ->
             view.clarity(tilePixels)
+            view.direction(rideDirection)
             view.trimSelection(trim)
             view.climbs(climbArgs)
             view.showCourse(plannedCourse)
@@ -515,14 +528,23 @@ internal data class MapTrim(val from:Double,val to:Double,val fit:Boolean)
 
 @Composable internal fun LiveRideMap(store: Store, live: Live, locked: Boolean, wide: Boolean,active:Boolean=true,onBrowsingChanged:(Boolean)->Unit={},plannedCourse:BikeCourse?=null,guidePoint:RoutePoint?=null,
     overviewRequest:Int=0,onOverviewShown:()->Unit={}) {
-    RideMapPage(live, locked, wide, active, onBrowsingChanged,overviewRequest=overviewRequest) { browsing ->
+    val context=LocalView.current.context
+    val settings=remember(context){context.getSharedPreferences("settings",Context.MODE_PRIVATE)}
+    var courseUp by remember(settings){mutableStateOf(settings.getBoolean("rideMapCourseUp",true))}
+    val moving=live.state=="recording" && (live.recordedSpeedKmh ?: 0.0)>=5.0 &&
+        live.fixMeasurementMs>0 && android.os.SystemClock.elapsedRealtime()-live.fixMeasurementMs in 0L..5_000L
+    val direction=RideMapDirection(courseUp,moving,live.headingDeg?.takeIf {moving && it.isFinite()}?.let {Math.round(it).toInt() % 360})
+    RideMapPage(live, locked, wide, active, onBrowsingChanged,overviewRequest=overviewRequest,courseUp=courseUp,
+        changeOrientation={courseUp=!courseUp;settings.edit().putBoolean("rideMapCourseUp",courseUp).apply()}) { browsing ->
         MapSurface("live", emptyList(), Modifier.fillMaxSize(), store, live.rideId, active=active,
-            interactive=browsing, plannedCourse=plannedCourse, guidePoint=guidePoint,overviewRequest=overviewRequest,onOverviewShown=onOverviewShown)
+            interactive=browsing, plannedCourse=plannedCourse, guidePoint=guidePoint,overviewRequest=overviewRequest,onOverviewShown=onOverviewShown,
+            rideDirection=direction)
     }
 }
 
 @Composable internal fun RideMapPage(live: Live, locked: Boolean, wide: Boolean, active: Boolean,
-    onBrowsingChanged: (Boolean) -> Unit = {}, example: Boolean = false,overviewRequest:Int=0, surface: @Composable (Boolean) -> Unit) {
+    onBrowsingChanged: (Boolean) -> Unit = {}, example: Boolean = false,overviewRequest:Int=0,courseUp:Boolean?=null,
+    changeOrientation:()->Unit={}, surface: @Composable (Boolean) -> Unit) {
     var browsing by rememberSaveable(live.rideId) {mutableStateOf(false)}
     LaunchedEffect(locked,active) {if(locked || !active)browsing=false}
     LaunchedEffect(overviewRequest,locked,active) {if(overviewRequest>0 && active && !locked)browsing=true}
@@ -531,7 +553,15 @@ internal data class MapTrim(val from:Double,val to:Double,val fit:Boolean)
     BackHandler(browsing) {browsing=false}
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
-            Text(if(browsing) "拖动浏览 · 双指缩放" else if(example) "示例路线" else "左右滑动切页",color=rc.muted,fontSize=12.sp,modifier=Modifier.weight(1f))
+            if(courseUp!=null) {
+                TextButton(onClick=changeOrientation,enabled=!locked,shape=RoadShape.control,
+                    modifier=Modifier.heightIn(min=48.dp).semantics {contentDescription=if(courseUp) "车头朝上，切换为北向上" else "北向上，切换为车头朝上"}) {
+                    RoadSymbol(if(courseUp)RoadIcon.Location else RoadIcon.Straight,if(locked)rc.muted else rc.green,Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(if(courseUp) "车头朝上" else "北向上",color=if(locked)rc.muted else rc.green,fontSize=13.sp)
+                }
+                Spacer(Modifier.weight(1f))
+            } else Text(if(browsing) "拖动浏览 · 双指缩放" else if(example) "示例路线" else "左右滑动切页",color=rc.muted,fontSize=12.sp,modifier=Modifier.weight(1f))
             TextButton(onClick={browsing=!browsing},enabled=!locked,shape=RoadShape.control,
                 modifier=Modifier.heightIn(min=48.dp)) {
                 RoadSymbol(if(browsing)RoadIcon.Location else RoadIcon.Expand,if(locked)rc.muted else rc.green,Modifier.size(18.dp))

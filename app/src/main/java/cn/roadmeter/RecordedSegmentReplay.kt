@@ -1,7 +1,7 @@
 package cn.roadmeter
 
 /** Bump this when gate, pause or replay semantics change, even if the SQLite schema stays the same. */
-private const val segmentReviewRevision = "2"
+private const val segmentReviewRevision = "4"
 
 internal data class ArchivedSegment(val matcher: SegmentMatcher, val revision: String)
 

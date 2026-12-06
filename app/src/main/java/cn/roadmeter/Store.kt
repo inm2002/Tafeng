@@ -51,6 +51,7 @@ private const val sampleInsert = """INSERT INTO samples(ride,time,elapsed,distan
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
 
 class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "rides.sqlite", null, rideDatabaseVersion) {
+    private val filesDir=context.applicationContext.filesDir
     private val segmentLibrary=CourseLibrary(java.io.File(context.applicationContext.filesDir,"personal-segments"))
     private val environmentColumns=linkedMapOf("pressure" to "REAL","temperature" to "REAL","weatherPressure" to "REAL",
         "windSpeed" to "REAL","windFrom" to "REAL","weatherCode" to "INTEGER","weatherTime" to "INTEGER",
@@ -543,5 +544,9 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
         "SELECT sum(power),count(power),sum(hr),count(hr) FROM samples WHERE ride=? AND time>=?",
         arrayOf(c.id.toString(), (c.lapStart + if(c.lapNumber==1) 0L else 1L).toString())
     ).use { row -> row.moveToFirst(); LongArray(4){row.getLong(it)} }
-    fun delete(id: Long) { writableDatabase.delete("rides","id=?",arrayOf(id.toString())) }
+    fun delete(id: Long) {
+        val start=ride(id)?.startMs ?: return
+        if(writableDatabase.delete("rides","id=? AND start=?",arrayOf(id.toString(),start.toString()))>0)
+            RouteDiagnosticGeometry.removeRide(filesDir,id,start)
+    }
 }

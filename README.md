@@ -12,7 +12,7 @@
   </picture>
 </p>
 
-**1.1.0 正式版** · 支持 Android 8.0 及以上。已安装的用户也可以在「设置 → 应用 → 关于踏风」检查后续更新。[查看本版更新](https://github.com/inm2002/Tafeng/releases/tag/v1.1.0)
+**1.1.1 正式版** · 骑行地图支持车头朝上，改进了绕路后的转向提醒和个人赛段的终点计时。支持 Android 8.0 及以上，可在「设置 → 应用 → 关于踏风」检查更新。[查看本版更新](https://github.com/inm2002/Tafeng/releases/tag/v1.1.1)
 
 ## 骑行码表与设备
 

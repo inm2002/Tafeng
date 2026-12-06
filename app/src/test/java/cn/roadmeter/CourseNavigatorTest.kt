@@ -185,7 +185,8 @@ class CourseNavigatorTest {
         assertEquals(DeviationPhase.CONFIRMING,nav.fix(60,second=5).deviationNotice(true,false,5000))
         assertEquals(DeviationPhase.OFF_ROUTE,nav.fix(60,70,6).deviationNotice(true,false,6000))
         nav.fix(60,second=7)
-        assertEquals(DeviationPhase.REJOINED,nav.fix(60,second=9).deviationNotice(true,false,9000))
+        assertEquals(DeviationPhase.CONFIRMING,nav.fix(60,second=9).deviationNotice(true,false,9000))
+        assertEquals(DeviationPhase.REJOINED,nav.fix(70,second=10).deviationNotice(true,false,10_000))
     }
 
     @Test fun staleOrInaccurateFixesCannotProduceARejoinConfirmation() {
@@ -196,8 +197,9 @@ class CourseNavigatorTest {
             assertEquals(CourseState.OFF_ROUTE,nav.fix(60,70,4).state)
             if(poorFixes) assertEquals(CourseState.WAITING,nav.fix(65,70,10,95.0).state)
             val restored=nav.fix(70,second=11)
-            assertEquals(CourseState.ON_ROUTE,restored.state)
-            assertNull(restored.deviationNotice(true,false,11_000))
+            assertEquals(CourseState.OFF_ROUTE,restored.state)
+            assertEquals(DeviationPhase.CONFIRMING,restored.deviationNotice(true,false,11_000))
+            assertEquals(DeviationPhase.REJOINED,nav.fix(80,second=13).deviationNotice(true,false,13_000))
         }
     }
 

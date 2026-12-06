@@ -94,6 +94,12 @@ internal object VoicePackComposer {
     )
     private val navCue = Regex("前方(?:${numberToken}米)?[，,](.+)")
 
+    /** Log the instruction sent to the speaker without retaining street names or free-form GPX text. */
+    fun navigationAction(text:String):String {
+        val key=text.trim().trimEnd('。')
+        return navEvents[key] ?: CourseManeuver.parse(navCue.matchEntire(key)?.groupValues?.get(2) ?: key)?.turn?.clip ?: "waypoint"
+    }
+
     /** Named roads and free-form GPX cues need text-to-speech even with a complete pack. */
     fun supportsNavigationText(text: String): Boolean {
         val key = text.trim().trimEnd('。')

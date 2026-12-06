@@ -341,18 +341,19 @@ private val routeDecisionNumbers=("accuracyM ageMs anchorGapM attemptStartMs blo
     "pressureDeltaHpa priorAccuracyM reachM remainingM restartAccuracyM resumeAlongM resumeMs ridingMs speedKmh stepM "+
     "stopDurationMs stopMs stopSpeedKmh").split(' ').toSet()
 private val routeDecisionFlags=setOf("accuracyKnown","confirmed","confirmingRejoin","gateCrossed","priorPrecise",
-    "restartAccuracyKnown","resultsChanged","spoken","stopObserved","target")
+    "restartAccuracyKnown","resultsChanged","spoken","stopObserved","target","closelyAligned","boundaryRejoin","rejoinApproach",
+    "confirmedAfterGate")
 private val routeReference=Regex("[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}")
 private val decisionToken=Regex("[A-Za-z][A-Za-z0-9_]{0,63}")
 private val knownReasons=setOf("记录不连续","记录中断","骑行结束","暂停前定位不足","手动暂停","暂停记录不连续","未确认恢复位置",
-    "定位中断","恢复位置不符","定位跳变","偏离赛段或折返","停留时间较长")
+    "定位中断","恢复位置不符","定位跳变","偏离赛段或折返","停留时间较长","起点后未进入赛段")
 internal fun routeDiagnosticFields(fields:Map<String,Any?>)=fields.filter { (key,v) ->
     when(key) {
         in routeDecisionNumbers -> v==null || v is Number
         in routeDecisionFlags -> v==null || v is Boolean
         "reference","targetRef" -> v==null || v is String && routeReference.matches(v)
         "revision" -> v is String && v.length<=80 && v.all { it in '0'..'9' || it==':' || it=='-' }
-        "cueId" -> v==null || v is String && Regex("(?:point|bend)-[0-9]{1,8}").matches(v)
+        "cueId" -> v==null || v is String && Regex("(?:point|bend)-[0-9]{1,8}|rejoin-(?:point|bend)-[0-9]{1,8}-(?:left|right)").matches(v)
         "reason" -> v is String && (decisionToken.matches(v) || v in knownReasons)
         "lastState","maneuver","previous","source","stage","state" -> v==null || v is String && decisionToken.matches(v)
         else -> false

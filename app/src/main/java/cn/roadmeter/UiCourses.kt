@@ -40,7 +40,9 @@ internal fun courseDistanceLabel(meters:Double):String =
 internal fun courseStatusText(progress:CourseProgress) = when(progress.state) {
     CourseState.WAITING -> "等待可靠定位"
     CourseState.JOINING -> "等待接入路书"
-    CourseState.OFF_ROUTE -> if(progress.confirmingRejoin) "正在确认路线" else "已偏离路书"
+    CourseState.OFF_ROUTE -> if(progress.rejoinApproach && progress.maneuver!=null && progress.nextCueM!=null)
+        courseDistanceLabel(progress.nextCueM)+" 后 · "+progress.maneuver.spoken
+        else if(progress.confirmingRejoin) "正在确认路线" else "已偏离路书"
     CourseState.ARRIVED -> "已到达终点"
     CourseState.ON_ROUTE -> progress.nextCueName?.let {name->
         progress.nextCueM?.let { courseDistanceLabel(it)+" 后 · "+name }
@@ -570,7 +572,7 @@ private data class RidingNotice(val turn:TurnHint?=null,val segment:SegmentNotic
     val icon=when {
         rideState!="recording" -> RoadIcon.Pause
         progress.state==CourseState.ARRIVED -> RoadIcon.Flag
-        progress.state!=CourseState.ON_ROUTE -> RoadIcon.Location
+        !progress.hasTurnGuidance -> RoadIcon.Location
         maneuver!=null -> maneuver.turn.icon
         else -> RoadIcon.Route
     }

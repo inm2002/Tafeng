@@ -8,11 +8,12 @@ internal data class CourseProgress(
     val state:CourseState=CourseState.WAITING, val remainingM:Double?=null, val offRouteM:Double?=null,
     val nextCueName:String?=null, val nextCueM:Double?=null, val nextCueId:String?=null, val rejoinPoint:RoutePoint?=null,val cuePoint:RoutePoint?=null,
     val rejoinedUntilMs:Long=0, val confirmingRejoin:Boolean=false, val deviationFixMs:Long?=null,
-    val landmark:String?=null
+    val landmark:String?=null, val rejoinApproach:Boolean=false
 ) {
     val maneuver=CourseManeuver.parse(nextCueName)
     fun deviationNotice(guiding:Boolean, turnVisible:Boolean, now:Long):DeviationPhase? = when {
         !guiding -> null
+        rejoinApproach && turnVisible -> null
         state==CourseState.OFF_ROUTE -> if(confirmingRejoin) DeviationPhase.CONFIRMING else DeviationPhase.OFF_ROUTE
         state==CourseState.ON_ROUTE && !turnVisible && now<rejoinedUntilMs -> DeviationPhase.REJOINED
         else -> null
@@ -256,11 +257,12 @@ internal fun CourseLibrary.withCurrentNames(results: List<SegmentResult>): List<
 private class SegmentGate(val center:V3, heading:V3) {
     private val forward=heading*(1.0/heading.length())
     fun signed(p:V3)=(p-center).dot(forward)
-    fun crossing(from:V3,to:V3,tolerance:Double):Double? {
+    fun lateral(p:V3)=(p-center-forward*signed(p)).length()
+    fun crossing(from:V3,to:V3,tolerance:Double,minForward:Double=.45):Double? {
         val before=signed(from)
         val after=signed(to)
         val delta=to-from
-        if(before>0.02 || after<-.02 || after-before<max(.5,delta.length()*.45))return null
+        if(before>0.02 || after<-.02 || after-before<max(.5,delta.length()*minForward))return null
         val fraction=(-before/(after-before)).coerceIn(0.0,1.0)
         return fraction.takeIf { (from+delta*it-center).length()<=tolerance }
     }
@@ -288,6 +290,21 @@ internal class SegmentMatcher(entry:CourseEntry, val course:BikeCourse) {
     private val length=edges.edges.lastOrNull()?.end ?: 0.0
     private val startGate=gate(true)
     private val finishGate=gate(false)
+    // A coarse GPX may represent a curved road with long chords. Only consider the final
+    // gently aligned chords, after most of the segment has already been matched normally.
+    private val sparseFinishFrom=run {
+        val last=edges.edges.lastOrNull() ?: return@run Double.POSITIVE_INFINITY
+        if((last.b-edges.edges.first().a).length()<80.0)return@run Double.POSITIVE_INFINITY
+        var from=length
+        val limit=length-min(250.0,length*.15)
+        for(edge in edges.edges.asReversed()) {
+            if(edge.segment!=last.segment || edge.length<60.0 ||
+                edge.delta.dot(last.delta)<.94*edge.delta.length()*last.delta.length())break
+            from=edge.start
+            if(from<=limit)break
+        }
+        max(from,limit)
+    }
     private var entered:Long?=null
     var started:Long?=null
         private set
@@ -300,11 +317,18 @@ internal class SegmentMatcher(entry:CourseEntry, val course:BikeCourse) {
     private var pausedMs=0L
     private var unobservedProgressM=0.0
     private var interrupted:SegmentResult?=null
-    private var previousPrecise=false
-    private var previousAccuracyKnown=false
+    private var previousAccuracy:Double?=null
+    private val previousPrecise get()=previousAccuracy?.let {it<=15.0}==true
+    private val previousAccuracyKnown get()=previousAccuracy!=null
     private var previousSample:Sample?=null
     private var outsideSince:Long?=null
     private var outsideFromM=0.0
+    private var closelyAligned=false
+    private enum class SparseApproach { NONE, ALIGNED, EXTENDED }
+    private var sparseApproach=SparseApproach.NONE
+    private data class FinishCrossing(val time:Long,val fraction:Double,val width:Double)
+    private var pendingFinish:FinishCrossing?=null
+    private var wideStart=false
     var diagnosticEvent:((String,Map<String,Any?>)->Unit)?=null
     private var lastCandidateTrace:Long?=null
     private var lastFinishMiss:Long?=null
@@ -313,7 +337,7 @@ internal class SegmentMatcher(entry:CourseEntry, val course:BikeCourse) {
         val emit=diagnosticEvent ?: return
         emit(action,mapOf("decisionMs" to time,"lastFixMs" to previousTime,"attemptStartMs" to entered,
             "courseProgressM" to along,"courseLengthM" to length,"pausedMs" to pausedMs,
-            "accuracyKnown" to previousAccuracyKnown,"priorAccuracyM" to previousSample?.horizontalAccuracyM)+details())
+            "accuracyKnown" to previousAccuracyKnown,"priorAccuracyM" to previousAccuracy)+details())
     }
     fun describeActive() {
         if(entered!=null)trace("active_at_enable",previousTime) { mapOf("confirmed" to (started!=null),
@@ -337,8 +361,10 @@ internal class SegmentMatcher(entry:CourseEntry, val course:BikeCourse) {
     private fun clearAttempt() {
         entered=null;started=null;along=0.0;observations=0
         stoppedAt=null;resumedAt=null;pausedMs=0L;unobservedProgressM=0.0;outsideSince=null;lastFinishMiss=null
+        closelyAligned=false;wideStart=false
+        sparseApproach=SparseApproach.NONE;pendingFinish=null
     }
-    fun reset() {clearAttempt();previous=null;previousTime=0L;previousSample=null;interrupted=null;lastCandidateTrace=null;candidateTraced=false}
+    fun reset() {clearAttempt();previous=null;previousTime=0L;previousSample=null;previousAccuracy=null;interrupted=null;lastCandidateTrace=null;candidateTraced=false}
     fun interrupt(reason:String,lastObserved:Long=outsideSince ?: previousTime,detectedMs:Long=previousTime) {
         val start=started
         if(start!=null && lastObserved>start)interrupted=SegmentResult(entry.id,entry.name,start,
@@ -347,7 +373,7 @@ internal class SegmentMatcher(entry:CourseEntry, val course:BikeCourse) {
             mapOf("reason" to reason,"lastReliableMs" to lastObserved,"ridingMs" to interrupted?.ridingMs,
                 "outerSinceMs" to outsideSince,"stopMs" to stoppedAt,"resumeMs" to resumedAt) }
         candidateTraced=false
-        clearAttempt();previous=null;previousTime=0L;previousSample=null
+        clearAttempt();previous=null;previousTime=0L;previousSample=null;previousAccuracy=null
     }
     fun takeInterruption():SegmentResult?=interrupted.also {interrupted=null}
     fun pause(time:Long,automatic:Boolean) {
@@ -423,6 +449,13 @@ internal class SegmentMatcher(entry:CourseEntry, val course:BikeCourse) {
         return hit
     }
 
+    private fun pointAt(distance:Double):V3 {
+        val track=edges.edges
+        val index=track.binarySearchBy(distance) { it.end }
+        val edge=track[if(index<0)(-index-1).coerceAtMost(track.lastIndex) else index]
+        return edge.point(((distance-edge.start)/edge.length).coerceIn(0.0,1.0))
+    }
+
     /** Check the section between fixes too. At a crossing, two on-line fixes can skip a bend. */
     private fun followsPath(from:Double,to:Double,a:V3,b:V3,tolerance:Double):Boolean {
         if(to-from<=tolerance)return true
@@ -430,15 +463,44 @@ internal class SegmentMatcher(entry:CourseEntry, val course:BikeCourse) {
         val squaredLength=chord.dot(chord)
         var distance=from+5.0
         while(distance<to) {
-            val track=edges.edges
-            val index=track.binarySearchBy(distance) { it.end }
-            val edge=track[if(index<0)(-index-1).coerceAtMost(track.lastIndex) else index]
-            val point=edge.point(((distance-edge.start)/edge.length).coerceIn(0.0,1.0))
+            val point=pointAt(distance)
             val fraction=if(squaredLength>0) ((point-a).dot(chord)/squaredLength).coerceIn(0.0,1.0) else 0.0
             if((point-(a+chord*fraction)).length()>tolerance)return false
             distance+=5.0
         }
         return true
+    }
+
+    // On the last/first few metres traces may cross at a lateral offset. Widen only the
+    // position check; the shape and length of the intervening course must still match.
+    private fun followsGateLeg(from:Double,to:Double,a:V3,b:V3,inner:Double,width:Double):Boolean =
+        to-from<=(b-a).length()*1.35+3.0 && followsPath(from,to,a,b,width) &&
+            followsPath(from,to,pointAt(from),pointAt(to),inner)
+
+    private fun maxOuterProgress(aligned:Boolean)=if(aligned) min(220.0,length*.30) else min(150.0,length*.25)
+    private fun outerLimit(since:Long,startM:Double,time:Long,progress:Double,aligned:Boolean):String? = when {
+        time-since>(if(aligned)45_000L else 25_000L) -> "outer_time"
+        progress-startM>maxOuterProgress(aligned)+.02 -> "outer_distance"
+        else -> null
+    }
+
+    private fun complete(start:Long,crossing:FinishCrossing,time:Long):SegmentResult {
+        val end=crossing.time
+        val riding=(end-start-pausedMs).coerceAtLeast(0)
+        trace("attempt_complete",time) {mapOf("endMs" to end,"ridingMs" to riding,"elapsedMs" to end-start,
+            "finishFraction" to crossing.fraction,"gateToleranceM" to crossing.width,
+            "confirmedAfterGate" to (pendingFinish!=null))}
+        candidateTraced=false
+        clearAttempt()
+        if((finishGate!!.center-startGate!!.center).length()<=3.0)entered=end
+        return SegmentResult(entry.id,entry.name,start,end,riding)
+    }
+
+    private fun tracksSparseLeg(hit:Match,prior:V3,q:V3,step:Double,tolerance:Double,width:Double):Boolean {
+        val advance=hit.along-along
+        val lateralShift=(q-hit.position)-(prior-pointAt(along))
+        return advance>=max(0.0,step*.72-.8) && advance<=step*1.25+1 &&
+            lateralShift.length()<=step*.35+1.2 && followsGateLeg(along,hit.along,prior,q,tolerance,width)
     }
 
     fun update(point:RoutePoint,time:Long,accuracy:Double,accuracyVerified:Boolean=true,sample:Sample?=null):SegmentResult? {
@@ -448,6 +510,8 @@ internal class SegmentMatcher(entry:CourseEntry, val course:BikeCourse) {
         val q=point.earthPoint()
         val tolerance=accuracy.coerceIn(8.0,18.0)
         val precise=accuracyVerified && accuracy<=15.0
+        val goodFix=accuracyVerified && accuracy<=8.0
+        val endpointWidth=if(goodFix)14.0 else tolerance
         val stop=stoppedAt
         if(stop!=null) {
             val resume=resumedAt ?: return null
@@ -458,7 +522,7 @@ internal class SegmentMatcher(entry:CourseEntry, val course:BikeCourse) {
                 stoppedAt=null;resumedAt=null
                 unobservedProgressM+=max(0.0,hit.along-along)
                 along=max(along,hit.along)
-                previous=q;previousTime=time;previousPrecise=precise;previousAccuracyKnown=accuracyVerified;previousSample=sample
+                previous=q;previousTime=time;previousAccuracy=accuracy.takeIf {accuracyVerified};previousSample=sample
                 return null
             }
             interrupt("恢复位置不符",detectedMs=time)
@@ -469,17 +533,46 @@ internal class SegmentMatcher(entry:CourseEntry, val course:BikeCourse) {
         val prior=previousFix?.takeIf {step<=interval*.035+tolerance}
         if(prior==null && previousFix!=null)interrupt("定位跳变",detectedMs=time)
         val oldTime=previousTime
+        val goodPair=prior!=null && goodFix && previousAccuracy?.let {it<=8.0}==true
         previous=q
         previousTime=time
-        previousPrecise=precise
-        previousAccuracyKnown=accuracyVerified
+        previousAccuracy=accuracy.takeIf {accuracyVerified}
         previousSample=sample
-        val crossing=prior?.let {startGate.crossing(it,q,tolerance)}
+        // Once the normal corridor was exceeded, a weaker fix must not widen it
+        // and turn the provisional approach into a confirmed one.
+        val needsSparseConfirmation=sparseApproach==SparseApproach.EXTENDED
+        if(needsSparseConfirmation && (!goodPair || interval !in 1L..2500L)) {
+            trace("corridor_rejected",time) {mapOf("reason" to "sparse_approach_lost")}
+            interrupt("偏离赛段或折返",detectedMs=time)
+            return null
+        }
+        pendingFinish?.let {crossed->
+            // A forward crossing at the usual gate width is necessary. To distinguish a
+            // parallel road, wait for two good fixes back within the narrow forward line.
+            val forward=finishGate.signed(q)
+            if(goodPair && prior!=null && interval in 1L..2500L && time-crossed.time<=12_000 &&
+                forward in 0.0..85.0 && finishGate.lateral(q)<=16.0 && step<=interval*.020+2) {
+                val previousForward=finishGate.signed(prior)
+                val advance=forward-previousForward
+                if(advance>=max(-.3,step*.7-.6)) {
+                    // The first confirming fix must be inside the window. The following
+                    // fix may cross its boundary between two normal GNSS observations.
+                    if(previousForward in 0.0..65.0 && forward>=3 && advance>=.75 &&
+                        finishGate.lateral(prior)<=tolerance && finishGate.lateral(q)<=tolerance)
+                        return complete(checkNotNull(started),crossed,time)
+                    if(forward<=65.0)return null
+                }
+            }
+            interrupt("偏离赛段或折返",detectedMs=time)
+            return null
+        }
+        val narrowCrossing=prior?.let {startGate.crossing(it,q,tolerance)}
+        val crossing=narrowCrossing ?: prior?.takeIf {goodPair}?.let {startGate.crossing(it,q,endpointWidth,.75)}
         if(diagnosticEvent!=null && prior!=null && entered==null && crossing==null &&
             (q-startGate.center).length()<45 && lastCandidateTrace?.let {time-it>=10_000}!=false) {
             startGate.crossing(prior,q,tolerance+15)?.let { fraction ->
                 lastCandidateTrace=time
-                trace("start_gate_missed",time) { mapOf("gateToleranceM" to tolerance,
+                trace("start_gate_missed",time) { mapOf("gateToleranceM" to endpointWidth,
                     "gateDistanceM" to (prior+(q-prior)*fraction-startGate.center).length()) }
             }
         }
@@ -489,10 +582,11 @@ internal class SegmentMatcher(entry:CourseEntry, val course:BikeCourse) {
         if(started==null && (crossing!=null || atLine && (entered==null || waitingAtLine))) {
             if(entered==null && diagnosticEvent!=null && (lastCandidateTrace?.let {time-it>=10_000}!=false)) {
                 lastCandidateTrace=time;candidateTraced=true
-                trace("start_candidate",time) { mapOf("gateToleranceM" to tolerance,"lineOffsetM" to offset,
+                trace("start_candidate",time) { mapOf("gateToleranceM" to if(crossing!=null && narrowCrossing==null)endpointWidth else tolerance,"lineOffsetM" to offset,
                     "gateCrossed" to (crossing!=null),"interpolation" to crossing) }
             }
             entered=crossing?.let {oldTime+(interval*it).roundToLong()} ?: time
+            wideStart=crossing!=null && narrowCrossing==null
             along=0.0
             observations=0
         }
@@ -500,43 +594,81 @@ internal class SegmentMatcher(entry:CourseEntry, val course:BikeCourse) {
         // Limit progression by both measured displacement and feasible speed. A nearby return
         // branch or overpass must not skip a distant portion of the route at an intersection.
         val reach=minOf(65.0,interval.coerceAtLeast(0)*.035+tolerance,step*1.5+tolerance)
-        if(diagnosticEvent!=null && started!=null && length-along<=reach && prior!=null && lastFinishMiss?.let {time-it>=10_000}!=false &&
-            (outsideSince!=null || finishGate.crossing(prior,q,tolerance)==null)) {
-            finishGate.crossing(prior,q,tolerance+15)?.let { fraction ->
-                lastFinishMiss=time
-                trace("finish_gate_missed",time) { mapOf("gateToleranceM" to tolerance,"outerSinceMs" to outsideSince,
-                    "gateDistanceM" to (prior+(q-prior)*fraction-finishGate.center).length()) }
-            }
-        }
-        if(started!=null && outsideSince==null && length-along<=reach && prior!=null) {
-            val finish=finishGate.crossing(prior,q,tolerance)
-            if(finish!=null && followsPath(along,length,prior,prior+(q-prior)*finish,tolerance)) {
+        val pending=outsideSince
+        val sparseStep=started!=null && goodPair && interval in 1L..2500L && step<=interval*.020+2 &&
+            (pending==null || sparseApproach!=SparseApproach.NONE && time-pending<=45_000) &&
+            (if(pending==null)along else outsideFromM)>=sparseFinishFrom
+        // A short final offset after recent inner-course fixes can confirm immediately.
+        // A longer offset along sparse geometry also needs independent fixes after the line.
+        val nearFinishApproach=pending==null || !needsSparseConfirmation && goodPair && time-pending<=6000 &&
+            length-outsideFromM<=min(32.0,length*.20)
+        if(started!=null && (nearFinishApproach || sparseStep) && length-along<=reach && prior!=null) {
+            val narrow=finishGate.crossing(prior,q,tolerance,if(pending==null).45 else .75)
+            val finish=narrow ?: if(goodPair)finishGate.crossing(prior,q,endpointWidth,.75) else null
+            val finishPoint=finish?.let {prior+(q-prior)*it}
+            val follows=finishPoint!=null && if(narrow!=null && pending==null)
+                followsPath(along,length,prior,finishPoint,tolerance)
+                else followsGateLeg(along,length,prior,finishPoint,tolerance,endpointWidth)
+            if(finish!=null && follows) {
                 val end=oldTime+(interval*finish).roundToLong()
                 if(end>start) {
-                    val ridingMs=(end-start-pausedMs).coerceAtLeast(0)
-                    trace("attempt_complete",time) { mapOf("endMs" to end,"ridingMs" to ridingMs,"elapsedMs" to end-start,
-                        "finishFraction" to finish,"gateToleranceM" to tolerance) }
-                    candidateTraced=false
-                    clearAttempt()
-                    // A circuit's finish can also be the start of the next lap.
-                    if((finishGate.center-startGate.center).length()<=3.0)entered=end
-                    return SegmentResult(entry.id,entry.name,start,end,ridingMs)
+                    val crossed=FinishCrossing(end,finish,if(narrow!=null)tolerance else endpointWidth)
+                    if(nearFinishApproach)return complete(start,crossed,time)
+                    pendingFinish=crossed
+                    trace("finish_gate_pending",time) {mapOf("endMs" to end,"finishFraction" to finish,
+                        "gateToleranceM" to if(narrow!=null)tolerance else endpointWidth)}
+                    return null
                 }
+            }
+        }
+        if(diagnosticEvent!=null && started!=null && length-along<=reach && prior!=null && lastFinishMiss?.let {time-it>=10_000}!=false) {
+            finishGate.crossing(prior,q,tolerance+15)?.let { fraction ->
+                lastFinishMiss=time
+                trace("finish_gate_missed",time) { mapOf("gateToleranceM" to endpointWidth,"outerSinceMs" to outsideSince,
+                    "gateDistanceM" to (prior+(q-prior)*fraction-finishGate.center).length()) }
             }
         }
         val from=max(0.0,along-tolerance)
         val to=min(length,along+reach)
         val outer=min(22.0,tolerance+6)
-        val pending=outsideSince
-        val hit=edges.nearest(q,from,to,along,within=tolerance) {_,candidate->
-            prior==null || followsPath(along,candidate.along,prior,q,if(pending==null)tolerance else outer)
+        if(wideStart) {
+            val candidate=edges.nearest(q,from,to,along,within=endpointWidth)
+            if(!goodPair || prior==null || candidate==null || time-start>6000 ||
+                candidate.along>min(32.0,length*.20) || candidate.along<along-2 ||
+                !followsGateLeg(along,candidate.along,prior,q,tolerance,endpointWidth)) {
+                interrupt("起点后未进入赛段",detectedMs=time)
+                return null
+            }
+            along=max(along,candidate.along)
+            if(candidate.distance>tolerance)return null
+            wideStart=false
         }
-        val allowance=min(150.0,length*.25)
-        if(pending!=null && (time-pending>25_000 || hit!=null && hit.along-outsideFromM>allowance)) {
-            trace("corridor_rejected",time) { mapOf("reason" to "outer_limit","outerMs" to time-pending,
-                "innerM" to tolerance,"outerM" to outer,"maxOuterProgressM" to allowance) }
-            interrupt("偏离赛段或折返",pending)
-            return null
+        val hit=edges.nearest(q,from,to,along,within=tolerance) {_,candidate->
+            prior==null || !needsSparseConfirmation && followsPath(along,candidate.along,prior,q,if(pending==null)tolerance else outer) ||
+                sparseStep && tracksSparseLeg(candidate,prior,q,step,tolerance,16.0)
+        }
+        var boundaryRejoin=false
+        if(pending!=null && hit!=null && hit.distance<=tolerance-1.0) {
+            val limit=if(hit.along<along-4) "outer_backtrack" else outerLimit(pending,outsideFromM,time,hit.along,closelyAligned)
+            if(limit!=null) {
+                // Limits apply while outside. A normal next sample can be just inside the
+                // course after crossing that limit between the two observed positions.
+                val advance=hit.along-along
+                boundaryRejoin=goodPair && prior!=null &&
+                    outerLimit(pending,outsideFromM,oldTime,along,closelyAligned)==null &&
+                    interval in 1L..2000L && step<=min(20.0,interval*.012+2.0) &&
+                    advance>=max(.5,step*.60-1.2) && advance<=step*1.35+1.5 &&
+                    followsGateLeg(along,hit.along,prior,q,tolerance,outer)
+                val sparseRejoin=sparseStep && prior!=null &&
+                    tracksSparseLeg(hit,prior,q,step,tolerance,16.0)
+                if(!boundaryRejoin && !sparseRejoin) {
+                    trace("corridor_rejected",time) { mapOf("reason" to limit,"outerMs" to time-pending,
+                        "outerProgressM" to hit.along-outsideFromM,"innerM" to tolerance,"outerM" to outer,
+                        "maxOuterProgressM" to maxOuterProgress(closelyAligned),"closelyAligned" to closelyAligned) }
+                    interrupt("偏离赛段或折返",pending)
+                    return null
+                }
+            }
         }
         if(hit==null || pending!=null && hit.distance>tolerance-1.0) {
             // Permit an observed position within a verified short pause gap, at zero course
@@ -548,30 +680,53 @@ internal class SegmentMatcher(entry:CourseEntry, val course:BikeCourse) {
                 if(pending==null && seam.nearest(q).distance<=tolerance){along=max(along,seam.start);return null}
             }
             // Two GPS traces may run a few metres apart through the same bend. Keep an
-            // already confirmed attempt provisional until it returns to the inner corridor.
-            // This allowance can neither open nor finish an attempt or skip a course branch.
+            // already confirmed attempt provisional. Ordinary excursions must rejoin the
+            // inner corridor. A qualified sparse finish can instead confirm after crossing.
+            var rejection="outside_ordered_corridor"
             if(started!=null && prior!=null) {
                 val since=pending ?: oldTime
                 val startM=if(pending==null)along else outsideFromM
-                val nearby=hit ?: edges.nearest(q,from,to,along,within=outer) {_,candidate->
-                    candidate.distance>tolerance && followsPath(along,candidate.along,prior,q,outer)
+                val width=if(sparseStep)max(16.0,outer) else outer
+                val nearby=hit ?: edges.nearest(q,from,to,along,within=width) {_,candidate->
+                    candidate.distance>tolerance && followsPath(along,candidate.along,prior,q,width)
                 }
-                if(nearby!=null && nearby.along>=along-4 && time-since<=25_000 &&
-                    nearby.along-startM<=allowance) {
+                // The extra allowance is only for successive good fixes a few metres beyond
+                // the inner line, advancing with the ridden displacement on this exact branch.
+                val advance=nearby?.let {it.along-along}
+                val aligned=(pending==null || closelyAligned) && goodPair && nearby!=null &&
+                    nearby.distance<=11.0 && advance!=null && advance>=max(-1.5,step*.60-1.2) &&
+                    advance<=step*1.35+1.5
+                val limit=nearby?.let {outerLimit(since,startM,time,it.along,aligned)}
+                val sparseAligned=sparseStep && nearby!=null && tracksSparseLeg(nearby,prior,q,step,tolerance,width)
+                val regular=nearby!=null && limit==null && nearby.distance<=outer &&
+                    (width==outer || followsPath(along,nearby.along,prior,q,outer))
+                if(nearby!=null && nearby.along>=along-4 && (sparseAligned || !needsSparseConfirmation && regular)) {
                     if(pending==null)trace("corridor_pending",time) { mapOf("lateralM" to nearby.distance,
-                        "innerM" to tolerance,"outerM" to outer,"maxOuterProgressM" to allowance) }
+                        "innerM" to tolerance,"outerM" to outer,"maxOuterProgressM" to maxOuterProgress(aligned),"closelyAligned" to aligned) }
+                    closelyAligned=aligned
+                    sparseApproach=when {
+                        !regular || needsSparseConfirmation -> SparseApproach.EXTENDED
+                        sparseAligned -> SparseApproach.ALIGNED
+                        else -> SparseApproach.NONE
+                    }
                     outsideSince=since;outsideFromM=startM;along=max(along,nearby.along)
                     return null
                 }
+                rejection=when {
+                    nearby!=null && nearby.along<along-4 -> "outer_backtrack"
+                    limit!=null -> limit
+                    diagnosticEvent!=null && edges.nearest(q,from,to,along,within=outer)!=null -> "path_discontinuous"
+                    else -> rejection
+                }
             }
-            if(started!=null)trace("corridor_rejected",time) { mapOf("reason" to "outside_ordered_corridor",
+            if(started!=null)trace("corridor_rejected",time) { mapOf("reason" to rejection,
                 "innerM" to tolerance,"outerM" to outer,"stepM" to step,"reachM" to reach) }
             interrupt("偏离赛段或折返",pending ?: oldTime)
             return null
         }
         if(pending!=null)trace("corridor_rejoined",time) { mapOf("outerMs" to time-pending,
-            "outerProgressM" to hit.along-outsideFromM,"lateralM" to hit.distance) }
-        outsideSince=null
+            "outerProgressM" to hit.along-outsideFromM,"lateralM" to hit.distance,"boundaryRejoin" to boundaryRejoin) }
+        outsideSince=null;sparseApproach=SparseApproach.NONE
         if(hit.along>along+1)observations++
         along=max(along,hit.along)
         if(started==null && observations>=2 && along>=min(25.0,length*.32)) {
@@ -645,6 +800,15 @@ internal class CourseNavigator(course:BikeCourse) {
     private var farSince:Long?=null
     private val parallel=ParallelDeparture()
     private var nearSince:Long?=null
+    private var awaitingRejoin=false
+    private var nearPoint:V3?=null
+    private var nearAccuracy=0.0
+    private var wrongWayNearRoute=false
+    private var passedRejoinCue:String?=null
+    private data class ApproachFix(val point:V3,val accuracy:Double,val time:Long)
+    private var approachFix:ApproachFix?=null
+    private var approachHeading:V3?=null
+    private var headingTime=0L
     private var finishSince:Long?=null
     private var relocateSince:Long?=null
     private var relocateAt=0.0
@@ -655,6 +819,8 @@ internal class CourseNavigator(course:BikeCourse) {
 
     fun reset() {
         anchor=null
+        awaitingRejoin=false
+        passedRejoinCue=null
         approachedFromOutside=false
         finishArmed=false
         progress=CourseProgress()
@@ -662,12 +828,13 @@ internal class CourseNavigator(course:BikeCourse) {
     }
     fun resume() {
         lastInput=null
+        resetApproach()
         entryPoint=null
         lastGood=null
         lastOn=null
         farSince=null
         parallel.clear()
-        nearSince=null
+        clearRejoinWindow()
         finishSince=null
         relocateSince=null
         if(progress.state!=CourseState.ARRIVED)progress=CourseProgress()
@@ -680,11 +847,135 @@ internal class CourseNavigator(course:BikeCourse) {
                 val mid=lo+(hi-lo)/2
                 if(items[mid].position<hit.along-4 || items[mid].segment<hit.segment)lo=mid+1 else hi=mid
             }
+            if(passedRejoinCue!=null && items.getOrNull(lo)?.id==passedRejoinCue)lo++
             return items.getOrNull(lo)?.takeIf { it.segment==hit.segment }
         }
         val upcoming=next(cues) ?: return null
         if(upcoming.maneuver!=null)return upcoming
         return next(turns)?.takeIf {it.position-hit.along<=100.0} ?: upcoming
+    }
+    private fun clearRejoinWindow() {
+        nearPoint=null
+        nearSince=null
+        wrongWayNearRoute=false
+    }
+
+    /** A fix inside the corridor starts an observation window. The next displacement must
+     * follow a directed edge, advance onto its geometry, and stay close to that same road. */
+    private fun rejoinMatch(point:V3,accuracy:Double,time:Long,prior:Match,reach:Double):Pair<Match,V3>? {
+        val from=nearPoint
+        val since=nearSince
+        fun restart() { nearPoint=point;nearAccuracy=accuracy;nearSince=time }
+        if(from==null || since==null || time-since>8000) {restart();wrongWayNearRoute=false;return null}
+        val move=point-from
+        val distance=move.length()
+        if(time-since<1500 || distance<max(4.5,max(accuracy,nearAccuracy)*1.18))return null
+        if(distance>6+.021*(time-since)) {restart();return null}
+        val tolerance=(accuracy*1.35).coerceIn(7.0,17.0)
+        fun follows(vector:V3)=vector.dot(move)>=.9*vector.length()*distance
+        val aligned:(CourseEdge,Match)->Boolean={edge,hit ->
+            follows(edge.delta) &&
+                // A projection clamped to a junction ahead cannot prove the rider is on its exit.
+                (hit.along!=edge.start || (point-hit.position).dot(move)>=-1.0*distance) &&
+                (hit.position-from).dot(move)>=distance*distance*.55 &&
+                // A two-metre kink in a sampled GPX is not a second road across an intersection.
+                (edge.length>=8 || listOfNotNull(
+                    routePointAt(hit.along-8,hit.segment)?.let {hit.position-it},
+                    routePointAt(hit.along+8,hit.segment)?.let {it-hit.position}
+                ).any {it.length()>4 && follows(it)})
+        }
+        val global=index.nearest(point,within=tolerance,anchor=prior.along,accept=aligned)
+        if(global==null) {restart();wrongWayNearRoute=true;return null}
+        wrongWayNearRoute=false
+        val local=index.nearest(point,prior.along-reach,prior.along+reach,prior.along,
+            within=min(tolerance,global.distance+3),accept=aligned)
+        return (local ?: global) to move
+    }
+
+    private fun routePointAt(distance:Double,segment:Int):V3? {
+        val edges=index.edges
+        var lo=0
+        var hi=edges.lastIndex
+        while(lo<hi) {
+            val mid=(lo+hi)/2
+            if(edges[mid].end<distance)lo=mid+1 else hi=mid
+        }
+        val edge=edges[lo]
+        if(edge.segment!=segment || distance !in edge.start..edge.end)return null
+        return edge.point((distance-edge.start)/edge.length)
+    }
+
+    private fun nearestTurn(hit:Match,radius:Double):LocatedCue? {
+        if(turns.isEmpty())return null
+        val insertion=turns.binarySearchBy(hit.along) {it.position}.let {if(it<0) -it-1 else it}
+        return listOfNotNull(turns.getOrNull(insertion-1),turns.getOrNull(insertion))
+            .filter {it.segment==hit.segment && abs(it.position-hit.along)<=radius}
+            .minByOrNull {abs(it.position-hit.along)}
+    }
+
+    /** If the rider came straight onto the exit of the original turn, its old approach
+     * instruction no longer applies. Include a cue just behind this fix in case the next fix jitters. */
+    private fun passedTurn(hit:Match,heading:V3):String? {
+        val next=nearestTurn(hit,12.0) ?: return null
+        val at=next.point.earthPoint()
+        val before=routePointAt(next.position-12,next.segment) ?: return null
+        val after=routePointAt(next.position+12,next.segment) ?: return null
+        val incoming=at-before
+        val outgoing=after-at
+        val followsExit=outgoing.dot(heading)/(outgoing.length()*heading.length())
+        val followsEntry=incoming.dot(heading)/(incoming.length()*heading.length())
+        return next.id.takeIf { followsExit>.9 && followsExit-followsEntry>.1 }
+    }
+
+    private fun resetApproach() {
+        approachFix=null
+        approachHeading=null
+    }
+    private fun observeApproach(point:V3,accuracy:Double,time:Long):V3? {
+        if(accuracy>9.0) {resetApproach();return null}
+        val old=approachFix
+        if(old==null || time-old.time>4000) {
+            approachFix=ApproachFix(point,accuracy,time)
+            approachHeading=null
+        } else {
+            val move=point-old.point
+            if(move.length()>=max(7.0,1.5*max(old.accuracy,accuracy))) {
+                approachHeading=move.takeIf {it.length()<=4+.020*(time-old.time)}
+                headingTime=time
+                approachFix=ApproachFix(point,accuracy,time)
+            }
+        }
+        return approachHeading?.takeIf {time-headingTime<=1800}
+    }
+
+    /** A rider approaching a known junction from a side street can need a different turn.
+     * Offer it while still off route; only travel on an outgoing edge confirms the rejoin. */
+    private fun approachTurn(hit:Match,point:V3,heading:V3,accuracy:Double):Pair<LocatedCue,Double>? {
+        val cue=nearestTurn(hit,20.0) ?: return null
+        // Roundabout/exit geometry can contain several different decision points.
+        when(cue.maneuver?.turn) {
+            CourseTurn.LEFT,CourseTurn.RIGHT,CourseTurn.SHARP_LEFT,CourseTurn.SHARP_RIGHT,
+            CourseTurn.LEFT_BEND,CourseTurn.RIGHT_BEND,CourseTurn.FORK_LEFT,CourseTurn.FORK_RIGHT -> Unit
+            else -> return null
+        }
+        val center=cue.point.earthPoint()
+        val toJunction=center-point
+        val distance=toJunction.length()
+        if(distance !in 1.0..18.0)return null
+        val toward=toJunction.dot(heading)/(distance*heading.length())
+        if(toward<.92 || distance*sqrt(max(0.0,1-toward*toward))>accuracy.coerceIn(3.0,6.0))return null
+        val before=routePointAt(cue.position-12,cue.segment) ?: return null
+        val after=routePointAt(cue.position+12,cue.segment) ?: return null
+        val incoming=center-before
+        if(incoming.dot(heading)>.8*incoming.length()*heading.length())return null
+        val otherVisit=index.nearest(center,within=max(7.0,accuracy)) {_,candidate ->
+            candidate.segment!=cue.segment || abs(candidate.along-cue.position)>25.0
+        }
+        if(otherVisit!=null)return null
+        val angle=signedTurn(heading,after-center,center)
+        if(abs(angle) !in 32.0..145.0)return null
+        val action=if(angle>0.0) CourseTurn.LEFT else CourseTurn.RIGHT
+        return cue.copy(name=action.spoken,id="rejoin-${cue.id}-${action.clip}",landmark=null) to distance
     }
 
     /** Choose a branch only after observed movement distinguishes separate visits to the same place. */
@@ -724,30 +1015,35 @@ internal class CourseNavigator(course:BikeCourse) {
         lastInput=timeMs
         if(lat !in -90.0..90.0 || lon !in -180.0..180.0 || accuracyM !in 0.0..40.0) {
             entryPoint=null
+            resetApproach()
             parallel.clear()
-            farSince=null;nearSince=null;finishSince=null;relocateSince=null
+            farSince=null;clearRejoinWindow();finishSince=null;relocateSince=null
             progress=if(lastGood?.let { timeMs-it>5_000 }==true) CourseProgress()
                 else progress.copy(nextCueName=null,nextCueM=null,nextCueId=null,rejoinPoint=null,landmark=null,
-                    confirmingRejoin=false,deviationFixMs=null,cuePoint=null)
+                    confirmingRejoin=false,deviationFixMs=null,cuePoint=null,rejoinApproach=false)
             return progress
         }
         if(lastGood?.let { timeMs-it>5_000 }==true) {
             entryPoint=null
+            resetApproach()
             parallel.clear()
-            farSince=null;nearSince=null;finishSince=null;relocateSince=null
+            farSince=null;clearRejoinWindow();finishSince=null;relocateSince=null
             if(progress.state==CourseState.OFF_ROUTE) progress=CourseProgress()
         }
         lastGood=timeMs
         val point=RoutePoint(lat,lon).earthPoint()
-        val near=if(progress.state==CourseState.OFF_ROUTE) (accuracyM*1.3).coerceIn(18.0,22.0)
+        val approach=if(awaitingRejoin)observeApproach(point,accuracyM,timeMs) else null
+        val near=if(awaitingRejoin) (accuracyM*1.3).coerceIn(18.0,22.0)
             else max(18.0,accuracyM*1.3)
         val far=max(40.0,accuracyM*2)
         val prior=anchor
+        if(awaitingRejoin && progress.state!=CourseState.OFF_ROUTE)
+            progress=CourseProgress(CourseState.OFF_ROUTE,prior?.let {length-it.along})
         val reach=if(lastOn==null)120.0 else (40+(timeMs-lastOn!!)*.025).coerceIn(40.0,1000.0)
         val local=prior?.let { index.nearest(point,it.along-reach,it.along+reach,it.along) }
         val closest=if(prior!=null && local!=null && local.distance<=min(8.0,accuracyM))local
             else index.nearest(point) ?: return progress
-        val hit=if(prior==null) {
+        var hit=if(prior==null) {
             if(closest.distance>near) {
                 approachedFromOutside=true
                 entryPoint=null
@@ -765,7 +1061,7 @@ internal class CourseNavigator(course:BikeCourse) {
             parallel.observe(closest,point,timeMs)
         } else {parallel.clear();false}
         if(hit.distance>near) {
-            nearSince=null;finishSince=null;relocateSince=null
+            clearRejoinWindow();finishSince=null;relocateSince=null
             if(closest.distance>=far) {
                 val since=farSince ?: timeMs
                 farSince=since
@@ -775,17 +1071,32 @@ internal class CourseNavigator(course:BikeCourse) {
                 farSince=null
                 if(tracksParallel)progress=CourseProgress(CourseState.OFF_ROUTE,prior?.let {length-it.along},closest.distance)
             }
-            val rejoin=if(progress.state!=CourseState.OFF_ROUTE)null else when {
+            if(progress.state==CourseState.OFF_ROUTE)awaitingRejoin=true
+            val rejoin=if(!awaitingRejoin)null else when {
                 local!=null && local.distance<=closest.distance+max(8.0,accuracyM) -> local
                 prior==null || abs(closest.along-prior.along)<=reach+120 -> closest
                 else -> null
             }
             progress=progress.copy(offRouteM=closest.distance,nextCueName=null,nextCueM=null,nextCueId=null,landmark=null,cuePoint=null,
-                rejoinPoint=rejoin?.position?.coordinates(),confirmingRejoin=false,
+                rejoinPoint=rejoin?.position?.coordinates(),confirmingRejoin=false,rejoinApproach=false,
                 deviationFixMs=timeMs.takeIf { progress.state==CourseState.OFF_ROUTE && (closest.distance>=far || tracksParallel) })
             return progress
         }
         farSince=null
+        var rejoinHeading:V3?=null
+        if(awaitingRejoin && prior!=null) {
+            val directed=rejoinMatch(point,accuracyM,timeMs,prior,reach)
+            if(directed==null) {
+                finishSince=null
+                val turn=approach?.let {approachTurn(hit,point,it,accuracyM)}
+                progress=progress.copy(offRouteM=closest.distance,rejoinPoint=null,confirmingRejoin=!wrongWayNearRoute,
+                    deviationFixMs=null,rejoinApproach=turn!=null,nextCueId=turn?.first?.id,nextCueName=turn?.first?.name,
+                    cuePoint=turn?.first?.point,nextCueM=turn?.second,landmark=null)
+                return progress
+            }
+            hit=directed.first
+            rejoinHeading=directed.second
+        }
         if(prior!=null && lastOn!=null && abs(hit.along-prior.along)>reach) {
             // Do not jump to a distant crossing or finish line on one apparently accurate GPS spike.
             val since=relocateSince?.takeIf { abs(relocateAt-hit.along)<=100 } ?: timeMs
@@ -794,17 +1105,17 @@ internal class CourseNavigator(course:BikeCourse) {
             if(timeMs-since<3000) {
                 finishSince=null
                 progress=progress.copy(nextCueName=null,nextCueM=null,nextCueId=null,landmark=null,cuePoint=null,
-                    confirmingRejoin=progress.state==CourseState.OFF_ROUTE,deviationFixMs=null)
+                    confirmingRejoin=progress.state==CourseState.OFF_ROUTE,deviationFixMs=null,rejoinApproach=false)
                 return progress
             }
         }
         relocateSince=null
-        if(progress.state==CourseState.OFF_ROUTE) {
-            val since=nearSince ?: timeMs
-            nearSince=since
-            if(timeMs-since<1500)return progress.copy(offRouteM=hit.distance,rejoinPoint=null,confirmingRejoin=true,deviationFixMs=null).also { progress=it }
+        if(rejoinHeading!=null) {
+            passedRejoinCue=passedTurn(hit,rejoinHeading)
+            awaitingRejoin=false
+            resetApproach()
         }
-        nearSince=null
+        clearRejoinWindow()
         anchor=hit
         lastOn=timeMs
         val remaining=(length-hit.along).coerceAtLeast(0.0)

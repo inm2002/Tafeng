@@ -26,6 +26,8 @@
         dragging:!preview, touchZoom:!preview, doubleClickZoom:!preview, scrollWheelZoom:!preview, keyboard:!preview});
     map.setView([30,110],4,{animate:false});
     map.attributionControl.setPrefix(false);
+    var camera=live?window.rideHeadingCamera(map,reducedMotion):null;
+    if(camera)window.setRideDirection=camera.set;
     window.adjustMapZoom=function(delta) {
         if(browsing===false || preview || !hostActive || delta!==1 && delta!==-1)return false;
         map.setZoom(map.getZoom()+delta,{animate:false});return true;
@@ -61,7 +63,7 @@
     var obscuredFraction=window.RoadViewport.fraction(query.get("obscured")), viewport, viewportKey="";
     var pendingInitialFit=!live, userMoved=false, pendingFocus=null;
     function updateViewport() {
-        var size=map.getSize();
+        var size=camera?camera.screenSize():map.getSize();
         viewport=window.RoadViewport.layout(size.x,size.y,obscuredFraction,preview);
         var key=[size.x,size.y,viewport.covered].join(":");
         if(key===viewportKey)return;
@@ -227,10 +229,17 @@
         return L.latLngBounds([b[1],b[0]+shift],[b[3],east+shift]);
     }
     function visibleBounds() {
+        if(camera){
+            var screen=camera.screenSize();
+            return L.latLngBounds([[0,0],[screen.x,0],[screen.x,screen.y],[0,screen.y]].map(function(p){
+                return map.containerPointToLatLng(camera.fromScreen(p));
+            }));
+        }
         var size=map.getSize(),height=viewport.visible || size.y;
         return L.latLngBounds(map.containerPointToLatLng([0,0]),map.containerPointToLatLng([size.x,height]));
     }
     function offlineFocus() {
+        if(camera){var pos=map.getCenter();return follow && last?last:[pos.lat,pos.lng];}
         var size=map.getSize(),center=map.containerPointToLatLng([size.x/2,(viewport.visible || size.y)/2]);
         return live && follow && last ? last : [center.lat,center.lng];
     }
@@ -474,6 +483,7 @@
         } else setLayer(true);
     };
     function fit() {
+        if(camera)camera.fit();
         map.invalidateSize({animate:false,pan:false});
         updateViewport();
         var extent=L.latLngBounds([]);
@@ -500,6 +510,7 @@
     }
     function followState(value) {
         follow=value; id("follow").classList.toggle("active",value); id("follow").setAttribute("aria-pressed",String(value));
+        if(camera)camera.follow(value);
     }
     var pendingRideCenter=false;
     function centerRider(zoom){
@@ -534,13 +545,18 @@
     // A pinch or explicit zoom before delayed route data arrives also owns the view.
     id("map").addEventListener("touchstart",takeCamera,{passive:true});
     id("map").addEventListener("pointerdown",takeCamera,{passive:true});
+    if(camera){
+        id("map").addEventListener("pointerdown",camera.input,{passive:true});
+        window.addEventListener("pointerup",camera.release,{passive:true});
+        window.addEventListener("pointercancel",camera.release,{passive:true});
+    }
     id("map").addEventListener("keydown",takeCamera);
     map.on("zoomstart",function(){zooming=true;if(!pendingInitialFit)userMoved=true;});
     map.on("zoomend",function(){
         zooming=false;
         if(fitAfterZoom){fitAfterZoom=false;requestAnimationFrame(fit);}
     });
-    window.addEventListener("resize",function(){ map.invalidateSize({animate:false,pan:false});updateViewport();initialFit();drawLayerIcon(); });
+    window.addEventListener("resize",function(){ if(camera)camera.resize();map.invalidateSize({animate:false,pan:false});updateViewport();initialFit();drawLayerIcon(); });
     function marker(point,end) {
         return L.marker(point,{interactive:false,keyboard:false,title:end?"终点":"起点",
             icon:L.divIcon({className:"route-pin "+(end?"finish":"start"),iconSize:[24,24],
@@ -719,6 +735,7 @@
     function fitRecorded(){
         if(!recordedOverview || !initialized || !bounds.isValid() || viewport.hidden || !hostActive)return;
         followState(false);userMoved=true;
+        if(camera)camera.fit();
         map.fitBounds(bounds,{paddingTopLeft:viewport.topLeft,paddingBottomRight:viewport.bottomRight,maxZoom:17,animate:false});
         recordedOverview=false;
     }
@@ -799,6 +816,7 @@
     var time=0, row=0, priorTime=0, segment=null, strokes, tail=[], fetching=false, timer, lastUpdate=0, hostActive=true, liveReady=false;
     window.setHostActive=function(value) {
         hostActive=!!value;
+        if(camera)camera.active(hostActive && !document.hidden);
         if(policy)policy.active(hostActive);
         if(!hostActive) clearTimeout(timer);
         else {
@@ -827,6 +845,7 @@
             if(last)lng+=360*Math.round((last[1]-lng)/360);
             var p=[r[3],lng];
             var cut=segment!==r[2] || time-priorTime>5000 || time<priorTime;
+            if(camera)camera.fix(p,time,cut);
             if(cut) { flush(); strokes=null;tail=[]; }
             if(!last || cut || last[0]!==p[0] || last[1]!==p[1]) {
                 // Completed chunks retain their projected geometry while new fixes arrive.
@@ -853,12 +872,13 @@
                     updateFitAvailable();
                     startPin=marker(first,false);
                     endPin=L.marker(last,{interactive:false,icon:L.divIcon({className:"rider-dot",html:"<span></span>",iconSize:[34,34],iconAnchor:[17,17]})}).addTo(map);
+                    camera.mark();
                     initialized=true;
                     fitRecorded();
                 } else if(batch.length) {
                     endPin.setLatLng(last);
-                    var position=map.latLngToContainerPoint(last), size=map.getSize();
-                    if(follow && (position.x<size.x*.34 || position.x>size.x*.66 || position.y<viewport.visible*.34 || position.y>viewport.visible*.66))centerVisible(last,map.getZoom());
+                    var position=map.latLngToContainerPoint(last).subtract(map.getSize().divideBy(2)), size=camera.screenSize();
+                    if(follow && Math.hypot(position.x,position.y)>Math.min(size.x,size.y)*.16)centerVisible(last,map.getZoom());
                 }
             var fresh=time-priorTime<=5000 && Date.now()-lastUpdate<=5500;
                 var dot=endPin.getElement();if(dot)dot.classList.toggle("stale",!fresh);
@@ -900,7 +920,7 @@
             if(initialPack && !userMoved)map.setView(packBounds(initialPack,map.getCenter().lng).getCenter(),
                 Math.max(initialPack.min,Math.min(13,initialPack.max)),{animate:false});
             setLayer(false);liveReady=true;refresh();
-            document.addEventListener("visibilitychange",function(){if(!document.hidden && hostActive) refresh(); else clearTimeout(timer);});
+            document.addEventListener("visibilitychange",function(){camera.active(!document.hidden && hostActive);if(!document.hidden && hostActive) refresh(); else clearTimeout(timer);});
         } else if(terrainLibrary || mode==="terrain-select")setLayer(false);
         else loadRoute();
     });

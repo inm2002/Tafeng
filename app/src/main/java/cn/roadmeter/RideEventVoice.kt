@@ -21,6 +21,8 @@ internal class RideEventQueue {
 
     fun clear() { pending.clear(); lastDisconnect.clear() }
 
+    fun hasPendingStart(now:Long) = pending.any { it.event==RideVoiceEvent.Start && now-it.time in 0..12_000 }
+
     fun offer(event: RideVoiceEvent, now: Long, address: String? = null, enabled: Boolean = true) {
         if (event == RideVoiceEvent.Start) clear()
         if (event == RideVoiceEvent.Pause || event == RideVoiceEvent.Resume) {

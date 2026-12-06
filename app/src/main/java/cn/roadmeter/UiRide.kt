@@ -91,9 +91,10 @@ internal val instrumentMuted = Color(0xFFC0CBBD)
     val tracking=selectedCourse!=null && l.state=="recording" && progress.state==CourseState.ON_ROUTE
     val cueDistance=progress.nextCueM
     val inRange=cueDistance!=null && cueDistance<=advanceCueMeters(l.recordedSpeedKmh)
-    val upcoming=tracking && inRange
+    val canShowCues=selectedCourse!=null && l.state=="recording" && progress.hasTurnGuidance
+    val upcoming=canShowCues && inRange
     val prompt by e.course.turnPrompt.collectAsState()
-    val activePrompt=prompt?.takeIf { tracking && it.cueId==progress.nextCueId && display.turns.shows(it.stage) }
+    val activePrompt=prompt?.takeIf { canShowCues && it.cueId==progress.nextCueId && display.turns.shows(it.stage) }
     val now=android.os.SystemClock.elapsedRealtime()
     var showTurn by remember(activePrompt) { mutableStateOf(activePrompt!=null && now<activePrompt.untilMs) }
     LaunchedEffect(activePrompt) {
@@ -133,7 +134,7 @@ internal val instrumentMuted = Color(0xFFC0CBBD)
         }
     }
     LaunchedEffect(segment) {if(segment!=null){delay(3500);segment=null}}
-    val urgent = (offRoute && deviation == null) || (upcoming &&
+    val urgent = (offRoute && deviation == null && hint == null) || (upcoming &&
         (progress.maneuver == null || display.turns == TurnPopup.OFF))
     RideDashboard(l,p.getInt("ftp",0),e.ble.powerStatus,e.ble.hrStatus,e::pause,e::resume,e::lap,e::finish,
         startingPage=remember(l.rideId){initialRidePage(p)}, overview=remember(l.rideId){overviewFields(p)},
