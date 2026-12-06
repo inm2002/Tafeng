@@ -148,33 +148,109 @@ function renderPackages() {
       body.append(element('p',details.join(' · '),'hint'),
         element('p',item.previewKind === 'recorded' ? '录制的完整样句' : '包内实际片段组合的播报'), audio);
       const group = element('details'), fields = element('div','','pair'), metric = element('select'), value = element('input');
-      for (const [id,title] of Object.entries({power:'功率（瓦）',heart_rate:'心率（次/分钟）',distance:'距离（公里）',speed:'均速（公里/小时）',cadence:'踏频（转/分钟）'})) metric.add(new Option(title,id));
-      const alerts = {'cadence.low':'踏频偏低','cadence.high':'踏频偏高','power.battery_low':'功率计电量低','heart_rate.battery_low':'心率设备电量低'};
-      for (const [id,title] of Object.entries(alerts)) metric.add(new Option(title,id));
+      const readings = {power:'功率（瓦）',heart_rate:'心率（次/分钟）',distance:'距离（公里）',speed:'均速（公里/小时）',cadence:'踏频（转/分钟）',duration:'骑行时长（分钟）'};
+      const examples = {power:150,heart_rate:140,distance:5,speed:25,cadence:80,duration:10};
+      function choices(title, options) {
+        const section = element('optgroup'); section.label = title;
+        for (const [id,caption] of Object.entries(options)) section.append(new Option(caption,id));
+        metric.append(section);
+      }
+      choices('里程播报',readings);
+      choices('骑行状态',{'ride.started':'开始骑行','ride.paused':'暂停骑行','ride.resumed':'继续骑行','ride.finished':'结束骑行',lap:'计圈'});
+      choices('设备断开',{'power.disconnected':'功率计断开','heart_rate.disconnected':'心率设备断开'});
+      choices('个人赛段',{'segment.start':'赛段开始','segment.finish':'赛段完成','segment.interrupted':'赛段计时中断'});
+      choices('踏频提醒',{'cadence.low':'踏频偏低','cadence.high':'踏频偏高'});
+      choices('设备电量',{'power.battery_low':'功率计电量低','heart_rate.battery_low':'心率设备电量低'});
+      const turns={'nav.straight':'直行','nav.left':'左转','nav.right':'右转','nav.bend_left':'沿路左弯','nav.bend_right':'沿路右弯',
+        'nav.sharp_left':'向左急转','nav.sharp_right':'向右急转',
+        'nav.uturn':'掉头','nav.fork_left':'岔路靠左','nav.fork_right':'岔路靠右','nav.roundabout':'进入环岛',
+        'nav.roundabout_numbered':'进入环岛并选择出口','nav.exit_roundabout':'驶出环岛'};
+      choices('路书导航',{'nav.joined':'首次进入路线',...turns,'nav.offroute':'已偏离路线','nav.further':'提醒返回原路线','nav.rejoin':'回到路线','nav.arrived':'到达终点'});
       const label=element('label','播报内容'), number=element('label','数值');
+      const transcript=element('p','','hint');
+      transcript.setAttribute('aria-live','polite');
+      let promptList, pending=false, selection=0;
       label.append(metric);number.append(value);
-      value.type='number';value.min='0';value.max='9999';value.step='0.1';value.value='147';
-      metric.onchange = () => { number.hidden = metric.value in alerts; };
-      fields.append(label,number);
+      value.type='number';value.max='9999';
+      const exitLabel=element('label','第几个出口'), exitNumber=document.createElement('input');
+      exitNumber.type='number';exitNumber.min='1';exitNumber.max='30';exitNumber.step='1';exitNumber.value='3';exitLabel.append(exitNumber);
+      metric.onchange = () => {
+        const turn = metric.value in turns;
+        exitLabel.hidden = metric.value !== 'nav.roundabout_numbered';
+        const duration = metric.value === 'duration';
+        number.hidden = !(metric.value in readings) && !turn;
+        number.firstChild.textContent = turn ? '距路口（米，可留空）' : duration ? '时长（整分钟）' : '数值';
+        value.step = turn || duration ? '1' : '0.1';
+        value.min = turn ? '1' : '0';
+        value.required = metric.value in readings;
+        value.value = turn ? '80' : String(examples[metric.value] ?? '');
+        selection++;
+        refreshText();
+      };
+      fields.append(label,number,exitLabel);
       const trySample = catalogButton('试听这条播报', async () => {
-        trySample.disabled=true;
+        if (!number.hidden && !value.reportValidity()) return;
+        if (!exitLabel.hidden && (!exitNumber.value || !exitNumber.reportValidity())) return;
+        const choice=exitLabel.hidden ? metric.value : 'nav.roundabout_'+exitNumber.value, amount=value.value,
+          caption=exitLabel.hidden ? metric.selectedOptions[0].textContent : '环岛第'+exitNumber.value+'个出口';
+        const reading=choice in readings;
+        const request=selection;
+        pending=true;trySample.disabled=true;
         $('catalog-status').textContent='正在组合播报…';
         try {
           const response=await fetch('/api/package-sample',{method:'POST',headers:{'Content-Type':'application/json','X-Tafeng-Token':token},
-            body:JSON.stringify(metric.value in alerts ? {key:item.key,event:metric.value} : {key:item.key,metric:metric.value,value:value.value})});
+            body:JSON.stringify(reading ? {key:item.key,metric:choice,value:amount} : {key:item.key,event:choice,value:amount})});
           if (!response.ok) throw Error((await response.json()).error || '无法组合这条读数。');
           const wav=await response.blob();
-          if (!audio.isConnected) return;
+          if (!audio.isConnected || request!==selection) return;
           if (customSampleUrl) URL.revokeObjectURL(customSampleUrl);
           customSampleUrl=URL.createObjectURL(wav);
           audio.src=customSampleUrl;
           await audio.play();
-          $('catalog-status').textContent=metric.selectedOptions[0].textContent + (metric.value in alerts ? '' : ' · ' + value.value);
-        } catch (error) {if (audio.isConnected) $('catalog-status').textContent=error.message;}
-        finally {trySample.disabled=false;}
+          if (audio.isConnected && request===selection) $('catalog-status').textContent=caption + (reading ? ' · ' + amount : '');
+        } catch (error) {if (audio.isConnected && request===selection) $('catalog-status').textContent=error.message;}
+        finally {
+          pending=false;
+          if (audio.isConnected && request!==selection) $('catalog-status').textContent='';
+          refreshText();
+        }
       });
-      group.append(element('summary','试听读数或骑行提醒'),fields,trySample);
+      function refreshText() {
+        if (!promptList) return;
+        const {coverage,texts}=promptList;
+        const event=exitLabel.hidden ? metric.value : 'nav.roundabout_'+exitNumber.value;
+        const reading=event in readings;
+        const covered=reading ? coverage.metrics.includes(event) : coverage.events.includes(event);
+        trySample.disabled=pending || !covered;
+        const amount=value.value;
+        const phrase=reading ? texts['phrase.'+event+'.'+amount.replace('.','_')] :
+          texts['phrase.'+event+'.'+amount];
+        const action=texts['event.'+event];
+        const ahead=amount && (event in turns || event.startsWith('nav.roundabout_'));
+        const distance=texts['phrase.nav.ahead.'+amount];
+        transcript.textContent=!covered ? '当前版本未收录这项播报。' :
+          phrase || (reading ? '按输入的读数组合包内录音。' :
+            ahead ? (distance && action ? distance+' · '+action : '按距离组合包内录音。') : action || '');
+      }
+      metric.onchange();
+      value.oninput=exitNumber.oninput=()=>{selection++;refreshText();};
+      group.append(element('summary','试听读数或骑行提醒'),fields,transcript,trySample);
       body.append(group);
+      fetch(base+'prompts').then(response=>{
+        if (!response.ok) throw Error();
+        return response.json();
+      }).then(prompts=>{
+        if (!audio.isConnected) return;
+        promptList=prompts;
+        for (const option of metric.options) {
+          const id=option.value;
+          const covered=id in readings ? prompts.coverage.metrics.includes(id) :
+            id==='nav.roundabout_numbered' ? prompts.coverage.events.some(e=>/^nav\.roundabout_\d+$/.test(e)) :
+            prompts.coverage.events.includes(id);
+          if (!covered) option.textContent+='（未收录）';
+        }
+        refreshText();
+      }).catch(()=>{ if(audio.isConnected) transcript.textContent='暂时无法读取包内台词。'; });
       audio.play().catch(() => {});
     });
     buttons.append(preview, downloadLink(base + 'download'), catalogOptions('package',item.key,item.name,item.archived));

@@ -2,9 +2,13 @@ package cn.roadmeter
 
 import android.content.SharedPreferences
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -13,58 +17,47 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 internal enum class SettingsArea(val title:String) {
-    Ride("骑行与显示"),
+    Layout("码表布局"),
+    Ftp("功能阈值功率"),
+    Ride("屏幕与显示"),
     Voice("语音播报"),
-    Rider("骑手与训练"),
-    Map("地图与环境"),
-    Support("手机与帮助"),
+    Navigation("导航与赛段弹窗"),
     About("关于踏风")
 }
 
-@Composable internal fun Settings(p:SharedPreferences,onGnss:()->Unit,onMaps:()->Unit,onProfile:()->Unit,
-    onWeather:()->Unit,onDiagnostics:()->Unit,onDemo:()->Unit,onBattery:()->Unit,onCapabilities:()->Unit,onFocus:()->Unit,onCourses:(()->Unit)?=null) {
-    var area by rememberSaveable { mutableStateOf<SettingsArea?>(null) }
-    var weatherSettings by rememberSaveable { mutableStateOf(false) }
-    val pageStates=rememberSaveableStateHolder()
-    val current=area
-    val depth = when { weatherSettings -> 2; current != null -> 1; else -> 0 }
-    BackHandler(enabled = current != null && !weatherSettings) { area = null }
-    Box(Modifier.fillMaxSize().pageEntrance(if (weatherSettings) "weather" else current, depth)) {
+@Composable internal fun Settings(p:SharedPreferences,current:SettingsArea?,changeArea:(SettingsArea?)->Unit,onMaps:()->Unit,onCourses:()->Unit,onProfile:()->Unit,
+    onDiagnostics:()->Unit,debugEnabled:Boolean,onBattery:()->Unit,onCapabilities:()->Unit,onFocus:()->Unit) {
+    val pageStates = rememberSaveableStateHolder()
+    BackHandler(enabled = current != null) { changeArea(null) }
+    Box(Modifier.fillMaxSize().pageEntrance(current, if (current == null) 0 else 1)) {
         when {
-            weatherSettings -> WeatherSettingsScreen { weatherSettings = false }
-            current == null -> pageStates.SaveableStateProvider("index") {
-                SettingsIndex(p,onProfile,onMaps,onCourses,onWeather,onDiagnostics,onBattery) { area = it }
+            current == null || current == SettingsArea.Ftp -> pageStates.SaveableStateProvider("index") {
+                SettingsIndex(p, onProfile, onMaps, onCourses, onDiagnostics,
+                    onBattery, onCapabilities, debugEnabled) { changeArea(it) }
             }
-            current == SettingsArea.About -> AboutScreen { area = null }
+            current == SettingsArea.Layout -> DashboardLayoutEditor(p,onSaved={changeArea(null)},close={changeArea(null)})
+            current == SettingsArea.About -> AboutScreen { changeArea(null) }
             else -> key(current) {
-                SettingsFrame(current.title, { area = null }) {
+                SettingsFrame(current.title, { changeArea(null) }) {
                     Page {
                         when(current) {
                             SettingsArea.Ride -> RideDisplaySettings(p,onFocus)
                             SettingsArea.Voice -> VoiceSettings(p)
-                            SettingsArea.Rider -> RiderSettings(p,onProfile)
-                            SettingsArea.Map -> MapSettings(p,onMaps,onGnss,onWeather,onCourses) {weatherSettings=true}
-                            SettingsArea.Support -> Panel {
-                                SettingLink("手机能力与权限","CPU、GPU、NPU 与骑行传感器",onCapabilities)
-                                HorizontalDivider(color=rc.line)
-                                SettingLink("电量分析","查看骑行耗电，估算可用时长",onBattery)
-                                HorizontalDivider(color=rc.line)
-                                SettingLink("问题反馈","标记问题、导出诊断文件",onDiagnostics)
-                                HorizontalDivider(color=rc.line)
-                                SettingLink("查看示例活动","体验一次骑行的路线与分析",onDemo)
-                            }
-                            SettingsArea.About -> Unit
+                            SettingsArea.Navigation -> NavigationDisplaySettings(p)
+                            SettingsArea.Layout, SettingsArea.Ftp, SettingsArea.About -> Unit
                         }
                     }
                 }
             }
         }
+        if (current==SettingsArea.Ftp) FtpEditor(p) { changeArea(null) }
     }
 }
 
@@ -78,6 +71,27 @@ internal enum class SettingsArea(val title:String) {
 
 @Composable internal fun SettingsHeader(title:String,back:()->Unit) = SettingsHeader(title,back,null)
 
+/** Keep the filters in reach while leaving enough room for the list, including above the keyboard. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable internal fun SettingsFilteredList(modifier:Modifier=Modifier, contentPadding:PaddingValues,
+    state:androidx.compose.foundation.lazy.LazyListState=androidx.compose.foundation.lazy.rememberLazyListState(),
+    filters:@Composable ColumnScope.()->Unit, content:LazyListScope.()->Unit) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val pinFilters=maxHeight >= 360.dp * LocalDensity.current.fontScale.coerceAtLeast(1f) && maxWidth >= 260.dp
+        val filterBar:@Composable LazyItemScope.()->Unit = {
+            Column(Modifier.fillMaxWidth().background(rc.bg)) {
+                filters()
+                HorizontalDivider(color=rc.line)
+            }
+        }
+        LazyColumn(Modifier.fillMaxSize(),state=state,contentPadding=contentPadding,verticalArrangement=Arrangement.spacedBy(2.dp)) {
+            if(pinFilters) stickyHeader(key="settings-filter-bar",content=filterBar)
+            else item(key="settings-filter-bar",content=filterBar)
+            content()
+        }
+    }
+}
+
 @Composable private fun SettingsHeader(title:String,back:()->Unit,action:(@Composable ()->Unit)?) {
     Row(Modifier.fillMaxWidth().background(rc.surface).heightIn(min=56.dp)
         .padding(start=4.dp,end=16.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -90,11 +104,8 @@ internal enum class SettingsArea(val title:String) {
 
 @Composable private fun RideDisplaySettings(p:SharedPreferences,onFocus:()->Unit) {
     var keep by remember {mutableStateOf(p.getBoolean("keepScreen",true))}
-    var auto by remember {mutableStateOf(p.getBoolean("autoPause",false))}
     var theme by remember {mutableStateOf(p.getString("theme","system"))}
     Panel {
-        DashboardLayoutSettings(p)
-        HorizontalDivider(color=rc.line)
         Text("显示主题",color=rc.ink,fontWeight=FontWeight.SemiBold)
         val keys=listOf("system","light","dark")
         Choices(listOf("跟随系统","日间","夜间"),keys.indexOf(theme),{
@@ -106,44 +117,7 @@ internal enum class SettingsArea(val title:String) {
             keep=it;p.edit().putBoolean("keepScreen",it).apply()
         }
         HorizontalDivider(color=rc.line)
-        Toggle("自动暂停","停车时暂停计时，起步后自动恢复",auto) {
-            auto=it;p.edit().putBoolean("autoPause",it).apply()
-        }
-        HorizontalDivider(color=rc.line)
         SettingLink("骑行免打扰","查看码表时减少通知打扰",onFocus)
-    }
-}
-
-@Composable private fun RiderSettings(p:SharedPreferences,onProfile:()->Unit) {
-    var ftp by remember {mutableIntStateOf(p.getInt("ftp",0))}
-    var editFtp by rememberSaveable {mutableStateOf(false)}
-    Panel {
-        SettingLink("骑手与车辆","体重、装备与骑行姿势",onProfile)
-        HorizontalDivider(color=rc.line)
-        SettingLink("功能阈值功率（FTP）",if(ftp>0) "$ftp W" else "设置 FTP 以查看功率分区",{editFtp=true})
-    }
-    if(editFtp) FtpEditor(p) { ftp=p.getInt("ftp",0);editFtp=false }
-}
-
-@Composable private fun MapSettings(p:SharedPreferences,onMaps:()->Unit,onGnss:()->Unit,onWeather:()->Unit,onCourses:(()->Unit)?,weatherSettings:()->Unit) {
-    val sources=rememberMapSources(p)
-    Panel {
-        if(onCourses!=null) {
-            SettingLink("我的路书","导入、预览和导出骑行路线",onCourses,RoadIcon.Route)
-            HorizontalDivider(color=rc.line)
-        }
-        SettingLink("离线地图","按地区下载，或导入手机里的地图",onMaps)
-        HorizontalDivider(color=rc.line)
-        Toggle("只使用离线底图","开启后使用已下载的区域，关闭时恢复上次使用的在线地图",sources.offlineOnly) {enabled->
-            updateMapSources(p) { it.copy(offlineOnly=enabled) }
-        }
-    }
-    Panel {
-        SettingLink("卫星状态","查看当前位置的信号与定位精度",onGnss)
-        HorizontalDivider(color=rc.line)
-        SettingLink("天气与环境","气温、风向风速和气压",onWeather)
-        HorizontalDivider(color=rc.line)
-        SettingLink("天气数据源","和风天气、更新间隔和请求额度",weatherSettings)
     }
 }
 

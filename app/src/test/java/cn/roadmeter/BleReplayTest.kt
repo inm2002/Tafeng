@@ -104,6 +104,32 @@ class BleReplayTest {
         return link
     }
 
+    @Test fun onlyUnexpectedLossAfterSubscriptionDuringARideSignalsDisconnection() {
+        val lost = mutableListOf<Pair<String, String>>()
+        ble.unexpectedDisconnect = { role, address -> lost.add(role to address) }
+        ble.select("power", powerMac)
+        platform.last("power").apply { ready(); events.disconnected() }
+        ble.start()
+        ble.select("hr", heartMac)
+        platform.last("hr").events.disconnected()
+        platform.advance(1_100)
+        val hr = platform.last("hr")
+        hr.ready()
+        hr.events.disconnected()
+        hr.events.disconnected()
+        assertTrue(ble.stillDisconnected("hr", heartMac))
+        val power = platform.last("power")
+        power.ready()
+        ble.forget("power")
+        power.events.disconnected()
+        ble.select("power", powerMac)
+        val last = platform.last("power")
+        last.ready()
+        ble.stop()
+        last.events.disconnected()
+        assertEquals(listOf("hr" to heartMac), lost)
+    }
+
     @Test fun numericMeterIdentificationAndConfirmedCalibration() {
         val link = connectedMeter(battery = true)
         assertEquals(listOf("Maker","VendorId","Model","Firmware","Feature","readBattery"), link.commands.takeLast(6))

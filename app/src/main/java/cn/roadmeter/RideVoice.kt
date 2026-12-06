@@ -29,9 +29,9 @@ internal class DistanceAnnouncements {
         lastBucket=bucket
         return buildString {
             append("已骑行${bucket*interval}公里。")
-            live.rideAvgSpeedKmh?.let { append("均速${it.roundToInt()}公里每小时。") }
+            live.rideAvgSpeedKmh?.let { append("平均时速${it.roundToInt()}公里。") }
             live.power3s?.let { append("功率${it}瓦。") }
-            live.hr?.let { append("心率${it}。") }
+            live.hr?.let { append("心率每分钟${it}次。") }
         }
     }
 }
@@ -59,6 +59,7 @@ internal class SystemRideVoice(context: Context,private val source:String="previ
     private var initTimeout:Runnable?=null
     private val pending=mutableListOf<(VoiceCatalog)->Unit>()
     private var catalog=VoiceCatalog()
+    val hasLocalNavigationVoice get()="zh" in catalog.localLanguages
     private var engineVoices=emptyMap<String,Voice>()
     private var closed=false
     private val speechGate=VoiceRequestGate()
@@ -125,7 +126,7 @@ internal class SystemRideVoice(context: Context,private val source:String="previ
                     if(errorCode==TextToSpeech.ERROR_NETWORK_TIMEOUT) "timeout" else "engine_unavailable") }
             })
             initialized=true
-            VoiceCatalog(engineId,engineLabel,voices)
+            VoiceCatalog(engineId,engineLabel,voices,localLanguages=engineVoices.values.filter { !it.isNetworkConnectionRequired && TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features.orEmpty() }.map { it.locale.language }.toSet())
         }.getOrElse {
             runCatching { engine?.shutdown() };tts=null;engineVoices=emptyMap();initialized=false
             VoiceCatalog(error="语音引擎未能启动，可在系统设置中检查或重试。")
@@ -161,14 +162,14 @@ internal class SystemRideVoice(context: Context,private val source:String="previ
     }
 
     fun say(text:String,feedback:(String)->Unit={},onPlayback:(VoicePlayback)->Unit={},parentRequestId:String?=null,
-            packLocale:String?=null,navigation:Boolean=false) {
+            packLocale:String?=null,navigation:Boolean=false,log:DiagnosticSink=Diagnostics.get(app).voiceRequestSink()) {
         if(closed)return
         checkDefaultEngine()
         stop()
         val token=speechGate.next()
         val requestedAt=android.os.SystemClock.elapsedRealtime()
         failureReason="engine_unavailable"
-        trace=telemetry.begin("system",source,text.length,voiceId=voicePreferences(settings).name,parentRequestId=parentRequestId)
+        trace=telemetry.begin("system",source,text.length,voiceId=voicePreferences(settings).name,parentRequestId=parentRequestId,sink=log)
         trace?.stage(if(!initialized) "load_start" else "model_reused")
         this.feedback=feedback;playback=onPlayback
         onPlayback(VoicePlayback.Preparing)
@@ -180,16 +181,16 @@ internal class SystemRideVoice(context: Context,private val source:String="previ
             trace?.stage("load_end")
             val target=packLocale?.let(java.util.Locale::forLanguageTag)?.takeIf {it.language!="zh"}
             val localized=target?.let { VoicePackComposer.systemText(text,it.toLanguageTag()) }
-            val voiceLocale=if(navigation)java.util.Locale.SIMPLIFIED_CHINESE else target.takeIf {localized!=null}
             val preferred=if(navigation)voicePreferences(settings).name else null
-            val localVoice=if(voiceLocale==null)null else engineVoices.values
-                .filter { it.locale.language==voiceLocale.language && !it.isNetworkConnectionRequired &&
+            fun activateOffline(locale:java.util.Locale):Boolean = engineVoices.values
+                .filter { it.locale.language==locale.language && !it.isNetworkConnectionRequired &&
                     TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features.orEmpty() }
-                .sortedWith(compareByDescending<Voice> {it.name==preferred}.thenByDescending {it.locale.country==voiceLocale.country}
+                .sortedWith(compareByDescending<Voice> {it.name==preferred}.thenByDescending {it.locale.country==locale.country}
                     .thenByDescending {it.quality}.thenBy {it.name})
-                .firstOrNull()
-            val localizedReady=localVoice!=null && applyVoice(localVoice)
-            if(result.error!=null || !localizedReady && (navigation || !applyVoice())) {
+                .any {applyVoice(it)}
+            val localizedReady=target!=null && localized!=null && activateOffline(target)
+            val ready=localizedReady || if(navigation)activateOffline(java.util.Locale.SIMPLIFIED_CHINESE) else applyVoice()
+            if(result.error!=null || !ready) {
                 feedback(result.error ?: "暂无可用的中文声线，请选择已安装的声音，或在系统设置中添加。")
                 finishPlayback(VoicePlayback.Failed);return@loadCatalog
             }
@@ -201,7 +202,11 @@ internal class SystemRideVoice(context: Context,private val source:String="previ
             }
             ownsFocus=true
             val id="ride-$token";utterance=id
-            val spoken=if(localizedReady && localized!=null) localized else ChineseVoiceText.forSynthesis(text)
+            val spoken=when {
+                localizedReady && localized!=null -> localized
+                navigation -> ChineseVoiceText.forNavigation(text)
+                else -> ChineseVoiceText.forSynthesis(text)
+            }
             val status=runCatching { tts?.speak(spoken,TextToSpeech.QUEUE_FLUSH,null,id) }.getOrNull()
             if(status!=TextToSpeech.SUCCESS) {
                 failureReason="playback_failed"
@@ -302,6 +307,15 @@ internal class RideVoice(context:Context,private val source:String="preview") {
         val (backend,id)=RideVoiceSelection.active(prefs)
         sayUsing(backend,id,text,feedback,onPlayback)
     }
+    fun sayRideEvent(event: RideVoiceEvent, onPlayback: (VoicePlayback) -> Unit = {}) {
+        val log = Diagnostics.get(app).voiceRequestSink()
+        log.event("voice", "ride_event", mapOf("event" to event.clip))
+        val (backend,id) = RideVoiceSelection.active(prefs)
+        sayUsing(backend,id,event.phrase,{},onPlayback = { state ->
+            log.event("voice", "ride_event_playback", mapOf("event" to event.clip, "outcome" to state.name))
+            onPlayback(state)
+        },log=log)
+    }
     fun saySystemPreview(text:String,feedback:(String)->Unit={},onPlayback:(VoicePlayback)->Unit={}) {
         sayUsing("system",null,text,feedback,onPlayback)
     }
@@ -309,28 +323,44 @@ internal class RideVoice(context:Context,private val source:String="preview") {
     fun sayPack(packId:String,text:String=VOICE_PACK_PREVIEW,feedback:(String)->Unit={},onPlayback:(VoicePlayback)->Unit={}) {
         sayUsing("pack",packId,text,feedback,onPlayback,packPreview=true)
     }
-    fun prepareNavigation() {system.prepare {}}
-    fun sayNavigation(text:String,feedback:(String)->Unit) {
+    fun auditionFeature(packId:String?,text:String,navigation:Boolean,feedback:(String)->Unit,onPlayback:(VoicePlayback)->Unit) {
+        sayUsing(if(packId==null) "system" else "pack",packId,text,feedback,onPlayback,
+            navigation=navigation,allowFallback=true)
+    }
+    fun prepareNavigation() {
+        if(RideVoiceSelection.active(prefs).first=="pack") system.loadCatalog {}
+        prepare {}
+    }
+    fun sayNavigation(text:String,onPlayback:(VoicePlayback)->Unit={},feedback:(String)->Unit) {
         if(closed)return
-        stop()
-        system.say(text,feedback=feedback,navigation=true)
+        val (backend, id) = RideVoiceSelection.active(prefs)
+        sayUsing(backend, id, text, feedback, onPlayback, navigation = true)
     }
     private fun sayUsing(backend:String,voiceId:String?,text:String,feedback:(String)->Unit,onPlayback:(VoicePlayback)->Unit,
-        packPreview:Boolean=false) {
+        packPreview:Boolean=false,navigation:Boolean=false,allowFallback:Boolean=false,log:DiagnosticSink=Diagnostics.get(app).voiceRequestSink()) {
         if(closed)return
         stop()
-        if(source=="ride")pendingMilestoneVoice=backend to voiceId
-        if(backend!="pack") {system.say(text,feedback,onPlayback);return}
+        if(source=="ride" && !navigation)pendingMilestoneVoice=backend to voiceId
+        val packText=when {
+            backend!="pack" -> null
+            !navigation || VoicePackComposer.supportsNavigationText(text) -> text
+            !system.hasLocalNavigationVoice -> VoicePackComposer.namedTurnWithoutRoad(text)
+            else -> null
+        }
+        if (packText==null) {
+            system.say(text, feedback, onPlayback, navigation=navigation, log=log)
+            return
+        }
         val token=++generation;callback=onPlayback
         onPlayback(VoicePlayback.Preparing)
         job=scope.launch {
             val request=telemetry.begin(backend,source,text.length,
                 "tafeng.voicepack.v1",
-                voiceId)
+                voiceId,sink=log)
             trace=request
             val output=File(app.cacheDir,"voice-play-${UUID.randomUUID()}.wav")
             fun unavailable(reason:String,notice:String,locale:String?=null) {
-                val riding=source=="ride"
+                val riding=source=="ride" || navigation || allowFallback
                 request.finish(if(riding)"fallback" else "failed",reason)
                 if(token!=generation || closed)return
                 trace=null;callback=null
@@ -338,7 +368,7 @@ internal class RideVoice(context:Context,private val source:String="preview") {
                     system.say(text,feedback={detail ->
                         val switch="$notice，本次使用系统声音"
                         feedback(if(detail.isEmpty())switch else "$switch。$detail")
-                    },onPlayback=onPlayback,parentRequestId=request.requestId,packLocale=locale)
+                    },onPlayback=onPlayback,parentRequestId=request.requestId,packLocale=locale,navigation=navigation,log=log)
                 } else {
                     feedback(notice)
                     onPlayback(VoicePlayback.Failed)
@@ -347,7 +377,7 @@ internal class RideVoice(context:Context,private val source:String="preview") {
             try {
                 request.stage("load_start")
                 val result=withTimeout(if(source=="ride") 3_000L else 15_000L) {
-                    packs.render(requireNotNull(voiceId),text,output,preview=packPreview)
+                    packs.render(requireNotNull(voiceId),packText,output,preview=packPreview)
                 }
                 ensureActive();if(token!=generation)return@launch
                 request.stage("load_end",mapOf("packBytes" to result.packBytes,"clipCount" to result.clipCount))

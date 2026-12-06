@@ -32,6 +32,7 @@ function navigate(next) {
     if (selected) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   }
+  window.scrollTo(0, 0);
   if (next === 'library') loadProjects();
   if (next === 'packages') loadPackages();
 }
@@ -44,7 +45,7 @@ function controls() {
   document.querySelector('[data-view=task]').disabled = !state.projectId;
   $('form-fields').disabled = pending;
   $('create').disabled = !ready || !reference || !$('name').value.trim() || uploading || busy || pending;
-  $('create').textContent = busy ? '当前项目制作中' : '制作试听';
+  $('create').textContent = busy ? '当前项目制作中' : '生成样音';
   $('resume').disabled = $('build').disabled = !ready || pending || busy;
   $('cancel').disabled = !connected || pending;
   $('clip-use').disabled = !file || !connected || uploading || pending;
@@ -223,7 +224,6 @@ async function action(path, data = {}) {
     if (pollPromise) await pollPromise;
     await poll();
     navigate('task');
-    window.scrollTo(0, 0);
   } catch (err) { notice('error', err.message); }
   finally { pending = false; controls(); }
 }
@@ -237,14 +237,33 @@ $('setup').onsubmit = event => {
 for (const id of ['cancel','resume','build']) $(id).onclick = () => action(id, {projectId:state.projectId});
 $('redo-pace').onclick = () => action('pace',{projectId:state.projectId,pace:$('trial-pace').value});
 
+const audition = $('audition');
+function refreshAuditionButton() {
+  const row = $('trial').querySelector('.sample[aria-current]');
+  if (!row) return;
+  const button = row.querySelector('button');
+  const verb = audition.paused ? '播放' : '暂停';
+  button.textContent = verb;
+  button.setAttribute('aria-label', verb + ' ' + row.querySelector('p').textContent);
+}
+for (const event of ['play', 'pause', 'ended']) audition.addEventListener(event, refreshAuditionButton);
 async function listen(url, caption, row = null) {
   const audio = $('audition');
   const src = new URL(url, location.origin);
   if (src.origin !== location.origin || !src.pathname.startsWith('/file/')) return;
-  $('primary-samples').querySelectorAll('[aria-current]').forEach(e => e.removeAttribute('aria-current'));
-  $('detail-samples').querySelectorAll('[aria-current]').forEach(e => e.removeAttribute('aria-current'));
+  if (audio.src === src.href && !audio.paused) {
+    audio.pause();
+    return;
+  }
+  const previous = $('trial').querySelector('.sample[aria-current]');
+  if (previous) {
+    previous.removeAttribute('aria-current');
+    const button = previous.querySelector('button');
+    button.textContent = '播放';
+    button.setAttribute('aria-label', '播放 ' + previous.querySelector('p').textContent);
+  }
   if (row) row.setAttribute('aria-current','true');
-  audio.src = src.href;
+  if (audio.src !== src.href) audio.src = src.href;
   $('audition-box').hidden = false;
   $('audition-caption').textContent = caption;
   try { await audio.play(); }
@@ -295,9 +314,9 @@ function renderProjects() {
     button.dataset.id = p.projectId;
     button.className = 'secondary';
     button.textContent = p.status === 'completed' ? '查看成品' : p.status === 'trial_ready' ? '查看试听' : '打开项目';
-    button.setAttribute('aria-label', button.textContent + ' · ' + p.name);
     const busyElsewhere = active.has(state.status) && p.projectId !== state.projectId;
     button.textContent = p.archived || busyElsewhere ? '查看项目' : button.textContent;
+    button.setAttribute('aria-label', button.textContent + ' · ' + p.name);
     button.onclick = () => p.archived || busyElsewhere || p.status === 'completed' ? showProject(p)
       : p.projectId === state.projectId ? navigate('task') : action('open', {projectId:p.projectId});
     info.append(name, label);
@@ -331,7 +350,8 @@ function shortTime(seconds) {
 function renderState(s) {
   const busy = active.has(s.status);
   const ready = s.engineReady && s.ffmpegReady;
-  $('engine').textContent = ready ? '本机工作室已连接' : '制作环境需配置';
+  $('engine').dataset.status = ready ? 'ready' : 'attention';
+  $('engine').textContent = ready ? '本机引擎就绪' : '制作环境需配置';
   notice('connection', ready ? '' : [s.engineReady ? '' : s.engineIssue || '本地合成引擎尚未准备好。', s.ffmpegReady ? '' : '缺少 FFmpeg，请查看使用说明。'].filter(Boolean).join(' '));
   $('task-name').textContent = s.name || '当前制作';
   const readyResult = s.status === 'trial_ready' || s.status === 'completed';
@@ -385,6 +405,7 @@ async function fetchState() {
     }
   } catch {
     connected = false;
+    $('engine').dataset.status = 'attention';
     $('engine').textContent = '工作室已断开';
     notice('connection', '无法连接本机工作室。请重新运行启动文件，页面会自动恢复连接。');
     controls();

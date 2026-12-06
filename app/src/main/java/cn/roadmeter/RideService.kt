@@ -32,12 +32,13 @@ class RideService : Service() {
     private val announcements=DistanceAnnouncementsV2()
     private val directions=CourseAnnouncements()
     private var navSpeaking=false
+    private var milestoneSpeaking=false
     private var preparedCourse:String?=null
     private var displayedGuidance:Pair<CourseState,String?>?=null
     private val settings by lazy { getSharedPreferences("settings",MODE_PRIVATE) }
-    private val cadenceAlerts = CadenceAlerts()
-    private val batteryAlerts = BatteryAlerts()
+    private val sensorAlerts = RideSensorAlerts()
     private var voice:RideVoice?=null
+    private val takeSpeaker: () -> RideVoice? = { voice.also { voice = null } }
     private val update: ()->Unit = {
         if(started) {
             val state=engine.live.state
@@ -52,41 +53,71 @@ class RideService : Service() {
                 speaker.prepareNavigation()
             }
             preparedCourse=courseId
+            if (lastState.isNotEmpty() && (state == "recording") != (lastState == "recording")) {
+                voice?.stop(); navSpeaking=false; milestoneSpeaking=false
+            }
             if(navSpeaking && (!navEnabled || state!="recording")) {voice?.stop();navSpeaking=false}
-            if(!navSpeaking && interval==0 && lastVoiceInterval!=0) voice?.stop()
+            if(milestoneSpeaking && interval==0 && lastVoiceInterval!=0) {voice?.stop();milestoneSpeaking=false}
             lastVoiceInterval=interval
-            val message=announcements.next(engine.live,interval)
-            val direction=directions.next(guidance.selected.value?.entry?.id,guidance.progress.value,engine.live.speedKmh,
-                state=="recording",navEnabled)
+            val message=announcements.next(engine.live,interval,settings.getBoolean(MILESTONE_CADENCE,false),
+                settings.getBoolean(MILESTONE_DURATION,false))
+            val direction=directions.next(guidance.selected.value?.entry?.id,guidance.progress.value,engine.live.recordedSpeedKmh,
+                state=="recording",navEnabled,rideId=engine.live.rideId)
             val recording = state == "recording"
             val target = if (recording && settings.getBoolean("cadenceAlertEnabled", false))
                 settings.getInt("cadenceAlertLow", 70)..settings.getInt("cadenceAlertHigh", 95) else null
-            val cadenceAlert = cadenceAlerts.update(engine.live.cadence, engine.live.cadencePacketMs, target)
             val limit = settings.getInt("peripheralBatteryLimit", 20)
-            val lowDevice = if (recording) listOf("power", "hr").firstOrNull { role ->
-                batteryAlerts.pending(engine.ble.selectedAddress(role), engine.ble.batteryPercent(role), limit)
-            } else null
-            val alert = when (lowDevice) {
-                "power" -> RideAlert.PowerBattery
-                "hr" -> RideAlert.HeartBattery
-                else -> cadenceAlert
-            }
+            val obsoleteAlert = sensorAlerts.update(engine.live.rideId, recording,
+                engine.ble.selectedAddress("power"), engine.ble.batteryPercent("power"),
+                engine.ble.selectedAddress("hr"), engine.ble.batteryPercent("hr"), limit,
+                engine.live.cadence, engine.live.cadencePacketMs, target)
+            if (obsoleteAlert) voice?.stop()
+            val segment=guidance.segments.nextVoice(now,
+                recording && settings.getBoolean("segmentVoiceEnabled",true) && !guidance.externalGuidance,
+                direction==null && voice?.isBusy!=true)
+            val event = if (engine.live.rideId != null && state in setOf("recording","paused","autoPaused") &&
+                direction == null && segment == null && voice?.isBusy != true)
+                engine.voiceEvents.next(now, { settings.getBoolean(it.setting, true) }, engine.ble::stillDisconnected) else null
+            val alertAttempt = if (direction == null && segment == null && event == null && voice?.isBusy != true)
+                sensorAlerts.next(now) else null
             if(direction!=null) {
+                milestoneSpeaking=false
                 val speaker=voice ?: RideVoice(this,"ride").also { voice=it }
-                speaker.sayNavigation(direction) {message->guidance.voiceStatus.value=message}
+                val progress=guidance.progress.value
+                engine.diagnostics.event("navigation","announcement",mapOf("state" to progress.state.name,"offRouteM" to progress.offRouteM))
+                speaker.sayNavigation(direction,onPlayback={outcome->
+                    engine.diagnostics.event("navigation","playback",mapOf("state" to progress.state.name,"outcome" to outcome.toString()))
+                }) {message->guidance.voiceStatus.value=message}
                 navSpeaking=true
-            } else if(alert != null && voice?.isBusy != true) {
+            } else if(segment!=null) {
+                milestoneSpeaking=false
+                val speaker=voice ?: RideVoice(this,"ride").also { voice=it }
+                navSpeaking=false
+                engine.diagnostics.event("segment","announcement",mapOf("event" to segment.event.clip))
+                speaker.sayNavigation(segment.event.phrase,onPlayback={state ->
+                    engine.diagnostics.event("segment","playback",mapOf("event" to segment.event.clip,"outcome" to state.toString()))
+                }) { guidance.voiceStatus.value=it }
+            } else if(event != null) {
+                val speaker=voice ?: RideVoice(this,"ride").also { voice=it }
+                navSpeaking=false;milestoneSpeaking=false
+                speaker.sayRideEvent(event)
+            } else if(alertAttempt != null) {
+                milestoneSpeaking=false
                 val speaker = voice ?: RideVoice(this,"ride").also { voice=it }
                 navSpeaking = false
-                if (lowDevice == null) cadenceAlerts.delivered()
-                else engine.ble.selectedAddress(lowDevice)?.let(batteryAlerts::delivered)
-                Diagnostics.get(this).event("voice", "sensor_alert", mapOf("event" to alert.event))
-                speaker.say(alert.phrase)
+                val alert = alertAttempt.condition.alert
+                val log = engine.diagnostics.voiceRequestSink()
+                log.event("voice", "sensor_alert", mapOf("event" to alert.event))
+                speaker.say(alert.phrase, onPlayback = { outcome ->
+                    sensorAlerts.playback(alertAttempt, outcome, SystemClock.elapsedRealtime())
+                    if (outcome == VoicePlayback.Finished || outcome == VoicePlayback.Stopped || outcome == VoicePlayback.Failed)
+                        log.event("voice", "sensor_alert_playback", mapOf("event" to alert.event, "outcome" to outcome.name))
+                })
             } else if(message!=null && !guidance.externalGuidance) {
                 val speaker=voice ?: RideVoice(this,"ride").also { voice=it }
-                if(!speaker.isBusy) {navSpeaking=false;speaker.say(message)}
+                if(!speaker.isBusy) {navSpeaking=false;milestoneSpeaking=true;speaker.say(message)}
                 else Diagnostics.get(this).event("voice","milestone_skipped_busy",mapOf("intervalMeters" to interval))
-            } else if(state!=lastState && state!="recording") voice?.stop()
+            }
             updateLock(state,now)
             val guidanceKey=guidance.progress.value.takeIf {guidance.selected.value!=null}?.let {it.state to it.nextCueId}
             if(state in setOf("recording","paused","autoPaused") &&
@@ -102,6 +133,7 @@ class RideService : Service() {
         Diagnostics.get(this).event("service","created")
         manager.createNotificationChannel(NotificationChannel("ride","骑行记录",NotificationManager.IMPORTANCE_LOW))
         engine.addListener(update)
+        engine.takeServiceSpeaker = takeSpeaker
     }
     override fun onBind(intent:Intent?): IBinder?=null
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
@@ -163,6 +195,7 @@ class RideService : Service() {
     override fun onDestroy() {
         Diagnostics.get(this).event("service","destroyed")
         started=false; engine.removeListener(update)
+        if(engine.takeServiceSpeaker === takeSpeaker) engine.takeServiceSpeaker = null
         focus.syncRide(false)
         voice?.close();voice=null
         if(lock.isHeld) lock.release()

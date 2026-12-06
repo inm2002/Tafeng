@@ -9,9 +9,28 @@ https://openfreemap.org/
 https://openmaptiles.org/
 https://www.naturalearthdata.com/about/terms-of-use/
 
-杭州西湖离线地图
+自行车路线规划
 
-踏风团队使用 OpenFreeMap 的 OpenMapTiles 矢量瓦片自行绘制道路、水系、绿地和地名，制作了 212 张栅格图像。制图署名为「踏风 · jin inm、Codex」，地图图像采用 CC BY 4.0。基础数据署名为「OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors」，其中 OpenStreetMap 数据采用 ODbL 1.0。应用附带的 west-lake.mbtiles 为西湖局部的 WebP 瓦片，数据快照为 20261101_080013_pt。导入的其他地图包按各自的元数据署名。
+在线沿路规划由 FOSSGIS e.V. 运营的 OSRM 服务提供，路网数据 © OpenStreetMap contributors，采用 ODbL 1.0。踏风将待规划路段的两个端点发送至该服务，服务方会将请求记录在日志中。道路通行信息可通过 OpenStreetMap 纠正。
+https://routing.openstreetmap.de/about.html
+https://www.openstreetmap.org/fixthemap
+https://www.openstreetmap.org/copyright
+
+沿线高程与地形阴影
+
+高程来自 Mapzen Terrain Tiles，由 AWS Open Data 托管。踏风按骑手选择下载沿线图块，在手机上插值得到海拔剖面，并根据地表梯度绘制阴影。各地区高程数据分别适用原提供方的许可。以下列出 Mapzen 数据集的来源署名。
+
+ArcticDEM 使用 DigitalGlobe, Inc. 影像制作，获美国国家科学基金会项目 1043681、1559691、1542736 资助。
+澳大利亚 © Commonwealth of Australia (Geoscience Australia) 2017。奥地利 © offene Daten Österreichs，Digitale Geländemodell (DGM) Österreich。加拿大数据按 Open Government Licence – Canada 授权。
+欧洲 EU-DEM 图层使用欧盟资助的 Copernicus 数据与信息。全球 ETOPO1 由美国国家海洋和大气管理局 NOAA 提供。墨西哥使用 INEGI 的 2016 年 Continental relief 数据。
+新西兰 © 2011 Crown copyright，权利归 Land Information New Zealand 与新西兰政府，保留所有权利。挪威 © Kartverket。英国 © Environment Agency 2015，保留版权及数据库权利。
+美国 3DEP（原 NED）、全球 GMTED2010 与 SRTM 高程数据由美国地质调查局 USGS 提供。
+https://registry.opendata.aws/terrain-tiles/
+https://github.com/tilezen/joerd/blob/master/docs/attribution.md
+
+旧版杭州西湖离线地图
+
+此署名适用于从旧版本保留下来的地图文件。制图：踏风 · jin inm、Codex，图像许可 CC BY 4.0。基础数据：OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors，OpenStreetMap 数据采用 ODbL 1.0。其他地图包按各自的元数据署名。
 https://creativecommons.org/licenses/by/4.0/
 https://openfreemap.org/tos/
 
@@ -23,6 +42,8 @@ https://github.com/openmaptiles/positron-gl-style
 https://github.com/CartoDB/CartoDB-basemaps
 https://creativecommons.org/licenses/by/3.0/
 https://creativecommons.org/licenses/by/4.0/
+
+码表布局预览使用杭州茅家埠至龙井的部分公开骑行路线，由 FOSSGIS / OSRM 规划。路线数据 © OpenStreetMap contributors，采用 ODbL 1.0。
 
 骑行地图由 CyclOSM 绘制，瓦片由 OpenStreetMap France 托管。基础街道地图使用 OpenStreetMap 标准瓦片。两种在线栅格底图均使用 © OpenStreetMap contributors 数据。
 https://www.cyclosm.org/
@@ -56,3 +77,36 @@ https://open-meteo.com/en/terms
 https://www.qweather.com/
 https://dev.qweather.com/docs/terms/attribution/
 https://github.com/komoot/photon
+
+离线地图地区推荐使用 Natural Earth 1:50m 公有领域边界数据，仅供选择下载包。
+https://www.naturalearthdata.com/about/terms-of-use/
+
+版本说明排版
+
+Markwon 4.6.2 采用 Apache License 2.0。CommonMark Java 0.13.0 及其 GitHub 风格表格、删除线扩展采用以下许可。
+https://github.com/noties/Markwon
+https://github.com/commonmark/commonmark-java
+
+Copyright (c) 2015-2016, Atlassian Pty Ltd
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

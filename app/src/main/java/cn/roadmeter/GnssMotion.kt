@@ -49,13 +49,15 @@ internal class GnssMotion<T>(private val meters: (T,T) -> Double) {
         suspect=null; last=fix
         val speed=reported(fix)
         val oldSpeed=reported(prior)
+        val resolvedDoppler=speed?.takeIf {fix.speedErrorMps!=null && it>max(2.0/3.6,fix.speedErrorMps)
+            && (it+(oldSpeed ?: 0.0))*.5*dt<=chord+fix.accuracyM+prior.accuracyM}
         // When the provider gives a resolved Doppler speed, integrate it across this short interval.
         // The combined position uncertainties bound how far that integration can depart from the fixes.
-        if(speed!=null && fix.speedErrorMps!=null && speed>max(2.0/3.6,fix.speedErrorMps) && oldSpeed!=null) {
-            val travel=(oldSpeed+speed)*0.5*dt
+        if(resolvedDoppler!=null && oldSpeed!=null) {
+            val travel=(oldSpeed+resolvedDoppler)*0.5*dt
             if(travel<=chord+fix.accuracyM+prior.accuracyM) {
-                anchor=fix; beyondAccuracy=false; resolvedMps=speed; positionalMotion=false
-                return Motion(travel,speed)
+                anchor=fix; beyondAccuracy=false; resolvedMps=resolvedDoppler; positionalMotion=false
+                return Motion(travel,resolvedDoppler)
             }
         }
         val base=anchor ?: prior
@@ -67,7 +69,7 @@ internal class GnssMotion<T>(private val meters: (T,T) -> Double) {
                 // Slow one-second steps can be below GNSS precision; credit the resolved chord once.
                 val estimate=net/span
                 anchor=fix; beyondAccuracy=false; resolvedMps=estimate; positionalMotion=true
-                return Motion(net,speed?.takeIf { it>0 && fix.speedErrorMps==null } ?: estimate)
+                return Motion(net,resolvedDoppler ?: speed?.takeIf { it>0 && fix.speedErrorMps==null } ?: estimate)
             }
             beyondAccuracy=true
         } else beyondAccuracy=false
@@ -79,6 +81,7 @@ internal class GnssMotion<T>(private val meters: (T,T) -> Double) {
             if(net<=uncertainty/2) anchor=fix
         }
         val plausibleSpeed=when {
+            resolvedDoppler!=null ->resolvedDoppler
             speed==0.0 && !beyondAccuracy && !positionalMotion -> 0.0
             speed!=null && speed>0 && fix.speedErrorMps==null && (beyondAccuracy || resolvedMps!=null) -> speed
             stationary -> 0.0

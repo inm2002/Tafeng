@@ -15,7 +15,7 @@ internal fun chartBounds(metric: TrainingMetric, low: Double, high: Double): Cha
     val minimumSpan = when (metric) {
         TrainingMetric.ALTITUDE, TrainingMetric.SPEED -> 10.0
         TrainingMetric.GRADE -> 4.0
-        TrainingMetric.POWER, TrainingMetric.RESISTANCE_POWER -> 50.0
+        TrainingMetric.POWER, TrainingMetric.RESISTANCE_POWER, TrainingMetric.CYCLING_ESTIMATE -> 50.0
         TrainingMetric.HEART, TrainingMetric.CADENCE -> 20.0
         TrainingMetric.PRESSURE, TrainingMetric.WEATHER_PRESSURE -> 6.0
         TrainingMetric.TEMPERATURE -> 4.0

@@ -20,10 +20,16 @@ macOS 或 Linux 将命令开头的 `.\gradlew.bat` 换成 `./gradlew`。手机�
 | 轨迹、采样、分圈、活动存储 | `app/src/main/java/cn/roadmeter/Store.kt` |
 | 功率和心率报文、曲柄事件 | `Ble.kt`、`BleMeasurements.kt`，与 `Store.kt` 同目录 |
 | 轨迹回放、曲线与区间分析 | 同目录下的 `RouteReplay.kt`、`TrainingAnalysis.kt` 和 `UiComparison*.kt` |
-| 地图页和本地底图 | `app/src/main/assets/map/` |
+| 一级导航、返回路径和底栏 | `MainTabNavigation.kt`、`Ui.kt` |
+| 骑行路网规划与共用导航提示 | `BicycleRouting.kt`、`CourseNavigator.kt`、`UiCourses.kt` |
+| 离线高程、坡段和海拔剖面 | `TerrainElevationStore.kt`、`TerrainElevation.kt`、`UiCourseTerrain.kt` |
+| 地图图层、手势与底图来源切换 | `UiMapLayers.kt`、`RideMap.kt`、`app/src/main/assets/map/map-policy.js` |
+| 地区包下载、导入、覆盖范围与重叠区域用图 | `UiOfflineMaps.kt`、`OfflineMaps.kt` |
 | 模拟外设、电脑语音工具 | `sensor-sim/`、`tools/voicepack/` |
 
 ## 提交前检查
+
+改动图层时，从路线详情切换一次在线样式，再到历史地图和码表核对当前选项。这些入口共用 `MapLayerPicker`。底图切换的浏览器回归在 `app/src/test/js/ride-map.cjs`。验收时可沿同一条路线跨出地图包边界，依次测试在线优先、离线优先、网络中断和恢复。在「沿途离线地图」下载高程后，切换底图仍应能查看同一份海拔剖面。
 
 ```powershell
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug :sensor-sim:testDebugUnitTest
@@ -44,5 +50,7 @@ py -3.11 -m unittest discover -s tools/voicepack -p "test_*.py"
 ```
 
 默认产物为 `app/build/outputs/apk/release/app-release-unsigned.apk`。自行分发需要签名。覆盖安装还需要与手机上已有版本的签名一致。
+
+沿路绘制使用 FOSSGIS 的公共骑行路由服务。公开分发时，项目网站及应用商店条目需要给出可联系的维护邮箱。规模或用途改变时应重新核对服务条款。[路由服务使用条件](https://github.com/fossgis/fossgis-webseite/blob/master/content/arbeitsgruppen/osm-server/nutzungsbedingungen.md#general-rules)
 
 [踏风首页](../README.md) · [骑行手册](riding.md) · [语音工作室](../tools/voicepack/README.md)

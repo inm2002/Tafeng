@@ -19,8 +19,32 @@ class DiagnosticsTest {
     }
     private fun text(snapshot: DiagnosticSnapshot) = snapshot.files.joinToString("") { it.readText() }
 
+    @Test fun ordinaryVoiceRequestsKeepOutcomesWithoutCollectingPerformance() = withRoot { root ->
+        recorder(root).use { log ->
+            val sink=log.voiceRequestSink()
+            var resourceReads=0
+            fun play() {
+                val trace=VoiceTrace(sink,{100L},{resourceReads++; emptyMap()},"system","ride",8,null,null)
+                trace.stage("first_audio")
+                trace.finish("completed")
+            }
+            play()
+            assertEquals(0,resourceReads)
+            log.detailed=true
+            play()
+            assertEquals(2,resourceReads)
+            log.detailed=false
+            play()
+            assertEquals(2,resourceReads)
+            val rows=log.snapshot(File(root,"snapshot")).files.flatMap { it.readLines() }
+            assertEquals(3,rows.count { it.contains("\"action\":\"result\"") })
+            assertEquals(1,rows.count { it.contains("\"action\":\"first_audio\"") })
+        }
+    }
+
     @Test fun voiceComparisonAndPlaybackSurviveTheExportFieldLimit() = withRoot { root ->
         recorder(root).use { log ->
+            log.detailed=true
             val trace=VoiceTrace(log,{100L},{emptyMap()},"custom","preview",28,"zipvoice",null)
             val metrics=voiceNumberKeys.associateWith { 12L } + mapOf(
                 "executionProvider" to "cpu","accelerationDecision" to "cpu4_enabled","threads" to 4L,
@@ -108,7 +132,7 @@ class DiagnosticsTest {
     @Test fun normalModeSummarizesRoutineReadingsByRideAndKeepsAnomaliesAndDetailedPackets() = withRoot { root ->
         val now = AtomicLong(0L)
         DiagnosticRecorder(File(root, "logs"), now::get, now::get).use { log ->
-            assertFalse(log.captureRawPackets)
+            assertFalse(log.captureDetails)
             log.setRide(40L)
             repeat(32) {
                 now.set(it * 1000L)

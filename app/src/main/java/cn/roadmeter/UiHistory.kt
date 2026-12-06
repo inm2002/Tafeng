@@ -40,7 +40,7 @@ import kotlinx.coroutines.withContext
                     Caption("km",12,rc.green,Modifier.padding(bottom=3.dp),bold=true)
                 } else Caption("距离未记录",15,rc.muted)
             }
-            Label("计时 "+clockText(r.movingSec)+(r.avgPower?.let { "   ·   均功率 "+decimal(it,0)+" W" } ?: ""))
+            Label("计时 "+clockText(r.movingSec)+(r.avgPower?.let { "   ·   平均实测功率 "+decimal(it,0)+" W" } ?: ""))
         }
         RoadChevron(rc.muted,Modifier.size(20.dp).rotate(-90f))
     }
@@ -111,7 +111,7 @@ import kotlinx.coroutines.withContext
             }
         }) {Text(if(savingTitle)"保存中…" else "保存")}},dismissButton={TextButton(enabled=!savingTitle,onClick={renaming=false}) {Text("取消")}})
     if (remove) AlertDialog(onDismissRequest = { if (!removing) remove = false },
-        title = { Text("删除这次骑行？") }, text = { Text(error ?: "路线、分圈和传感器样本将从手机移除。") },
+        title = { Text("删除这次骑行？") }, text = { Text(error ?: "将删除本次骑行的轨迹、分圈和传感器记录。") },
         confirmButton = { TextButton(enabled = !removing, onClick = {
             removing = true
             scope.launch {
@@ -129,44 +129,126 @@ import kotlinx.coroutines.withContext
     val ride = data.ride
     val context=androidx.compose.ui.platform.LocalContext.current
     val courseScope=rememberCoroutineScope()
+    var phaseEdits by remember(ride.id) { mutableIntStateOf(0) }
+    val segments=rememberHistorySegments(data,phaseEdits)
     val hasCourse=remember(data.route){data.route.any {it.size>1}}
     val courseTitle=ride.title?.trim()?.takeIf {it.isNotEmpty()} ?: dateText(ride.startMs,"yyyy-MM-dd HH-mm")+" 骑行"
-    fun recordedCourse()=BikeCourse(courseTitle.take(256),data.route.filter {it.size>1}.map { segment->
-        segment.map {RoutePoint(it.lat,it.gpsLongitude())}
-    })
+    val mapRevision by OfflineMaps.get(context).catalogRevision.collectAsState()
+    val historyCourse=remember(data,courseTitle,mapRevision) {
+        lazy { derivedRecordedCourse(context,courseTitle,data.samples,data.pauses) }
+    }
+    fun recordedCourse() = historyCourse.value
     val exportGpx=rememberCourseExporter {recordedCourse()}
+    val shareCourse=rememberCourseShare(courseTitle) {recordedCourse()}
     var savingCourse by remember(ride.id){mutableStateOf(false)}
-    var showReplay by rememberSaveable(ride.id) { mutableStateOf(false) }
+    fun storeCourse() {
+        if(savingCourse)return
+        savingCourse=true
+        courseScope.launch {
+            try {withContext(Dispatchers.IO){CourseLibrary(context).save(recordedCourse())};android.widget.Toast.makeText(context,"已存入我的路书",android.widget.Toast.LENGTH_SHORT).show()}
+            catch(e:Exception){if(e is kotlinx.coroutines.CancellationException)throw e;android.widget.Toast.makeText(context,"路书未保存，请检查存储空间",android.widget.Toast.LENGTH_LONG).show()}
+            finally {savingCourse=false}
+        }
+    }
+    var segmentView by rememberSaveable(ride.id) { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var createSegment by rememberSaveable(ride.id) { mutableStateOf(false) }
+    val reports = rememberSaveableStateHolder()
+    if (createSegment) {
+        HistorySegmentEditor(courseTitle, data.samples, data.pauses, Engine.get(context).course.segments,
+            prepared={recordedCourse()}) { createSegment = false }
+        return
+    }
+    val header: @Composable () -> Unit = {
+        Row(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { RoadSymbol(RoadIcon.ChevronLeft,contentDescription="返回骑行历史") }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Caption(rideDisplayTitle(ride), 17, rc.ink, bold = true)
+                Caption(dateText(ride.startMs,"M月d日 EEE  HH:mm"), 12, rc.muted)
+            }
+            if(segmentView) {
+                if(hasCourse) IconButton(onClick = { createSegment = true }) {
+                    RoadSymbol(RoadIcon.Plus, rc.green, contentDescription = "从本次骑行截取赛段")
+                } else Spacer(Modifier.width(48.dp))
+            } else Box {
+                IconButton(onClick = { menu = true }) { RoadSymbol(RoadIcon.More,rc.muted,contentDescription="更多骑行操作") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    if(onRename!=null)DropdownMenuItem(text = { Text("修改名称") }, onClick = {menu=false;onRename()})
+                    DropdownMenuItem(text = { Text("导出骑行 FIT") }, onClick = { menu = false; onExport() })
+                    if(hasCourse) {
+                        DropdownMenuItem(enabled=!savingCourse,text={Text("存为我的路书")},onClick={
+                            menu=false
+                            storeCourse()
+                        })
+                        DropdownMenuItem(text={Text("导出 GPX 文件")},onClick={menu=false;exportGpx(courseTitle)})
+                        DropdownMenuItem(text={Text("分享 GPX 路书")},onClick={menu=false;shareCourse()})
+                    }
+                    DropdownMenuItem(text = { Text("删除骑行") }, onClick = { menu = false; onRemove() })
+                }
+            }
+        }
+        RoadSectionTabs(listOf("全程数据", "赛段数据"), if (segmentView) 1 else 0) { segmentView = it == 1 }
+    }
+    if (segmentView) reports.SaveableStateProvider("segments") {
+        SegmentHistory(data, segments, header)
+    } else reports.SaveableStateProvider("entireRide") {
+        HistoryReport(data, header, phases = segments?.phases.orEmpty(), batterySamples = batterySamples,
+            initialData = initialTab == 1, onWarmupChanged = { phaseEdits++ })
+    }
+}
+
+/** Both history tabs render this same map, draggable sheet and set of recorded metrics. */
+@Composable internal fun HistoryReport(
+    data: TrainingReview,
+    header: @Composable () -> Unit,
+    attempts: HistoryAttemptSelection? = null,
+    selectAttempt: (HistoryAttempt) -> Unit = {},
+    phases: List<HistoryPhase> = emptyList(),
+    batterySamples: List<BatterySample> = emptyList(),
+    initialData: Boolean = false,
+    onWarmupChanged: (() -> Unit)? = null
+) {
+    val ride = data.ride
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var editingRange by rememberSaveable { mutableStateOf(false) }
+    var showReplay by rememberSaveable(ride.id) { mutableStateOf(false) }
     var focusFrom by rememberSaveable(ride.id) { mutableLongStateOf(0L) }
     var focusTo by rememberSaveable(ride.id) { mutableLongStateOf(data.endSec) }
     var focusName by rememberSaveable(ride.id) { mutableStateOf("") }
     var focusLap by rememberSaveable(ride.id) { mutableStateOf<Int?>(null) }
+    var wallFrom by rememberSaveable(ride.id) { mutableStateOf<Long?>(null) }
+    var wallUntil by rememberSaveable(ride.id) { mutableStateOf<Long?>(null) }
     var focusPower by rememberSaveable(ride.id) { mutableStateOf(false) }
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = if (initialTab == 1 && data.metrics.isNotEmpty()) 1 else 0)
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = if (initialData && data.metrics.isNotEmpty()) 1 else 0)
     val detailStates=rememberSaveableStateHolder()
     var trainingExpanded by rememberSaveable(ride.id) {mutableStateOf(false)}
     var lapsExpanded by rememberSaveable(ride.id) {mutableStateOf(false)}
     var comparedMetrics by rememberSaveable(ride.id) { mutableStateOf(
-        listOf(TrainingMetric.POWER,TrainingMetric.HEART,TrainingMetric.SPEED,TrainingMetric.ALTITUDE)
+        listOfNotNull(TrainingMetric.POWER.takeIf {it in data.metrics} ?: data.powerEstimate?.metric,
+            TrainingMetric.HEART,TrainingMetric.SPEED,TrainingMetric.ALTITUDE)
             .filter {it in data.metrics}.take(2).ifEmpty {data.metrics.take(2)}.map {it.name}) }
     val analysisCache=remember(data.ride.id,data.samples) { ReportTraceCache(data.samples) }
-    val reportMetrics = remember(data.metrics) {data.metrics.filterNot {it.isEnvironment}}
     val environmentMetrics = remember(data.metrics) {data.metrics.filter {it.isEnvironment}}
     val hasPower=TrainingMetric.POWER in data.metrics
     val hasHeart=TrainingMetric.HEART in data.metrics
-    val coreMetrics=remember(data.metrics) {listOf(TrainingMetric.SPEED,TrainingMetric.POWER,TrainingMetric.HEART,
+    val coreMetrics=remember(data.metrics) {listOfNotNull(TrainingMetric.SPEED,TrainingMetric.POWER,data.powerEstimate?.metric,TrainingMetric.HEART,
         TrainingMetric.CADENCE,TrainingMetric.ALTITUDE,TrainingMetric.GRADE).filter {it in data.metrics}}
     val hasWeather = remember(data.samples) {
         data.samples.any { it.windSpeedMps != null || it.windFromDegrees != null || it.weatherCode != null }
     }
-    val focusedSamples = remember(data, focusLap, focusFrom, focusTo) {
+    val focusedSamples = remember(data, focusLap, focusFrom, focusTo, wallFrom, wallUntil) {
+        if(wallFrom!=null && wallUntil!=null) return@remember data.samples.filter {it.timeMs >= wallFrom!! && it.timeMs < wallUntil!!}
         val lap = focusLap?.let { number -> data.laps.firstOrNull { it.lap.number == number } }
         analysisSamplesInRange(data.samples, focusFrom, focusTo, lap)
+    }
+    if (editingRange) {
+        HistorySegmentEditor(rideDisplayTitle(ride), focusedSamples, data.pauses, Engine.get(context).course.segments) { editingRange = false }
+        return
     }
     fun focus(label: String, from: Long, to: Long, lapNumber: Int? = null, showPowerFirst: Boolean = false) {
         focusFrom = from.coerceIn(0, data.endSec)
         focusTo = to.coerceIn(focusFrom, data.endSec)
+        wallFrom=null; wallUntil=null
         focusName = label
         focusLap = lapNumber
         focusPower = showPowerFirst
@@ -176,48 +258,19 @@ import kotlinx.coroutines.withContext
     val openComparison=LocalComparisonFullscreenOpen.current
     BackHandler(focusName.isNotEmpty() && !showReplay) { focusName="" }
     AnimatedContent(targetState=focusName,transitionSpec={hierarchyMotion(targetState.isNotEmpty())},label="骑行分析层级") { analysis ->
-    detailStates.SaveableStateProvider(if(analysis.isEmpty()) "overview" else "analysis") {
-    if(analysis.isNotEmpty()) key(analysis,focusFrom,focusTo,focusLap) {
-        AnalysisDetail(data,focusedSamples,analysis,focusFrom,focusTo,analysisCache,reportMetrics,
+    detailStates.SaveableStateProvider(if(analysis.isEmpty()) "overview" else "analysis-$analysis") {
+    if(analysis.isNotEmpty()) key(analysis,focusLap) {
+        AnalysisDetail(data,focusedSamples,analysis,focusFrom,focusTo,analysisCache,coreMetrics,
             environmentMetrics,hasWeather,focusPower,comparedMetrics,{comparedMetrics=it},
-            openRange={from,to->focus("时段分析",from,to)}) {focusName=""}
+            onWarmupChanged=onWarmupChanged,saveSegment={editingRange=true},openRange={from,to->focus("时段分析",from,to)}) {focusName=""}
     }
     else Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { RoadSymbol(RoadIcon.ChevronLeft,contentDescription="返回骑行历史") }
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Caption(rideDisplayTitle(ride), 17, rc.ink, bold = true)
-                Caption(dateText(ride.startMs,"M月d日 EEE  HH:mm"), 12, rc.muted)
-            }
-            Box {
-                IconButton(onClick = { menu = true }) { RoadSymbol(RoadIcon.More,rc.muted,contentDescription="更多骑行操作") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    if(onRename!=null)DropdownMenuItem(text = { Text("修改名称") }, onClick = {menu=false;onRename()})
-                    DropdownMenuItem(text = { Text("导出 FIT") }, onClick = { menu = false; onExport() })
-                    if(hasCourse) {
-                        DropdownMenuItem(enabled=!savingCourse,text={Text("存为我的路书")},onClick={
-                            menu=false;savingCourse=true
-                            courseScope.launch {
-                                val message=try {
-                                    withContext(Dispatchers.IO) {CourseLibrary(context).save(recordedCourse())}
-                                    "已存入我的路书"
-                                } catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
-                                  catch(_:Exception) {"路书未保存，请检查轨迹和可用空间。"}
-                                finally {savingCourse=false}
-                                android.widget.Toast.makeText(context,message,android.widget.Toast.LENGTH_LONG).show()
-                            }
-                        })
-                        DropdownMenuItem(text={Text("导出 GPX 路书")},onClick={menu=false;exportGpx(courseTitle)})
-                    }
-                    DropdownMenuItem(text = { Text("删除骑行") }, onClick = { menu = false; onRemove() })
-                }
-            }
-        }
+        header()
         Box(Modifier.weight(1f).fillMaxWidth()) {
-        HistoryMapSheet(ride.id,data.route.isNotEmpty(),listState,initialTab==1,!showReplay && !fullscreenVisible && focusName.isEmpty(),map={obscured,mapActive->
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                // Leave the right-hand map controls a clear hit area on short landscape maps.
-                val exportEndPadding = if (maxHeight * (1f - obscured) < 200.dp) 68.dp else 16.dp
+        HistoryMapSheet(ride.id, data.route.isNotEmpty(), listState, initialData,
+            !showReplay && !fullscreenVisible && focusName.isEmpty(),
+            title = attempts?.selected?.title ?: "骑行概览", map={obscured,mapActive->
+            Box(Modifier.fillMaxSize()) {
                 MapSurface("full",data.route,Modifier.fillMaxSize(),samples=data.samples,pauses=data.pauses,
                     active=mapActive,interactive=true,bottomObscuredFraction=obscured)
                 Surface(Modifier.align(Alignment.TopStart).padding(16.dp),shape=RoadShape.control,
@@ -229,14 +282,19 @@ import kotlinx.coroutines.withContext
                         Text("播放轨迹",color=rc.ink,fontSize=13.sp,fontWeight=FontWeight.SemiBold)
                     }
                 }
-                if(hasCourse) Surface(Modifier.align(Alignment.TopEnd).padding(top=16.dp,end=exportEndPadding),shape=RoadShape.control,
-                    color=rc.surface.copy(alpha=.96f),shadowElevation=1.dp) {
-                    CourseFileMenu(courseTitle,exportGpx) {recordedCourse()}
-                }
             }
         }) {
             item(key = "overview",contentType="overview") {
-                HistoryOverview(data,analysisCache)
+                HistoryOverview(data, analysisCache, attempt = attempts?.selected)
+                RidePhases(ride,phases) {phase ->
+                    focus(phase.kind.title,(phase.start-ride.startMs)/1000,(phase.end-ride.startMs)/1000)
+                    wallFrom=phase.start
+                    wallUntil=if(phase.end==ride.endMs) phase.end+1 else phase.end
+                }
+            }
+            if (attempts != null) historyAttemptRows(attempts, selectAttempt)
+            if(data.endSec>0) item(key="selectRange",contentType="tool") {
+                SettingLink("选时段","查看这段时间的曲线和数据",{focus("时段分析",0,data.endSec)},RoadIcon.History)
             }
             if(data.metrics.isNotEmpty())item(key="comparisonTool",contentType="tool") {
                 HistoryComparisonEntry(comparedMetrics) {
@@ -244,19 +302,16 @@ import kotlinx.coroutines.withContext
                         comparedMetrics.firstOrNull().orEmpty(),true))
                 }
             }
-            if(data.metrics.isNotEmpty()) {
+            if(hasPower || hasHeart) {
                 item(key="trainingHeader",contentType="disclosure") {
                     HistoryDisclosure("深入分析",listOfNotNull(if(hasPower)"最佳持续功率" else null,
-                        if(hasHeart)"心率分布" else null,"时段回看").joinToString(" · "),trainingExpanded) {trainingExpanded=!trainingExpanded}
+                        if(hasHeart)"心率分布" else null).joinToString(" · "),trainingExpanded) {trainingExpanded=!trainingExpanded}
                 }
                 if(trainingExpanded) {
                     if(hasPower)item(key="efforts", contentType="efforts") {
                         PowerDurationCard(data, analysisCache) { effort ->
-                            focus(effortTitle(effort.seconds) + "最佳均功率", effort.startSec, effort.endSec, showPowerFirst = true)
+                            focus(effortTitle(effort.seconds) + "最高平均功率", effort.startSec, effort.endSec, showPowerFirst = true)
                         }
-                    }
-                    if(data.endSec>0)item(key="range",contentType="range") {
-                        HistoryRangeSelection(data.ride.id,0,data.endSec) {from,to->focus("时段分析",from,to)}
                     }
                     if(hasPower) {
                         item(key="output",contentType="output") {TrainingOutputSummary(data.samples,analysisCache)}
@@ -265,7 +320,7 @@ import kotlinx.coroutines.withContext
                 }
             }
             items(coreMetrics,key={"metric-${it.name}"},contentType={"metric"}) {metric->
-                MetricReportCard(data,data.samples,metric,0,data.endSec,analysisCache,
+                HistoryMetricCard(data,data.samples,metric,0,data.endSec,analysisCache,
                     showPowerZones=metric==TrainingMetric.POWER)
             }
             if(hasWeather)item(key="weather",contentType="weather") {WeatherPeriodCard(data.samples,0,data.endSec,analysisCache)}
@@ -294,8 +349,8 @@ import kotlinx.coroutines.withContext
                 }
             }
             if(batterySamples.isNotEmpty())item(key="batteryUsage",contentType="battery") {BatteryUsageCard(batterySamples)}
-            if(ride.isSimulated)item(key="simulationNote",contentType="note") {
-                Text("这条记录为合成演示，包含补给停车、分圈和设备断联；不计入真实骑行积累。路线与海拔不用于导航。",
+            if(ride.isSimulated && attempts == null)item(key="simulationNote",contentType="note") {
+                Text("示例活动包含停车、分圈和设备断开连接的模拟数据。此活动不计入骑行统计，轨迹和海拔仅供演示。",
                     color=rc.muted,fontSize=12.sp,lineHeight=18.sp,modifier=Modifier.padding(horizontal=2.dp))
             }
         }
@@ -332,11 +387,33 @@ internal fun hasAnalysisReadings(samples:List<Sample>,metrics:List<TrainingMetri
 
 @Composable private fun AnalysisDetail(data:TrainingReview,samples:List<Sample>,title:String,start:Long,end:Long,
     cache:ReportTraceCache,metrics:List<TrainingMetric>,environmentMetrics:List<TrainingMetric>,hasWeather:Boolean,
-    showPowerFirst:Boolean,selection:List<String>,selectMetrics:(List<String>)->Unit,openRange:(Long,Long)->Unit,back:()->Unit) {
+    showPowerFirst:Boolean,selection:List<String>,selectMetrics:(List<String>)->Unit,onWarmupChanged:(()->Unit)?,saveSegment:()->Unit,openRange:(Long,Long)->Unit,back:()->Unit) {
     val hasReadings = remember(data,samples) {
         if(samples===data.samples) data.metrics.isNotEmpty() || hasWeather
         else hasAnalysisReadings(samples,data.metrics,hasWeather)
     }
+    val ctx=androidx.compose.ui.platform.LocalContext.current
+    var warmupConfirm by remember {mutableStateOf(false)}
+    var savingWarmup by remember {mutableStateOf(false)}
+    var warmupError by remember {mutableStateOf(false)}
+    val scope=rememberCoroutineScope()
+    if(warmupConfirm) AlertDialog(onDismissRequest={if(!savingWarmup)warmupConfirm=false},shape=RoadShape.sheet,
+        title={Text("将热身终点设在 "+clockText(end)+"？")},
+        text={Text(if(warmupError)"保存失败，请重试。" else "此时刻之前的赛段外骑行将标记为热身。")},
+        confirmButton={TextButton(enabled=!savingWarmup,onClick={
+            savingWarmup=true;warmupError=false
+            scope.launch {
+                try {
+                    val store=Engine.get(ctx).store
+                    withContext(Dispatchers.IO) {store.setWarmupEnd(data.ride.id,data.ride.startMs+end*1000)}
+                    onWarmupChanged?.invoke()
+                    warmupConfirm=false
+                    back()
+                } catch(_:android.database.SQLException) {warmupError=true}
+                finally {savingWarmup=false}
+            }
+        }) {Text(if(savingWarmup)"正在保存…" else "保存")}},
+        dismissButton={TextButton(enabled=!savingWarmup,onClick={warmupConfirm=false;warmupError=false}) {Text("取消")}})
     var choosingRange by rememberSaveable(start,end) {mutableStateOf(false)}
     val testEffort=remember(samples,start,end,data.ride.isSimulated) {
         selectedFtpEffort(samples,start,end,data.ride.isSimulated)
@@ -357,16 +434,28 @@ internal fun hasAnalysisReadings(samples:List<Sample>,metrics:List<TrainingMetri
             }
         }
         LazyColumn(state=rememberLazyListState(),contentPadding=PaddingValues(18.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+            if(title=="时段分析" && data.endSec>0)item(key="rangeControl"){
+                HistoryRangeSelection(data.ride.id,0,data.endSec,start,end,
+                    originLabel=if(onWarmupChanged==null)"从赛段起点计时" else "从骑行开始计时",open=openRange)
+            }
+            item {
+                val canSave = remember(samples) { routeSegments(samples).any { it.size > 1 } }
+                Row {
+                    if(canSave) TextButton(onClick=saveSegment) {Text("截取赛段")}
+                    if(onWarmupChanged != null && end in 1 until data.endSec) TextButton(onClick={warmupConfirm=true}) {Text("设为热身终点")}
+                }
+            }
             if(!hasReadings) {
                 item(key="emptyRange",contentType="empty") {
-                    if(choosingRange) HistoryRangeSelection(data.ride.id,0,data.endSec,start,end) {from,to->
+                    if(choosingRange) HistoryRangeSelection(data.ride.id,0,data.endSec,start,end,
+                        originLabel = if (onWarmupChanged == null) "从赛段起点计时" else "从骑行开始计时") {from,to->
                         choosingRange=false
                         openRange(from,to)
                     }
                     else Panel {
                         Section("这段时间没有可分析的数据")
                         Label("暂停骑行或设备未记录读数时，这里会留空。")
-                        if(data.endSec>0) OutlinedButton(onClick={choosingRange=true},shape=RoadShape.control,
+                        if(data.endSec>0 && title!="时段分析") OutlinedButton(onClick={choosingRange=true},shape=RoadShape.control,
                             modifier=Modifier.heightIn(min=48.dp)) {Text("重新选择时段")}
                     }
                 }
@@ -382,7 +471,7 @@ internal fun hasAnalysisReadings(samples:List<Sample>,metrics:List<TrainingMetri
             }
             if(data.metrics.isNotEmpty())item(key="comparison",contentType="comparison") {ComparisonCanvas(data,samples,start,end,cache,selection,selectMetrics)}
             items(if(showPowerFirst)metrics - TrainingMetric.POWER else metrics,key={"metric-${it.name}"},contentType={"metric"}) {metric->
-                MetricReportCard(data,samples,metric,start,end,cache)
+                HistoryMetricCard(data,samples,metric,start,end,cache)
             }
             if(hasWeather)item(key="weather",contentType="weather") {WeatherPeriodCard(samples,start,end,cache)}
             if(environmentMetrics.isNotEmpty())item(key="environmentMetric",contentType="metric") {
@@ -415,7 +504,10 @@ internal fun hasAnalysisReadings(samples:List<Sample>,metrics:List<TrainingMetri
                 Text(clockText(lap.movingSec),color=rc.muted,fontSize=13.sp)
                 RoadChevron(rc.muted,Modifier.size(20.dp).rotate(-90f))
             }
-            Text(decimal(lap.distanceM/1000,2)+" km · 均功率 "+decimal(item.power,0)+" W · 均心率 "+decimal(item.heart,0)+" bpm",
+            val summary=listOfNotNull(decimal(lap.distanceM/1000,2)+" km",
+                item.power?.let { "平均实测功率 "+decimal(it,0)+" W" },
+                item.heart?.let { "平均心率 "+decimal(it,0)+" bpm" })
+            Text(summary.joinToString(" · "),
                 color=rc.muted,fontSize=12.sp,lineHeight=18.sp)
         }
     }

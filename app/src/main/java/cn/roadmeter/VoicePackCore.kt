@@ -8,7 +8,7 @@ import java.security.MessageDigest
 
 internal const val VOICE_PACK_RATE = 24_000
 internal const val VOICE_PACK_MAX_BYTES = 256L * 1024 * 1024
-internal const val VOICE_PACK_PREVIEW = "已骑行12.5公里。均速28公里每小时。功率218瓦。心率146。"
+internal const val VOICE_PACK_PREVIEW = "已骑行12.5公里。平均时速28公里。功率218瓦。心率每分钟146次。"
 
 internal data class VoicePackClip(val id:String, val path:String, val frames:Long, val sha256:String)
 internal data class VoicePackManifest(
@@ -16,7 +16,7 @@ internal data class VoicePackManifest(
     val numberMax:Int, val decimalPlaces:Int, val metrics:Set<String>, val events:Set<String>,
     val clips:Map<String,VoicePackClip>, val previewClipId:String="preview.summary",
     val locale:String="zh-CN",val numberScheme:String="zh-hierarchical-v1",val previewKind:String="composed",
-    val labelPauseMs:Int=30,val clausePauseMs:Int=200
+    val labelPauseMs:Int=30,val clausePauseMs:Int=200,val revision:Int=0
 )
 internal class VoicePackException(val reason:String, message:String,val locale:String?=null):Exception(message)
 internal sealed interface VoicePackPart {
@@ -27,17 +27,17 @@ internal sealed interface VoicePackPart {
 /** Exact, whole-message grammar. Unknown words or one missing clip reject the entire announcement. */
 internal object VoicePackComposer {
     private val numberToken="([0-9]+(?:\\.[0-9]+)?|[零〇一二两三四五六七八九十百千]+(?:点[零〇一二两三四五六七八九]+)?)"
-    private data class Metric(val key:String,val unit:String,val regex:Regex)
+    private data class Metric(val key:String,val unit:String,val regex:Regex) {
+        fun amount(phrase:String):String? = regex.matchEntire(phrase)?.groupValues?.drop(1)?.firstOrNull {it.isNotEmpty()}
+    }
     private val patterns=listOf(
         Metric("distance","km",Regex("已骑行${numberToken}公里")),
-        Metric("speed","kmh",Regex("(?:均速|平均速度)${numberToken}公里每小时")),
+        Metric("speed","kmh",Regex("平均时速${numberToken}公里|(?:均速|平均速度)${numberToken}公里每小时")),
         Metric("power","watt",Regex("(?:功率|当前功率)${numberToken}瓦")),
-        Metric("heart_rate","bpm",Regex("心率${numberToken}(?:次每分钟)?")),
-        Metric("cadence","rpm",Regex("踏频${numberToken}(?:转每分钟)?"))
+        Metric("heart_rate","bpm",Regex("心率每分钟${numberToken}次|心率${numberToken}(?:次每分钟)?")),
+        Metric("cadence","rpm",Regex("踏频每分钟${numberToken}转|踏频${numberToken}(?:转每分钟)?"))
     )
-    private val fixed=mapOf("开始骑行" to "ride.started", "骑行已暂停" to "ride.paused",
-        "继续骑行" to "ride.resumed", "骑行已结束" to "ride.finished", "已记圈" to "lap",
-        "功率计已断开" to "power.disconnected", "心率设备已断开" to "heart_rate.disconnected") +
+    private val fixed=RideVoiceEvent.entries.associate { it.phrase to it.clip } +
         RideAlert.entries.associate { it.phrase to it.event }
     private val duration=Regex("骑行时间(?:(?:$numberToken)小时)?(?:(?:$numberToken)分钟)?(?:(?:$numberToken)秒)?")
 
@@ -52,6 +52,15 @@ internal object VoicePackComposer {
     fun systemText(text:String,locale:String):String? {
         val language=locale.substringBefore('-').lowercase()
         val words=PackFallbackWords.byLanguage[language] ?: return null
+        val key=text.trim().trimEnd('。')
+        val cue=navCue.matchEntire(key)
+        val action=navEvents[key] ?: SegmentEvent.entries.firstOrNull { it.phrase.trimEnd('。')==key }?.clip
+            ?: CourseManeuver.parse(cue?.groupValues?.get(2) ?: key)?.clip
+        if(action!=null) {
+            val raw=cue?.groupValues?.get(1).orEmpty()
+            val meters=if(raw.isEmpty())null else decimal(raw)?.toIntOrNull()?.takeIf {it in 1..9999}?.toString() ?: return null
+            return NavigationFallbackWords.sentence(language,action,meters,cue!=null)
+        }
         val sentences=mutableListOf<String>()
         for(clause in clauses(text) ?: return null) {
             val event=fixed[clause]
@@ -59,10 +68,10 @@ internal object VoicePackComposer {
                 sentences+=words.events[fixed.values.indexOf(event)]
                 continue
             }
-            val index=patterns.indexOfFirst {it.regex.matches(clause)}
-            if(index>=0) {
-                val match=patterns[index].regex.matchEntire(clause) ?: return null
-                val amount=decimal(match.groupValues[1]) ?: return null
+            val reading=patterns.withIndex().firstNotNullOfOrNull { (index,m)->m.amount(clause)?.let {index to it} }
+            if(reading!=null) {
+                val (index,raw)=reading
+                val amount=decimal(raw) ?: return null
                 sentences+=words.reading(index,amount)
                 continue
             }
@@ -77,7 +86,70 @@ internal object VoicePackComposer {
         return sentences.joinToString(if(language=="ja")"。" else ". ")
     }
 
+    private val navEvents = mapOf(
+        "已进入路线" to "joined",
+        "已偏离路书，请查看路线" to "offroute", "仍在偏离路书，请查看地图" to "further",
+        "已回到路线上" to "rejoin", "已到达路书终点" to "arrived",
+        "已偏离路线" to "offroute", "请返回原路线" to "further", "已回到原路线" to "rejoin", "已到达终点" to "arrived"
+    )
+    private val navCue = Regex("前方(?:${numberToken}米)?[，,](.+)")
+
+    /** Named roads and free-form GPX cues need text-to-speech even with a complete pack. */
+    fun supportsNavigationText(text: String): Boolean {
+        val key = text.trim().trimEnd('。')
+        if (key in navEvents || SegmentEvent.entries.any { it.phrase.trimEnd('。') == key }) return true
+        return CourseManeuver.parse(navCue.matchEntire(key)?.groupValues?.get(2) ?: key)?.clip != null
+    }
+
+    fun namedTurnWithoutRoad(text:String):String? {
+        val key=text.trim().trimEnd('。')
+        val cue=navCue.matchEntire(key)
+        val action=cue?.groups?.get(2)
+        val maneuver=CourseManeuver.parse(action?.value ?: key) ?: return null
+        val road=maneuver.detail ?: return null
+        if(maneuver.clip!=null)return null
+        if(road.any {it in "，,。；;！？!?"})return null
+        val prefix=action?.let {key.substring(0,it.range.first)}.orEmpty()
+        return prefix+maneuver.turn.spoken+"。"
+    }
+
+    private fun navigation(text: String, manifest: VoicePackManifest): List<VoicePackPart>? {
+        val key = text.trim().trimEnd('。')
+        fun event(name: String): VoicePackPart.Clip? {
+            val id = "event.nav.$name"
+            return VoicePackPart.Clip(id).takeIf { "nav.$name" in manifest.events && id in manifest.clips }
+        }
+        SegmentEvent.entries.firstOrNull { it.phrase.trimEnd('。')==key }?.let {
+            val clip="event.${it.clip}"
+            return if(it.clip in manifest.events && clip in manifest.clips) listOf(VoicePackPart.Clip(clip)) else null
+        }
+        val fixed = navEvents[key]
+        if (fixed != null) return listOf(event(fixed) ?: return null)
+        val cue = navCue.matchEntire(key)
+        val actionKey = CourseManeuver.parse(cue?.groupValues?.get(2) ?: key)?.clip ?: return null
+        val action = event(actionKey) ?: return null
+        if (cue == null) return listOf(action)
+        val raw = cue.groupValues[1]
+        if (raw.isEmpty()) return listOf(event("ahead") ?: return null, action)
+        val meters = decimal(raw)?.toIntOrNull()?.takeIf { it in 1..manifest.numberMax } ?: return null
+        val sentence = "phrase.nav.$actionKey.$meters"
+        if (sentence in manifest.clips) return listOf(VoicePackPart.Clip(sentence))
+        val lead = "phrase.nav.ahead.$meters"
+        val result = mutableListOf<VoicePackPart>()
+        if (lead in manifest.clips) {
+            result += VoicePackPart.Clip(lead)
+        } else {
+            result += event("ahead") ?: return null
+            val numbers = if (manifest.numberScheme == "whole-number-v1") listOf("n.$meters") else integerIds(meters, manifest.clips.keys)
+            if (!numbers.all { it in manifest.clips }) return null
+            result += numbers.map { VoicePackPart.Clip(it) }
+            result += event("meters") ?: return null
+        }
+        return result + VoicePackPart.Silence(140) + action
+    }
+
     fun plan(text:String, manifest:VoicePackManifest):List<VoicePackPart>? {
+        navigation(text, manifest)?.let { return it }
         val clauses=clauses(text) ?: return null
         val result=mutableListOf<VoicePackPart>()
         clauses.forEachIndexed { index,clause ->
@@ -91,11 +163,11 @@ internal object VoicePackComposer {
                 // This is an explicit spoken phrase, never silently discard it.
                 result+=VoicePackPart.Clip("event.preview")
             } else {
-                val match=patterns.firstNotNullOfOrNull { m -> m.regex.matchEntire(phrase)?.let {m to it} }
+                val match=patterns.firstNotNullOfOrNull { m -> m.amount(phrase)?.let {m to it} }
                 if(match!=null) {
                     val (metric,value)=match
                     if(metric.key !in manifest.metrics)return null
-                    val numeric=decimal(value.groupValues[1]) ?: return null
+                    val numeric=decimal(value) ?: return null
                     val pieces=valueParts(metric.key,metric.unit,numeric,manifest) ?: return null
                     result+=pieces
                 } else {

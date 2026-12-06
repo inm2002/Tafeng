@@ -34,7 +34,8 @@ internal data class VoiceCatalog(
     val engine:String="",
     val engineLabel:String="系统语音引擎",
     val voices:List<VoiceChoice> = emptyList(),
-    val error:String?=null
+    val error:String?=null,
+    val localLanguages:Set<String> = emptySet()
 ) {
     fun selected(preferences:VoicePreferences):VoiceChoice? = chooseChineseVoice(voices,engine,preferences)
 }

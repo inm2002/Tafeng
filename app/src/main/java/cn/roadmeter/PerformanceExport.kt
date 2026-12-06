@@ -225,7 +225,7 @@ internal class PerformanceExportAccumulator(
         "latestResources" to lastResources, "latestMonitorConfig" to lastMonitorConfig,
         "windowConfigurations" to windowConfigurations.values.toList(),
         "limitations" to listOf(
-            "最近滚动日志范围，不保证覆盖所选骑行全程；旧版本未采集性能数据时不代表没有卡顿。",
+            "仅统计本机留存的性能事件。自 1.0.9-beta23 起，界面性能仅在开启调试模式时采集。缺少数据无法判断是否卡顿。",
             "仅观察前台已挂载的宿主窗口；不覆盖 WebView 独立渲染进程内部的完整 JS/GPU 路径。",
             "页面切换边界的上一帧可能带有新页面标签，需结合 UI 操作时间线判断。",
             "FrameMetrics 回调丢失、诊断队列丢弃和事件节流是不同计数；主线程探测不能替代完整 ANR 或系统追踪。",

@@ -3,15 +3,17 @@ package cn.roadmeter
 import kotlin.math.roundToInt
 
 internal enum class TrainingMetric(val label: String, val unit: String, val decimals: Int) {
-    POWER("功率", "W", 0), HEART("心率", "bpm", 0), SPEED("速度", "km/h", 1),
+    POWER("实测功率", "W", 0), HEART("心率", "bpm", 0), SPEED("速度", "km/h", 1),
     CADENCE("踏频", "rpm", 0), ALTITUDE("海拔", "m", 0), GRADE("坡度", "%", 1),
     PRESSURE("实测气压", "hPa", 1), TEMPERATURE("气温", "°C", 1),
     WEATHER_PRESSURE("地面气压", "hPa", 1), WIND("风速", "m/s", 1),
-    HEADWIND("迎风分量", "m/s", 1), RESISTANCE_POWER("阻力功率估算", "W", 0);
+    HEADWIND("迎风分量估算", "m/s", 1), RESISTANCE_POWER("阻力功率估算", "W", 0), CYCLING_ESTIMATE("骑行功率估算", "W", 0);
 
     val isForecast get() = this == TEMPERATURE || this == WEATHER_PRESSURE || this == WIND
-    val isEstimate get() = this == HEADWIND || this == RESISTANCE_POWER
-    val isEnvironment get() = ordinal >= PRESSURE.ordinal
+    val legendLabel get() = if (isForecast) "$label · 沿途天气" else label
+    val isModelPower get() = this == CYCLING_ESTIMATE || this == RESISTANCE_POWER
+    val isEstimate get() = this == HEADWIND || isModelPower
+    val isEnvironment get() = this == PRESSURE || isForecast || this == HEADWIND
 
     fun measurement(s: Sample): Double? = when (this) {
         POWER -> s.power?.toDouble()
@@ -26,6 +28,7 @@ internal enum class TrainingMetric(val label: String, val unit: String, val deci
         WIND -> s.windSpeedMps
         HEADWIND -> s.headwindMps
         RESISTANCE_POWER -> s.estimatedPowerW
+        CYCLING_ESTIMATE -> s.cyclingEstimateW
     }?.takeIf { it.isFinite() }
 }
 
@@ -212,9 +215,31 @@ internal data class TrainingReview(
     val ride: Ride, val samples: List<Sample>, val route: List<List<RoutePoint>>,
     val laps: List<TrainingLap>, val metrics: List<TrainingMetric>, val efforts: List<PowerEffort>,
     val zoneCounts: List<Int>, val ftp: Int, val powerCoverage: PowerCoverage, val physicsProfile: RiderPhysicsProfile? = null,
-    val pauses:List<ReplayPause> = emptyList()
+    val pauses:List<ReplayPause> = emptyList(), val powerEstimate: HistoryPowerEstimate? = null
 ) {
     val endSec = maxOf(ride.elapsedSec, samples.lastOrNull()?.elapsedSec ?: 0L)
+    val powerModels = listOf(TrainingMetric.CYCLING_ESTIMATE, TrainingMetric.RESISTANCE_POWER).filter { it in metrics }
+}
+
+internal data class HistoryPowerEstimate(val metric:TrainingMetric,val meanW:Double,val peakW:Double,val count:Int)
+
+private fun historyPowerEstimate(metrics:List<TrainingMetric>,samples:List<Sample>): HistoryPowerEstimate? {
+    // Keep the entire summary on one model, including when individual seconds lack dynamic power.
+    val metric = when {
+        TrainingMetric.CYCLING_ESTIMATE in metrics -> TrainingMetric.CYCLING_ESTIMATE
+        TrainingMetric.RESISTANCE_POWER in metrics -> TrainingMetric.RESISTANCE_POWER
+        else -> return null
+    }
+    var sum = 0.0
+    var peak = Double.NEGATIVE_INFINITY
+    var count = 0
+    for (sample in samples) {
+        val watts = metric.measurement(sample) ?: continue
+        sum += watts
+        peak = maxOf(peak, watts)
+        count++
+    }
+    return if (count > 0) HistoryPowerEstimate(metric,sum / count,peak,count) else null
 }
 
 internal fun trainingReview(ride: Ride, samples: List<Sample>, laps: List<Lap>, ftp: Int,
@@ -225,5 +250,6 @@ internal fun trainingReview(ride: Ride, samples: List<Sample>, laps: List<Lap>, 
     val metrics = TrainingMetric.entries.filter { metric -> observations.any { metric.measurement(it) != null } }
     val power = analyzePower(observations, overviewPowerDurations, ftp)
     return TrainingReview(ride, observations, routeSegments(observations), trainingLaps(laps, observations), metrics,
-        power.efforts, power.zones, ftp, power.coverage, physicsProfile)
+        power.efforts, power.zones, ftp, power.coverage, physicsProfile,
+        powerEstimate=historyPowerEstimate(metrics,observations))
 }

@@ -12,7 +12,7 @@ import time
 import wave
 import zipfile
 from decimal import Decimal
-from pack_core import compose, plan_metrics, validate_value
+from pack_core import NAV_DIRECTIONS, compose_plan, number_ids, plan_metrics, validate_value
 
 MAX_BYTES = 256 * 1024 * 1024
 LOCK = threading.RLock()
@@ -135,30 +135,61 @@ def add(root, source, project=None):
             return meta, True
 
 
+def prompts(root, key):
+    with zipfile.ZipFile(locate(root,key)/"package.tfvoice") as archive:
+        manifest=json.loads(archive.read("manifest.json"))
+    # Read the selected file: older versions and authored takes can differ from today's template.
+    return {"coverage":manifest["coverage"], "texts":{clip["id"]:clip.get("text","") for clip in manifest["clips"]
+            if clip["id"].startswith(("event.","phrase."))}}
+
+
 def sample(root, key, metric, value, event=None):
     folder = locate(root,key)
     with zipfile.ZipFile(folder/"package.tfvoice") as archive, tempfile.TemporaryDirectory(dir=root) as tmp:
         manifest=json.loads(archive.read("manifest.json"))
         coverage=manifest["coverage"]
+        clips={clip["id"]:clip["path"] for clip in manifest["clips"]}
+        scheme=manifest.get("numberScheme","zh-hierarchical-v1")
         if event is not None:
             if not isinstance(event, str) or event not in coverage.get("events", []):
                 raise ValueError("这个语音包没有这条提醒，骑行中会使用系统声音")
-            clip=next((c for c in manifest["clips"] if c["id"] == "event." + event), None)
-            if clip is None:
+            clip_id="event." + event
+            if clip_id not in clips:
                 raise ValueError("这个语音包缺少提醒片段")
-            return archive.read(clip["path"])
-        if not isinstance(value,str) or len(value)>6:
-            raise ValueError("请输入 0–9999 的数值，最多保留一位小数")
-        validate_value(value)
-        if (metric not in coverage["metrics"] or int(Decimal(value))>coverage["numberMax"]
-            or ("." in value and not coverage["decimalPlaces"])):
-            raise ValueError("这个包未覆盖这条读数，手机会使用备用声音")
-        inputs=[(metric,value)]
-        clips={clip["id"]:clip["path"] for clip in manifest["clips"]}
-        scheme=manifest.get("numberScheme","zh-hierarchical-v1")
-        rhythm=manifest.get("rhythm")
-        try:plan=plan_metrics(inputs,set(clips),scheme,rhythm)
-        except ValueError as exc:raise ValueError("这个包未覆盖这条读数，手机会使用备用声音") from exc
+            if not event.startswith("nav.") or event[4:] not in NAV_DIRECTIONS:
+                return archive.read(clips[clip_id])
+            plan=[]
+            if value:
+                if not re.fullmatch(r"[1-9][0-9]{0,3}",value) or int(value)>coverage["numberMax"]:
+                    raise ValueError("请输入语音包支持的整米数，或留空试听临近转弯")
+                sentence=f"phrase.{event}.{value}"
+                if sentence in clips:
+                    return archive.read(clips[sentence])
+                lead=f"phrase.nav.ahead.{value}"
+                ids=([lead] if lead in clips else
+                     ["event.nav.ahead", *number_ids(value,set(clips),scheme), "event.nav.meters"])
+                plan=[(part,0) for part in ids]
+                plan[-1]=(ids[-1],140)
+            plan.append((clip_id,0))
+        else:
+            if not isinstance(value,str) or len(value)>6:
+                raise ValueError("请输入 0–9999 的数值，最多保留一位小数")
+            if metric=="duration" and not re.fullmatch(r"(?:0|[1-9][0-9]{0,3})",value):
+                raise ValueError("骑行时长请输入 0–9999 的整分钟数")
+            validate_value(value)
+            if (metric not in coverage["metrics"] or int(Decimal(value))>coverage["numberMax"]
+                or ("." in value and not coverage["decimalPlaces"])):
+                raise ValueError("这个包未覆盖这条读数，手机会使用备用声音")
+            try:
+                if metric=="duration":
+                    # Match the app: prefer the recorded number and inflected time unit together.
+                    whole=f"time.minute.{value}"
+                    parts=[whole] if whole in clips else [*number_ids(value,set(clips),scheme),"unit.minute"]
+                    pause=(manifest.get("rhythm") or {}).get("labelPauseMs",30)
+                    plan=[("label.duration",pause),*((part,0) for part in parts)]
+                else:
+                    plan=plan_metrics([(metric,value)],set(clips),scheme,manifest.get("rhythm"))
+            except ValueError as exc:raise ValueError("这个包未覆盖这条读数，手机会使用备用声音") from exc
         paths={}
         for index,clip in enumerate(dict.fromkeys(part for part,_ in plan)):
             if clip not in clips:raise ValueError("这个包缺少所需片段")
@@ -166,5 +197,5 @@ def sample(root, key, metric, value, event=None):
             dest.write_bytes(archive.read(clips[clip]))
             paths[clip]=dest
         output=Path(tmp)/"sample.wav"
-        compose(paths,inputs,output,scheme,rhythm)
+        compose_plan(paths,plan,output)
         return output.read_bytes()

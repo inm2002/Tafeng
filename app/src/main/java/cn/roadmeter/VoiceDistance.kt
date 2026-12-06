@@ -6,6 +6,8 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 
 internal const val VOICE_DISTANCE_KEY = "voiceDistanceMeters"
+internal const val MILESTONE_CADENCE = "milestoneCadence"
+internal const val MILESTONE_DURATION = "milestoneDuration"
 internal fun validVoiceDistanceMeters(value:Int):Boolean = value == 0 || value in 100..100_000 && value % 100 == 0
 
 /** Legacy kilometres remain readable; opening settings never silently enables or rewrites speech. */
@@ -32,7 +34,7 @@ internal class DistanceAnnouncementsV2 {
     private var rideId:Long?=null
     private var lastBucket=0L
     private var configured=0
-    fun next(live:Live, intervalMeters:Int):String? {
+    fun next(live:Live, intervalMeters:Int, cadence:Boolean=false, duration:Boolean=false):String? {
         val interval=intervalMeters.takeIf(::validVoiceDistanceMeters) ?: 0
         val distance=live.distanceM.takeIf { it.isFinite() && it>=0.0 } ?: return null
         val bucketValue=if(interval>0) floor(distance/interval) else 0.0
@@ -49,9 +51,19 @@ internal class DistanceAnnouncementsV2 {
         val milestone=BigDecimal.valueOf(milestoneMeters,3).stripTrailingZeros().toPlainString()
         return buildString {
             append("已骑行${milestone}公里。")
-            live.rideAvgSpeedKmh?.takeIf { it.isFinite() && it>=0 }?.let { append("均速${it.roundToInt()}公里每小时。") }
+            live.rideAvgSpeedKmh?.takeIf { it.isFinite() && it>=0 }?.let { append("平均时速${it.roundToInt()}公里。") }
             live.power3s?.takeIf { it>=0 }?.let { append("功率${it}瓦。") }
-            live.hr?.takeIf { it>0 }?.let { append("心率${it}。") }
+            live.hr?.takeIf { it>0 }?.let { append("心率每分钟${it}次。") }
+            if(cadence) live.cadence?.takeIf { it>=0 }?.let { append("踏频每分钟${it}转。") }
+            if(duration && live.movingSec>0) {
+                val hours=live.movingSec/3600
+                val minutes=live.movingSec/60%60
+                append("骑行时间")
+                if(hours>0) append("${hours}小时")
+                if(minutes>0) append("${minutes}分钟")
+                if(live.movingSec<60) append("${live.movingSec}秒")
+                append("。")
+            }
         }
     }
 }

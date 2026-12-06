@@ -46,7 +46,7 @@ internal fun riderProfile(p:SharedPreferences):RiderPhysicsProfile? {
     }
     AlertDialog(onDismissRequest=close,title={Text("骑手与车辆")},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            Label("用于风阻与坡度功率估算，不会修改功率计读数。参数在开始骑行时保存。")
+            Label("用于骑行功率估算。开始骑行时保存本次使用的参数。")
             Field(0){rider=it}
             Field(1){bike=it}
             TextButton(onClick={advanced=!advanced}) { Text(if(advanced) "收起进阶参数" else "进阶参数") }
@@ -54,7 +54,7 @@ internal fun riderProfile(p:SharedPreferences):RiderPhysicsProfile? {
                 Field(2){cda=it}
                 Field(3){crr=it}
                 Field(4){efficiency=it}
-                Label("默认值是参考假设，骑姿、轮胎和路面都会改变结果；没有实测校准时仅用于理解阻力。")
+                Label("骑姿、轮胎和路面会影响估算结果。")
             }
         }
     },confirmButton={TextButton(onClick={

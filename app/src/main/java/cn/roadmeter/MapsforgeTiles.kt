@@ -1,9 +1,11 @@
 package cn.roadmeter
 
 import android.content.Context
+import org.mapsforge.core.graphics.TileBitmap
 import org.mapsforge.core.model.Tile
 import org.mapsforge.core.util.Parameters
 import org.mapsforge.map.android.graphics.AndroidGraphicFactory
+import org.mapsforge.map.datastore.MapReadResult
 import org.mapsforge.map.layer.cache.InMemoryTileCache
 import org.mapsforge.map.layer.renderer.DatabaseRenderer
 import org.mapsforge.map.layer.renderer.RendererJob
@@ -15,22 +17,40 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 
-internal class MapsforgeTiles private constructor(private val map: MapFile, factory: AndroidGraphicFactory,
-    renderTheme: StreamRenderTheme) : OfflineTileReader {
-    // Leaflet works in CSS pixels and handles the device density in the WebView.
+internal fun MapReadResult?.hasTileData() =
+    this != null && (isWater || ways.isNotEmpty() || pois.isNotEmpty())
+
+/** Hand the checked data to the renderer without re-reading the same map blocks from disk. */
+private class RenderingMapFile(file: File) : MapFile(file, "zh") {
+    private var prepared: Pair<Tile, MapReadResult>? = null
+
+    fun renderIfPresent(tile: Tile, render: () -> TileBitmap?): TileBitmap? {
+        val data = super.readMapData(tile) ?: return null
+        if (!data.hasTileData()) return null
+        prepared = tile to data
+        return try { render() } finally { prepared = null }
+    }
+
+    override fun readMapData(tile: Tile): MapReadResult? =
+        prepared?.takeIf { it.first == tile }?.second ?: super.readMapData(tile)
+}
+
+internal class MapsforgeTiles private constructor(private val map: RenderingMapFile, factory: AndroidGraphicFactory,
+    renderTheme: StreamRenderTheme, private val pixels:Int) : OfflineTileReader {
+    // The geographic tile is always 256 CSS pixels. Scale the theme and its bitmap together.
     private val model = DisplayModel().apply {
-        setFixedTileSize(256)
-        userScaleFactor = 1f / DisplayModel.getDeviceScaleFactor()
+        setFixedTileSize(pixels)
+        userScaleFactor = (pixels / 256f) / DisplayModel.getDeviceScaleFactor()
     }
     private val theme = RenderThemeFuture(factory, renderTheme, model).apply { run(); get() }
-    private val cache = InMemoryTileCache(24)
+    private val cache = InMemoryTileCache((24 * 256 * 256 / (pixels * pixels)).coerceAtLeast(2))
     private val renderer = DatabaseRenderer(map, factory, cache, null, true, false, null)
 
     override fun tile(z: Int, x: Int, y: Int): OfflineMapTile? {
-        val tile = Tile(x, y, z.toByte(), 256)
+        val tile = Tile(x, y, z.toByte(), pixels)
         if (!map.supportsTile(tile)) return null
         val job = RendererJob(tile, map, theme, model, 1f, false, false)
-        val image = cache.get(job) ?: renderer.executeJob(job) ?: return null
+        val image = cache.get(job) ?: map.renderIfPresent(tile) { renderer.executeJob(job) } ?: return null
         return try {
             val out = ByteArrayOutputStream()
             image.compress(out)
@@ -48,15 +68,15 @@ internal class MapsforgeTiles private constructor(private val map: MapFile, fact
 
     companion object {
         private var initialized = false
-        @Synchronized fun open(context: Context, file: File, dark: Boolean): MapsforgeTiles {
+        @Synchronized fun open(context: Context, file: File, dark: Boolean, pixels:Int): MapsforgeTiles {
             if (!initialized) {
                 // RGB565 shifts the pale day colours and merges adjacent night shades.
                 Parameters.ANDROID_32BIT_COLOR = true
                 AndroidGraphicFactory.createInstance(context.applicationContext)
                 initialized = true
             }
-            val map = MapFile(file, "zh")
-            try { return MapsforgeTiles(map, AndroidGraphicFactory.INSTANCE, tafengMapTheme(context.assets, dark)) }
+            val map = RenderingMapFile(file)
+            try { return MapsforgeTiles(map, AndroidGraphicFactory.INSTANCE, tafengMapTheme(context.assets, dark),pixels) }
             catch (e: Exception) { map.close(); throw IOException("离线地图绘制失败", e) }
         }
 

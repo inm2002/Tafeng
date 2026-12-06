@@ -34,7 +34,7 @@ class PackCoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):number_ids("18",{"n.1","n.8"})
     def test_template_provides_exact_fused_units_not_rounded_readings(self):
         items = {i['id']: i['text'] for i in library_items()}
-        self.assertEqual(items['phrase.heart_rate.140'], '心率一百四十次每分钟')
+        self.assertEqual(items['phrase.heart_rate.140'], '心率每分钟一百四十次')
         self.assertEqual(plan_metrics([('heart_rate', '140')], set(items)), [('phrase.heart_rate.140', 0)])
         legacy = (set(items) - {'phrase.heart_rate.140'}) | {'value.heart_rate.140'}
         self.assertEqual(plan_metrics([('heart_rate', '140')], legacy), [('label.heart_rate', 30), ('value.heart_rate.140', 0)])
@@ -54,7 +54,7 @@ class PackCoreTests(unittest.TestCase):
         self.assertIn("فاصلة",foreign_number_text("12.5","ar-SA"))
     def test_japanese_profile_and_language_specific_reading(self):
         items={x["id"]:x["text"] for x in library_items(locale="ja-JP")}
-        self.assertEqual(items["phrase.speed.28"],"平均速度は時速二十八キロメートルです。")
+        self.assertEqual(items["phrase.speed.28"],"平均時速二十八キロ。")
         self.assertEqual(items["time.minute.8"],"八分")
         rhythm=speech_rhythm("ja-JP","auto")
         self.assertGreater(rhythm["durationFactor"],1)
@@ -62,6 +62,24 @@ class PackCoreTests(unittest.TestCase):
                          [("phrase.speed.28",270),("label.power",15),("n.217",0),("unit.watt",0)])
         arabic={x["id"] for x in library_items(locale="ar-SA")}
         self.assertEqual(plan_metrics([("power","218")],arabic,"whole-number-v1"),[("lead.power",30),("n.218",0)])
+    def test_navigation_uses_local_word_order_and_covers_every_supported_direction(self):
+        for locale in LANGUAGES:
+            rows=library_items(locale=locale)
+            words={r['id']:r['text'] for r in rows}
+            self.assertEqual(len(rows),len(words))
+            for direction in NAV_DIRECTIONS:
+                self.assertIn('event.nav.'+direction,words)
+            for event in ('nav.joined','segment.interrupted'):
+                self.assertIn('event.'+event,words)
+            for distance in (50,100):
+                for direction in JUNCTION_KEYS:
+                    self.assertIn(f'phrase.nav.{direction}.{distance}',words)
+            if locale=='en-US':
+                self.assertEqual(words['event.nav.roundabout_3'],'At the roundabout, take the third exit')
+                self.assertEqual(words['phrase.nav.sharp_left.50'],'In fifty meters, make a sharp left.')
+            if locale=='ja-JP':
+                self.assertEqual(words['phrase.nav.right.50'],'五十メートル先、右へ。')
+                self.assertEqual(words['event.nav.roundabout_2'],'ラウンドアバウト、二つ目の出口へ')
     def test_pcm_composition_exact(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);paths={}

@@ -1,5 +1,6 @@
 package cn.roadmeter
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -19,6 +20,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToLong
 
 @Composable internal fun BatteryUsageCard(samples:List<BatterySample>,live:Boolean=false) {
     val summary=remember(samples) {summarizeBattery(samples)}
@@ -90,6 +92,10 @@ private fun batteryHours(minutes:Long):String = when {
     val from=samples.firstOrNull()?.rideElapsedMs ?: 0L
     val until=samples.lastOrNull()?.rideElapsedMs ?: from
     val span=(until-from).coerceAtLeast(1)
+    var fraction by remember(samples) {mutableStateOf<Float?>(null)}
+    val time=fraction?.let {from+(span*it.toDouble()).roundToLong()}
+    val selected=time?.let {batterySampleAt(samples,it)}
+    val cursor=selected?.let {(it.rideElapsedMs-from).toFloat()/span} ?: fraction
     Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
             Label("电量 %")
@@ -99,8 +105,9 @@ private fun batteryHours(minutes:Long):String = when {
         Column(Modifier.width(30.dp).fillMaxHeight(),verticalArrangement=Arrangement.SpaceBetween) {
             listOf("100","50","0").forEach {Text(it,color=rc.muted,fontSize=10.sp)}
         }
-        Spacer(Modifier.weight(1f).fillMaxHeight().semantics {contentDescription="骑行电量趋势，纵轴 0 至 100 百分比，绿色背景表示外接电源"}
-            .drawWithCache {
+        Box(Modifier.weight(1f).fillMaxHeight().chartInspection(samples) {fraction=it}
+            .semantics {contentDescription="骑行电量趋势，纵轴 0 至 100 百分比，按住查看，浅绿区域表示外接电源"}) {
+            Spacer(Modifier.matchParentSize().drawWithCache {
                 fun point(s:BatterySample)=Offset(size.width*(s.rideElapsedMs-from).toFloat()/span,
                     size.height*(1-(s.levelPercent ?: 0).coerceIn(0,100)/100f))
                 val line=Path();val fill=Path();var last:Offset?=null;var first:Offset?=null
@@ -127,6 +134,20 @@ private fun batteryHours(minutes:Long):String = when {
                     samples.lastOrNull()?.takeIf {it.levelPercent!=null}?.let {drawCircle(color,3.dp.toPx(),point(it))}
                 }
             })
+            if(cursor!=null && time!=null) {
+                Canvas(Modifier.matchParentSize()) {
+                    val x=size.width*cursor
+                    drawLine(color.copy(alpha=.65f),Offset(x,0f),Offset(x,size.height),1.dp.toPx())
+                    selected?.levelPercent?.let {drawCircle(color,4.dp.toPx(),Offset(x,size.height*(1-it.coerceIn(0,100)/100f)))}
+                }
+                val lines=if(selected==null) listOf("该时段无采样") else buildList {
+                    add(selected.levelPercent?.let {"电量 $it%"} ?: "电量未记录")
+                    selected.temperatureC?.let {add("电池温度 ${decimal(it,1)} °C")}
+                    if(selected.plugged==true)add("外接电源")
+                }
+                ChartReadout(cursor,clockText((selected?.rideElapsedMs ?: time)/1000),lines,Modifier.matchParentSize())
+            }
+        }
         }
         Row(Modifier.fillMaxWidth().padding(start=30.dp),horizontalArrangement=Arrangement.SpaceBetween) {
             Label(clockText(from/1000));Label(clockText(until/1000))

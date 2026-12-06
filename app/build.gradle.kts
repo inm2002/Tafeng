@@ -15,8 +15,8 @@ android {
         minSdk = 26
         targetSdk = 35
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
-        versionCode = 35
-        versionName = "1.0.8"
+        versionCode = 62
+        versionName = "1.1.0"
     }
     buildTypes {
         if (hasShowcase) create("optimized") {
@@ -54,6 +54,9 @@ androidComponents.onVariants { variant ->
 }
 
 dependencies {
+    implementation("io.noties.markwon:core:4.6.2")
+    implementation("io.noties.markwon:ext-tables:4.6.2")
+    implementation("io.noties.markwon:ext-strikethrough:4.6.2")
     implementation("org.mapsforge:mapsforge-map-android:0.25.0")
     implementation("org.mapsforge:mapsforge-map-reader:0.25.0")
     if (hasShowcase) add("showcaseImplementation", files(showcaseSdk))

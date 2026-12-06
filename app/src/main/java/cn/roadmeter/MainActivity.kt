@@ -51,7 +51,6 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
     private var pageVisible = false
     private var previewWanted = true
     private var previewFull = false
-    private var detachPerformance:(()->Unit)?=null
     private val liveChanged: () -> Unit = { updateWindow() }
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
         val action = pendingAction
@@ -115,7 +114,6 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
         }
         diagnosticLog.event("lifecycle","activity_create",mapOf("restored" to (savedInstanceState!=null)))
         RideFocus.get(this).reconcile()
-        detachPerformance=diagnosticLog.performance.attach(window,"main")
         setFullscreenReadyContent { RoadApp(this) }
     }
 
@@ -151,17 +149,13 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
         super.onStop()
     }
 
-    override fun onResume() { super.onResume();engine.course.externalGuidance=false;diagnosticLog.performance.foreground(true);diagnosticLog.event("lifecycle","activity_resume") }
-    override fun onPause() { RideFocus.get(this).setMeterVisible(false);diagnosticLog.performance.foreground(false);diagnosticLog.event("lifecycle","activity_pause");super.onPause() }
+    override fun onResume() { super.onResume();engine.course.externalGuidance=false;diagnosticLog.event("lifecycle","activity_resume") }
+    override fun onPause() { RideFocus.get(this).setMeterVisible(false);diagnosticLog.event("lifecycle","activity_pause");super.onPause() }
     override fun onDestroy() {
-        detachPerformance?.invoke();detachPerformance=null
         diagnosticLog.event("lifecycle","activity_destroy",mapOf("changingConfiguration" to isChangingConfigurations))
         super.onDestroy()
     }
 
-    internal fun performanceScreen(screen:String,state:String,rideId:Long?) {
-        diagnosticLog.performance.screen(screen,state,rideId)
-    }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -181,8 +175,10 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
 
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
         val allowed=setOf("ftp","keepScreen","autoPause","theme","dashboard.overview.fields","dashboard.start.page",
-            "voiceDistance","voiceDistanceMeters","voiceBackend","voiceEngine","voiceName","voiceRate","voicePitch","rideFocusEnabled","zipVoiceSteps",
-            "riderMassKg","bikeMassKg","cdaM2","crr","driveEfficiency","offlineOnly","mapSource")
+            MILESTONE_CADENCE,MILESTONE_DURATION,RideVoiceEvent.Start.setting,RideVoiceEvent.PowerDisconnected.setting,
+                    NavigationDisplay.turnKey,NavigationDisplay.deviationKey,NavigationDisplay.segmentKey,
+                    "voiceDistance","voiceDistanceMeters","voiceBackend","voiceEngine","voiceName","voiceRate","voicePitch","rideFocusEnabled","zipVoiceSteps",
+            "riderMassKg","bikeMassKg","cdaM2","crr","driveEfficiency",PREFER_OFFLINE_MAP,"mapSource")
         if(key in allowed) diagnosticLog.event("settings","changed",mapOf("key" to key,"value" to sharedPreferences?.all?.get(key)))
         if (key == "keepScreen") updateWindow()
         if (key == "theme") updateSystemBars()
@@ -256,6 +252,10 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
     }
 
     fun cancelRidePreparation() {
+        if (engine.live.rideId == null) {
+            engine.course.clear()
+            engine.course.segments.pendingChallenge = null
+        }
         if(pendingAction=="prepare" || pendingAction=="ride")pendingAction=null
         engine.endRidePreparation()
     }

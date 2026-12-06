@@ -14,7 +14,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.IconButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -31,7 +31,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -86,7 +86,7 @@ private class HistorySheetMotion(initialGeometry:HistorySheetGeometry,initial:Hi
 
 /** A single interactive map behind a nested-scrolling, three-anchor continuous report. */
 @Composable internal fun HistoryMapSheet(rideId:Long,hasRoute:Boolean,listState:LazyListState,
-    initialData:Boolean,active:Boolean,
+    initialData:Boolean,active:Boolean,title:String,
     map:@Composable (bottomObscuredFraction:Float,active:Boolean)->Unit,
     content:LazyListScope.()->Unit) {
     var savedAnchor by rememberSaveable(rideId) {
@@ -147,7 +147,12 @@ private class HistorySheetMotion(initialGeometry:HistorySheetGeometry,initial:Hi
         }
         if(hasRoute && mapCreated) map(geometry.obscuredFraction(motion.anchor),active && visible)
         val sheetShape=remember {RoadShape.sheet.copy(bottomStart=CornerSize(0.dp),bottomEnd=CornerSize(0.dp))}
-        Surface(Modifier.fillMaxSize().offset {IntOffset(0,motion.offset.roundToInt())}
+        // Measure the list to the exposed part of the sheet so its last item stays reachable.
+        Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().layout { measurable, constraints ->
+            val height = (constraints.maxHeight - motion.offset.roundToInt()).coerceIn(0, constraints.maxHeight)
+            val sheet = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
+            layout(sheet.width, sheet.height) { sheet.placeRelative(0, 0) }
+        }
             .nestedScroll(connection),shape=if(visible)sheetShape else RectangleShape,color=rc.bg,shadowElevation=if(hasRoute && visible)4.dp else 0.dp) {
             Column(Modifier.fillMaxSize()) {
                 if(hasRoute) {
@@ -161,21 +166,29 @@ private class HistorySheetMotion(initialGeometry:HistorySheetGeometry,initial:Hi
                         Box(Modifier.fillMaxWidth().height(16.dp),contentAlignment=Alignment.Center) {
                             Box(Modifier.width(30.dp).height(4.dp).clip(RoadShape.small).background(rc.line))
                         }
-                        Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal=18.dp)) {
-                            HistorySheetAnchor.entries.forEach {target->
-                                TextButton(onClick={
-                                    scope.launch {
-                                        if(target!=HistorySheetAnchor.DATA)listState.scrollToItem(0)
-                                        motion.moveTo(target)
-                                    }
-                                },modifier=Modifier.weight(1f).height(48.dp),shape=RoadShape.control,
-                                    contentPadding=PaddingValues(horizontal=6.dp)) {
-                                    Text(target.title,color=if(motion.anchor==target)rc.green else rc.muted,fontSize=13.sp,
-                                        fontWeight=if(motion.anchor==target)FontWeight.SemiBold else FontWeight.Normal)
+                        Row(Modifier.fillMaxWidth().height(48.dp).padding(start=18.dp,end=8.dp),
+                            verticalAlignment=Alignment.CenterVertically) {
+                            Text(title,Modifier.weight(1f),color=rc.ink,fontSize=16.sp,
+                                fontWeight=FontWeight.SemiBold,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            fun moveTo(target:HistorySheetAnchor) {
+                                scope.launch {
+                                    if(target!=HistorySheetAnchor.DATA)listState.scrollToItem(0)
+                                    motion.moveTo(target)
                                 }
+                            }
+                            val above=if(motion.anchor==HistorySheetAnchor.MAP)HistorySheetAnchor.OVERVIEW else HistorySheetAnchor.DATA
+                            val below=if(motion.anchor==HistorySheetAnchor.DATA)HistorySheetAnchor.OVERVIEW else HistorySheetAnchor.MAP
+                            IconButton(enabled=motion.anchor!=HistorySheetAnchor.DATA,onClick={moveTo(above)}) {
+                                RoadSymbol(RoadIcon.ChevronUp,if(motion.anchor==HistorySheetAnchor.DATA)rc.line else rc.green,
+                                    Modifier.size(20.dp),contentDescription="展开骑行数据")
+                            }
+                            IconButton(enabled=motion.anchor!=HistorySheetAnchor.MAP,onClick={moveTo(below)}) {
+                                RoadSymbol(RoadIcon.ChevronDown,if(motion.anchor==HistorySheetAnchor.MAP)rc.line else rc.green,
+                                    Modifier.size(20.dp),contentDescription="展开骑行地图")
                             }
                         }
                     }
+                    androidx.compose.material3.HorizontalDivider(color = rc.line)
                 }
                 LazyColumn(state=listState,modifier=Modifier.weight(1f).fillMaxWidth(),
                     contentPadding=PaddingValues(start=18.dp,top=12.dp,end=18.dp,bottom=28.dp),

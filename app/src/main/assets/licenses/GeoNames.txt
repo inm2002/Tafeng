@@ -1,0 +1,12 @@
+Offline city centres
+
+Source: GeoNames geographical database, provided by GeoNames and its contributors.
+https://www.geonames.org/about.html
+
+Data license: Creative Commons Attribution 4.0 International (CC BY 4.0).
+https://creativecommons.org/licenses/by/4.0/
+
+The app includes selected Chinese city names, WGS84 coordinates and GeoNames IDs
+from the GeoNames data snapshot distributed in geonamescache 2.0.0. We matched
+names to the app's offline map catalog, checked each centre against its region
+boundary, and rounded coordinates to five decimal places.

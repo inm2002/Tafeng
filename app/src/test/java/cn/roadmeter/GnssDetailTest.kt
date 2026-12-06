@@ -4,6 +4,38 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GnssDetailTest {
+    @Test fun pauseAndResumePreserveActualDashboardFixButRestartDistanceAndClock() {
+        for (speed in listOf(0.0, 4.0)) {
+            val tracks=RideMotionTracks<Double> { a,b -> kotlin.math.abs(a-b) }
+            val fix=TrackFix(0.0,10_000L,4.0,speed,0.2)
+            tracks.clock.take(fix.timeMs)
+            tracks.recorder.update(fix)
+            tracks.display.update(fix)
+            tracks.speed.update(fix.timeMs,0.0,0.0,4.0,speed,0.2)
+            val until=tracks.speed.validUntilMs
+
+            tracks.resetSegment(keepReceiver=true)
+            assertEquals(speed,tracks.speed.speedMps(10_001L)!!,0.0)
+            assertEquals(10_000L,tracks.speed.observedMs)
+            assertNull(tracks.speed.speedMps(until+1))
+            assertNull(tracks.display.update(fix))
+            assertFalse(tracks.clock.take(10_000L))
+            assertTrue(tracks.clock.take(10_500L))
+            val next=fix.copy(point=30.0,timeMs=10_500L)
+            assertEquals(0.0,tracks.recorder.update(next)!!.meters,0.0)
+            tracks.resetSegment(keepReceiver=false)
+            assertNull(tracks.speed.speedMps(10_001L))
+            assertEquals(0L,tracks.speed.observedMs)
+        }
+    }
+
+    @Test fun changingGpsSamplingIntervalPreservesReceiverStatusUntilNewFix() {
+        assertEquals("卫星定位 ±4 m",gnssSubscriptionStatus(true,"卫星定位 ±4 m"))
+        assertEquals("定位精度不足",gnssSubscriptionStatus(true,"定位精度不足"))
+        assertEquals("正在搜索卫星",gnssSubscriptionStatus(true,null))
+        assertEquals("手机定位已关闭",gnssSubscriptionStatus(false,"卫星定位 ±4 m"))
+    }
+
     @Test fun twoFrequenciesCountAsOneSpacecraftAndConstellationsKeepSeparateIds() {
         val gps=SatelliteReading(1,12,41f,90f,33f,false)
         val secondBand=gps.copy(cn0=22f,used=true)

@@ -22,21 +22,113 @@ def utf16_length(text: str) -> int:
     """Match Android String.length and HTML maxlength, including non-BMP characters."""
     return len(text.encode("utf-16-le")) // 2
 
-PREVIEW = "已骑行12.5公里。均速28公里每小时。功率218瓦。心率146。"
+PREVIEW = "已骑行12.5公里。平均时速28公里。功率218瓦。心率每分钟146次。"
 DIGITS = "零一二三四五六七八九"
-LABELS = {"distance":"已骑行", "speed":"平均速度", "power":"当前功率", "heart_rate":"心率", "cadence":"踏频", "duration":"骑行时间"}
-UNITS = {"km":"公里", "kmh":"公里每小时", "watt":"瓦", "bpm":"次每分钟", "rpm":"转每分钟", "hour":"小时", "minute":"分钟", "second":"秒"}
-EVENTS = {"ride.started":"开始骑行", "ride.paused":"骑行已暂停", "ride.resumed":"继续骑行", "ride.finished":"骑行已结束", "lap":"已完成计圈", "power.disconnected":"功率计已断开", "heart_rate.disconnected":"心率设备已断开",
+LABELS = {"distance":"已骑行", "speed":"平均时速", "power":"功率", "heart_rate":"心率每分钟", "cadence":"踏频每分钟", "duration":"骑行时间"}
+UNITS = {"km":"公里", "kmh":"公里", "watt":"瓦", "bpm":"次", "rpm":"转", "hour":"小时", "minute":"分钟", "second":"秒"}
+EVENTS = {"ride.started":"开始骑行", "ride.paused":"骑行已暂停", "ride.resumed":"继续骑行", "ride.finished":"骑行已结束", "lap":"已计圈", "power.disconnected":"功率计已断开", "heart_rate.disconnected":"心率设备已断开",
           "cadence.low":"踏频偏低", "cadence.high":"踏频偏高", "power.battery_low":"功率计电量低", "heart_rate.battery_low":"心率设备电量低"}
 METRIC_UNIT = {"distance":"km", "speed":"kmh", "power":"watt", "heart_rate":"bpm", "cadence":"rpm"}
 LANGUAGES = {"zh-CN":"中文", "en-US":"English", "ja-JP":"日本語", "es-ES":"Español", "ar-SA":"العربية"}
 # Foreign-language packs use complete numbers, never Chinese number-composition rules.
 TRANSLATIONS = {
  "en-US": (["Distance", "Average speed", "Power", "Heart rate", "Cadence", "Ride time"], ["kilometers", "kilometers per hour", "watts", "beats per minute", "revolutions per minute", "hours", "minutes", "seconds"], ["Ride started", "Ride paused", "Ride resumed", "Ride finished", "Lap recorded", "Power meter disconnected", "Heart rate sensor disconnected", "Cadence below target", "Cadence above target", "Power meter battery low", "Heart rate sensor battery low"]),
- "ja-JP": (["走行距離は", "平均速度は時速", "現在のパワーは", "心拍数は毎分", "ケイデンスは毎分", "走行時間は"], ["キロメートル", "キロメートル", "ワット", "拍", "回転", "時間", "分", "秒"], ["ライドを開始しました", "ライドを一時停止しました", "ライドを再開しました", "ライドを終了しました", "ラップを記録しました", "パワーメーターの接続が切れました", "心拍センサーの接続が切れました", "ケイデンスが目標より低くなっています", "ケイデンスが目標より高くなっています", "パワーメーターの電池残量が少なくなっています", "心拍センサーの電池残量が少なくなっています"]),
+ "ja-JP": (["走行距離", "平均時速", "パワー", "心拍数、毎分", "ケイデンス、毎分", "走行時間"], ["キロ", "キロ", "ワット", "拍", "回転", "時間", "分", "秒"], ["ライド開始", "一時停止", "ライド再開", "ライド終了", "ラップを記録", "パワーメーターの接続が切れました", "心拍センサーの接続が切れました", "ケイデンスを上げて", "ケイデンスを下げて", "パワーメーター、電池残量わずか", "心拍センサー、電池残量わずか"]),
  "es-ES": (["Distancia", "Velocidad media", "Potencia", "Frecuencia cardíaca", "Cadencia", "Tiempo de recorrido"], ["kilómetros", "kilómetros por hora", "vatios", "latidos por minuto", "revoluciones por minuto", "horas", "minutos", "segundos"], ["Recorrido iniciado", "Recorrido en pausa", "Recorrido reanudado", "Recorrido terminado", "Vuelta registrada", "Medidor de potencia desconectado", "Sensor de frecuencia cardíaca desconectado", "Cadencia por debajo del objetivo", "Cadencia por encima del objetivo", "Batería baja del potenciómetro", "Batería baja del sensor de frecuencia cardíaca"]),
  "ar-SA": (["المسافة", "متوسط السرعة", "القدرة", "معدل ضربات القلب", "معدل دوران الدواسات", "مدة الرحلة"], ["كيلومتر", "كيلومتر في الساعة", "واط", "نبضة في الدقيقة", "دورة في الدقيقة", "ساعة", "دقيقة", "ثانية"], ["بدأت الرحلة", "تم إيقاف الرحلة مؤقتا", "تم استئناف الرحلة", "انتهت الرحلة", "تم تسجيل اللفة", "تم فصل مقياس القدرة", "تم فصل مستشعر ضربات القلب", "معدل دوران الدواسات أقل من الهدف", "معدل دوران الدواسات أعلى من الهدف", "بطارية مقياس القدرة منخفضة", "بطارية مستشعر ضربات القلب منخفضة"])
 }
+
+NAV_KEYS = ("ahead", "meters", "left", "right", "bend_left", "bend_right", "offroute", "further", "rejoin", "arrived")
+LEGACY_NAV_WORDS = {
+    "zh-CN": ("前方", "米", "左转", "右转", "路线向左弯", "路线向右弯", "已偏离路书，请查看路线。", "仍在偏离路书，请查看地图。", "已回到路线上。", "已到达路书终点。"),
+    "ja-JP": ("この先", "メートル", "左折です", "右折です", "左カーブです", "右カーブです", "コースを外れました。ルートを確認してください。", "コースからさらに離れています。地図を確認してください。", "コースに戻りました。", "目的地に到着しました。"),
+    "en-US": ("Ahead", "meters", "turn left", "turn right", "bear left", "bear right", "Off course. Check the route.", "Still moving away from the route. Check the map.", "Back on course.", "You have reached the end of the route."),
+    "es-ES": ("Más adelante", "metros", "gira a la izquierda", "gira a la derecha", "curva a la izquierda", "curva a la derecha", "Te has desviado. Revisa la ruta.", "Sigues alejándote de la ruta. Consulta el mapa.", "Has vuelto a la ruta.", "Has llegado al final de la ruta."),
+    "ar-SA": ("أمامك", "متر", "انعطف يسارا", "انعطف يمينا", "منعطف إلى اليسار", "منعطف إلى اليمين", "خرجت عن المسار. تحقق من الطريق.", "ما زلت تبتعد عن المسار. تحقق من الخريطة.", "عدت إلى المسار.", "وصلت إلى نهاية المسار.")
+}
+
+NAV_WORDS = {
+    **LEGACY_NAV_WORDS,
+    "zh-CN": ("前方", "米", "左转", "右转", "沿路向左转弯", "沿路向右转弯",
+              "已偏离路线。", "请返回原路线。", "已回到原路线。", "已到达终点。"),
+    "ja-JP": ("この先", "メートル", "左へ", "右へ", "左カーブ", "右カーブ",
+              "ルートを外れました。", "元のルートへ。", "ルートに戻りました。", "目的地に到着。"),
+    "en-US": ("In", "meters", "Turn left", "Turn right", "Follow the bend to the left", "Follow the bend to the right",
+              "Off course.", "Return to the route.", "Back on course.", "You’ve reached the end of the route."),
+}
+
+JUNCTION_KEYS = ("straight", "sharp_left", "sharp_right", "uturn", "fork_left", "fork_right", "roundabout", "exit_roundabout")
+JUNCTION_WORDS = {
+    "zh-CN": ("直行", "向左急转", "向右急转", "掉头", "岔路口靠左", "岔路口靠右", "进入环岛", "驶出环岛", "进入环岛，从第{}个出口驶出"),
+    "en-US": ("Continue straight", "Make a sharp left", "Make a sharp right", "Make a U-turn", "Keep left at the fork", "Keep right at the fork", "Enter the roundabout",
+              "Exit the roundabout", "At the roundabout, take the {} exit"),
+    "ja-JP": ("直進", "大きく左へ", "大きく右へ", "Uターン", "分岐は左へ", "分岐は右へ", "ラウンドアバウトへ",
+              "ラウンドアバウトを出ます", "ラウンドアバウト、{}の出口へ"),
+    "es-ES": ("Sigue recto", "Gira en ángulo cerrado a la izquierda", "Gira en ángulo cerrado a la derecha", "Da la vuelta", "Mantente a la izquierda en la bifurcación", "Mantente a la derecha en la bifurcación",
+              "Entra en la rotonda", "Sal de la rotonda", "En la rotonda, toma la salida número {}"),
+    "ar-SA": ("تابع مباشرة", "انعطف يسارا بحدة", "انعطف يمينا بحدة", "استدر للخلف", "الزم اليسار عند التفرع", "الزم اليمين عند التفرع", "ادخل الدوار",
+              "اخرج من الدوار", "عند الدوار اسلك المخرج رقم {}"),
+}
+NAV_DIRECTIONS = {"left", "right", "bend_left", "bend_right", *JUNCTION_KEYS,
+                  *(f"roundabout_{n}" for n in range(1, 31))}
+
+def navigation_sentences(items, locale):
+    texts = {item["id"]:item["text"] for item in items}
+    separator = {"zh-CN":"，", "ja-JP":"、", "ar-SA":"، "}.get(locale,", ")
+    end = "。" if locale in ("zh-CN","ja-JP") else "."
+    sentences = []
+    for meters in (50,100):
+        for direction in ("left", "right", "bend_left", "bend_right", *JUNCTION_KEYS):
+            lead = texts[f"phrase.nav.ahead.{meters}"].rstrip("。.，,、")
+            action = texts["event.nav."+direction].rstrip("。.")
+            if locale == "en-US" and action:
+                action = action[0].lower() + action[1:]
+            sentences.append({"id":f"phrase.nav.{direction}.{meters}", "text":lead+separator+action+end,
+                              "group":"导航整句"})
+    return sentences
+
+def navigation_items(locale):
+    items = [{"id": "event.nav." + key, "text": phrase, "group": "路书导航"}
+             for key, phrase in zip(NAV_KEYS, NAV_WORDS[locale], strict=True)]
+    words = JUNCTION_WORDS[locale]
+    items.extend({"id": "event.nav." + key, "text": phrase, "group": "路书导航"}
+                 for key, phrase in zip(JUNCTION_KEYS, words[:-1], strict=True))
+    # Record the instruction as a sentence: the ordinal's word order and pronunciation vary by locale.
+    for exit_number in range(1, 31):
+        number = integer_text(exit_number) if locale == "zh-CN" else str(exit_number)
+        if locale == "en-US":
+            from num2words import num2words
+            number = num2words(exit_number, lang="en", to="ordinal")
+        elif locale == "ja-JP":
+            common_exits = ("一つ目", "二つ目", "三つ目", "四つ目", "五つ目")
+            number = (common_exits[exit_number-1] if exit_number <= len(common_exits)
+                      else foreign_number_text(str(exit_number), locale) + "番目")
+        items.append({"id": f"event.nav.roundabout_{exit_number}", "text": words[-1].format(number), "group": "环岛出口"})
+    # Record the distance in one breath, with the preposition in its natural position.
+    patterns = {"zh-CN": "前方{}米", "ja-JP": "{}メートル先", "en-US": "In {} meters",
+                "es-ES": "En {} metros", "ar-SA": "بعد {} متر"}
+    for meters in range(10, 211, 10):
+        number = integer_text(meters) if locale == "zh-CN" else foreign_number_text(str(meters), locale)
+        items.append({"id": f"phrase.nav.ahead.{meters}", "text": patterns[locale].format(number), "group": "导航距离预告"})
+    segment_words = {
+        "zh-CN": ("进入赛段，开始计时。","赛段完成。"),
+        "ja-JP": ("セグメント開始。","セグメント終了。"),
+        "en-US": ("Segment started.","Segment complete."),
+        "es-ES": ("Inicio del segmento.","Segmento completado."),
+        "ar-SA": ("بدأ توقيت المقطع.","اكتمل المقطع."),
+    }
+    for key,text in zip(("start","finish"),segment_words[locale],strict=True):
+        items.append({"id":"event.segment."+key,"text":text,"group":"个人赛段"})
+    joined, interrupted = {
+        "zh-CN": ("已进入路线。", "赛段计时已中断。"),
+        "ja-JP": ("ルート案内開始。", "セグメント計測中断。"),
+        "en-US": ("You're on the route.", "Segment timing stopped."),
+        "es-ES": ("Ya estás en la ruta.", "Cronometraje del segmento interrumpido."),
+        "ar-SA": ("أنت الآن على المسار.", "توقف توقيت المقطع."),
+    }[locale]
+    items.append({"id":"event.nav.joined", "text":joined, "group":"路书导航"})
+    items.append({"id":"event.segment.interrupted", "text":interrupted, "group":"个人赛段"})
+    return items + navigation_sentences(items,locale)
 
 COMMON_VALUES = {"distance": (5, 10, 12.5, 20, 50, 100), "speed": (20, 25, 28, 30),
                  "power": (100, 150, 200, 250), "heart_rate": (120, 130, 140, 150, 160),
@@ -93,7 +185,7 @@ def library_items(extended: bool = False, locale: str = "zh-CN") -> list[dict]:
                     label=labels[list(LABELS).index(metric)]
                     unit=units[list(UNITS).index(METRIC_UNIT[metric])]
                     spoken=foreign_number_text(str(value),locale)
-                    items.append({"id":f"phrase.{metric}.{suffix}","text":f"{label}{spoken}{unit}です。","group":"常用整句"})
+                    items.append({"id":f"phrase.{metric}.{suffix}","text":f"{label}{spoken}{unit}。","group":"常用整句"})
             # The counter changes the reading of the preceding number (e.g. 一分 / いっぷん).
             for unit,word,count in (("minute","分",60),("hour","時間",25),("second","秒",60)):
                 for n in range(count):
@@ -109,7 +201,7 @@ def library_items(extended: bool = False, locale: str = "zh-CN") -> list[dict]:
             # Use an idiomatic unit-bearing heading followed by a standalone number.
             headers=["المسافة بالكيلومترات","متوسط السرعة بالكيلومترات في الساعة","القدرة بالواط","معدل ضربات القلب بالنبضات في الدقيقة","معدل دوران الدواسات بالدورات في الدقيقة"]
             items += [{"id":f"lead.{metric}","text":word,"group":"带单位指标"} for metric,word in zip(METRIC_UNIT,headers)]
-        return items
+        return items + navigation_items(locale)
     items = [{"id":f"n.{n}","text":integer_text(n),"group":"数值"} for n in range(1000 if extended else 300)]
     items += [{"id":f"{p}.{n}","text":DIGITS[n]+suffix,"group":"数值补全"} for p,suffix in (("h","百"),("k","千")) for n in range(1,10)]
     items += [{"id":f"tail.{n}","text":integer_text(n,False),"group":"数值补全"} for n in range(10,20)]
@@ -124,10 +216,10 @@ def library_items(extended: bool = False, locale: str = "zh-CN") -> list[dict]:
             spoken = integer_text(int(whole)) + ("点" + DIGITS[int(decimal)] if decimal else "")
             with_unit = spoken + UNITS[METRIC_UNIT[metric]]
             suffix = str(value).replace(".", "_")
-            phrase = f"每分钟踩踏{spoken}转" if metric == "cadence" else LABELS[metric] + with_unit
+            phrase = LABELS[metric] + with_unit
             items.append({"id": f"phrase.{metric}.{suffix}", "text": phrase, "group": "常用整句"})
-    items.append({"id":"value.heart_rate.146","text":"一百四十六次每分钟","group":"数值连读"})
-    return items
+    items.append({"id":"value.heart_rate.146","text":"一百四十六次","group":"数值连读"})
+    return items + navigation_items(locale)
 
 def validate_value(value: str) -> None:
     if not re.fullmatch(r"(?:0|[1-9][0-9]{0,3})(?:\.[0-9])?", value): raise ValueError("只支持 0–9999 和一位小数")
@@ -225,7 +317,9 @@ def master_audio(source:Path, target:Path, ffmpeg:Path) -> dict:
     return {"frames":len(out),"duration":len(out)/RATE,"gainDb":20*math.log10(gain),"trimStartMs":start/RATE*1000,"trimEndMs":(original_frames-end)/RATE*1000,"peak":max(abs(x) for x in out)/32768}
 
 def compose(paths:dict[str,Path], metrics:list[tuple[str,str]], target:Path, scheme:str="zh-hierarchical-v1", rhythm=None) -> list[dict]:
-    segments=plan_metrics(metrics,set(paths),scheme,rhythm)
+    return compose_plan(paths, plan_metrics(metrics,set(paths),scheme,rhythm), target)
+
+def compose_plan(paths, segments, target):
     from pack_dsp import Joiner, prepare
     mix = Joiner()
     cache = {}
@@ -245,7 +339,7 @@ def compose(paths:dict[str,Path], metrics:list[tuple[str,str]], target:Path, sch
     write_pcm(target, mix.pcm)
     return [{"id":a,"pauseMs":b} for a,b in segments]
 
-def build_package(project:Path, name:str, pack_id:str, items:list[dict], generator:dict, ffmpeg:Path, locale:str="zh-CN", progress=lambda done,total:None, cancelled=lambda:None, *, source_date_epoch:int|None=None) -> Path:
+def build_package(project:Path, name:str, pack_id:str, items:list[dict], generator:dict, ffmpeg:Path, locale:str="zh-CN", progress=lambda done,total:None, cancelled=lambda:None, *, source_date_epoch:int|None=None, revision:int=1) -> Path:
     if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{1,63}",pack_id): raise ValueError("语音包标识无效")
     if not name.strip() or utf16_length(name)>40 or any(ord(c)<32 for c in name): raise ValueError("名称为 1–40 字")
     reference_source=str(generator.get("referenceSource") or "").strip()
@@ -278,7 +372,9 @@ def build_package(project:Path, name:str, pack_id:str, items:list[dict], generat
     if reference_source:
         notices.append({"title":"参考声音来源","text":reference_source})
     created = datetime.now(timezone.utc) if source_date_epoch is None else datetime.fromtimestamp(source_date_epoch, timezone.utc)
-    manifest={"format":"tafeng.voicepack","version":1,"id":pack_id,"name":name.strip(),"locale":locale,"numberScheme":scheme,"previewKind":"composed","description":f"{LANGUAGES.get(locale,locale)}骑行播报 · 完整提示与数值索引","author":"本地制作"+(" · "+reference_source if reference_source else ""),"createdAt":created.isoformat(),"generator":generator,"licenseNotices":notices,"sampleRate":RATE,"channels":1,"encoding":"pcm_s16le","coverage":{"numberMax":9999 if locale=="zh-CN" else max(int(c["id"][2:]) for c in clips if re.fullmatch(r"n\.\d+",c["id"])),"decimalPlaces":1,"metrics":list(METRIC_UNIT),"events":[key for key in EVENTS if "event."+key in paths]},"previewClipId":"preview.summary","clips":clips}
+    manifest={"format":"tafeng.voicepack","version":1,"id":pack_id,"name":name.strip(),"locale":locale,"numberScheme":scheme,"previewKind":"composed","description":f"{LANGUAGES.get(locale,locale)}骑行播报 · 完整提示与数值索引","author":"本地制作"+(" · "+reference_source if reference_source else ""),"createdAt":created.isoformat(),"generator":generator,"licenseNotices":notices,"sampleRate":RATE,"channels":1,"encoding":"pcm_s16le","coverage":{"numberMax":9999 if locale=="zh-CN" else max(int(c["id"][2:]) for c in clips if re.fullmatch(r"n\.\d+",c["id"])),"decimalPlaces":1,"metrics":list(METRIC_UNIT),"events":[key.removeprefix("event.") for key in paths if key.startswith("event.")]},"previewClipId":"preview.summary","clips":clips}
+    if type(revision) is not int or revision<1: raise ValueError("修订号无效")
+    manifest["revision"]=revision
     if {"label.duration","unit.hour","unit.minute","unit.second"} <= paths.keys():
         manifest["coverage"]["metrics"].append("duration")
     if rhythm:

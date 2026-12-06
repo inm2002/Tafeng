@@ -2,6 +2,8 @@ package cn.roadmeter
 
 import android.app.Application
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -41,12 +43,12 @@ internal class VoicePackLibraryViewModel(application:Application):AndroidViewMod
         catch(e:CancellationException) {throw e}
         catch(_:Exception) {mutable.value=mutable.value.copy(error="无法读取语音包，请重新打开后重试")}
     }}
-    fun importPack(uri:Uri) {
+    fun importPack(uri:Uri,expectedId:String?=null) {
         if(mutable.value.busy)return
         mutable.value=mutable.value.copy(busy=true,progress=null,error=null,message="正在读取语音包")
         viewModelScope.launch {
             try {
-                val imported=store.importPack(uri,onProgress={progress ->
+                val imported=store.importPack(uri,expectedId,onProgress={progress ->
                     mutable.value=mutable.value.copy(progress=progress)
                 })
                 val items=store.list()
@@ -114,8 +116,13 @@ internal class VoicePackLibraryViewModel(application:Application):AndroidViewMod
 }
 
 @Composable internal fun VoicePackLibrary(model:VoicePackLibraryViewModel,state:VoicePackLibraryState,selectedId:String?,
-    onBeforeAction:()->Unit,onPreview:(String)->Unit,previewId:String?,previewFeedback:String,preparing:Boolean,managing:Boolean=false) {
-    var menuId by remember {mutableStateOf<String?>(null)}
+    onBeforeAction:()->Unit,onPreview:(String)->Unit,previewId:String?,previewFeedback:String,preparing:Boolean) {
+    var updateTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    val updateFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val target = updateTarget
+        updateTarget = null
+        if (uri != null && target != null) model.importPack(uri, target)
+    }
     var renameId by rememberSaveable {mutableStateOf<String?>(null)}
     var deleteId by rememberSaveable {mutableStateOf<String?>(null)}
     var lastPreviewId by remember {mutableStateOf<String?>(null)}
@@ -133,7 +140,7 @@ internal class VoicePackLibraryViewModel(application:Application):AndroidViewMod
             language=null
         }
     }
-    if(managing && languages.size>1) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+    if(languages.size>1) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
         Label("筛选语音包",Modifier.weight(1f))
         Box {
             TextButton(onClick={languageMenu=true},shape=RoadShape.control) {
@@ -147,27 +154,21 @@ internal class VoicePackLibraryViewModel(application:Application):AndroidViewMod
             }
         }
     }
-    state.packs.filter {!managing || language==null || it.locale==language}.forEach {pack ->
+    state.packs.filter {language==null || it.locale==language}.forEach {pack ->
         key(pack.id) {
             val active=selectedId==pack.id
             val playing=previewId==pack.id
             val locale=voicePackLanguageName(pack.locale,includeRegion=false)
-            if(!managing) {
-                VoiceLibraryRow(title=pack.name,subtitle="$locale · 离线语音包",selected=active,enabled=!state.busy,
-                    previewing=playing,onSelect={onBeforeAction();model.select(pack.id)},onPreview={preview(pack.id)},
-                    preparing=preparing)
-            } else VoiceManageRow(title=pack.name,subtitle="$locale · ${voicePackSize(pack.audioBytes)}",
-                active=active,playing=playing,onOpen={onBeforeAction();model.showDetails(pack)},
-                onPreview={preview(pack.id)},previewEnabled=!state.busy,openEnabled=!state.busy) {
-                Box {
-                    IconButton(enabled=!state.busy,onClick={menuId=pack.id}) {
-                        RoadSymbol(RoadIcon.More,rc.muted,contentDescription="${pack.name}的更多选项")
-                    }
-                    DropdownMenu(expanded=menuId==pack.id,onDismissRequest={menuId=null}) {
-                        DropdownMenuItem(text={Text("查看详情")},onClick={menuId=null;onBeforeAction();model.showDetails(pack)})
-                        DropdownMenuItem(text={Text("重命名")},onClick={menuId=null;renameId=pack.id})
-                        DropdownMenuItem(text={Text("删除语音包")},onClick={menuId=null;deleteId=pack.id})
-                    }
+            VoiceLibraryRow(title=pack.name,subtitle="$locale · ${voicePackSize(pack.audioBytes)}",selected=active,
+                enabled=!state.busy,previewing=playing,onSelect={onBeforeAction();model.select(pack.id)},
+                onPreview={preview(pack.id)},preparing=preparing) {
+                LibraryItemMenu("${pack.name}的更多选项",enabled=!state.busy) { dismiss ->
+                    DropdownMenuItem(text={Text("从文件更新")},onClick={
+                        dismiss();onBeforeAction();updateTarget=pack.id;updateFile.launch(arrayOf("*/*"))
+                    })
+                    DropdownMenuItem(text={Text("重命名")},onClick={dismiss();renameId=pack.id})
+                    DropdownMenuItem(text={Text("语音包详情")},onClick={dismiss();onBeforeAction();model.showDetails(pack)})
+                    DropdownMenuItem(text={Text("删除语音包",color=rc.warning)},onClick={dismiss();deleteId=pack.id})
                 }
             }
             if(state.preview==null && lastPreviewId==pack.id && previewFeedback.isNotBlank())
@@ -196,7 +197,11 @@ internal class VoicePackLibraryViewModel(application:Application):AndroidViewMod
                 Column(Modifier.fillMaxWidth().heightIn(max=LocalConfiguration.current.screenHeightDp.dp*.6f)
                     .verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     Text(pack.name,color=rc.ink,fontSize=21.sp,fontWeight=FontWeight.SemiBold)
-                    if(updating)Label("更新后会保留名称和使用状态。")
+                    if(updating) {
+                        val previous=state.packs.firstOrNull {it.id==pack.updateFor}
+                        Label("当前 v${previous?.revision?.coerceAtLeast(1) ?: 1} → 更新文件 v${pack.revision.coerceAtLeast(1)}")
+                        Label("更新后会保留名称和使用状态。")
+                    } else if(pack.revision>0) ValueRow("语音包版本","v${pack.revision}")
                     if(pack.description.isNotBlank())Label(pack.description)
                     OutlinedButton(onClick={preview(pack.id)},enabled=!state.busy,
                         shape=RoadShape.control,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {

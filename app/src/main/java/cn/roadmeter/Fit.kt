@@ -101,7 +101,9 @@ object Fit {
                 !(subsequent?.timeMs==next && subsequent.running)
             if (ev?.timeMs == next && !recordBeforeStop) {
                 val item = events[e++]
-                event.write(data, timestamp(next), 0, if (item.running) 0 else 4)
+                // Taking manual control of an automatic pause changes its reason, not the timer.
+                if(e==1 || events[e-2].running!=item.running)
+                    event.write(data, timestamp(next), 0, if (item.running) 0 else 4)
             } else if (samples.getOrNull(s)?.timeMs == next) {
                 val item = samples[s++]
                 record.write(data, timestamp(next), coordinate(item.lat), coordinate(item.lon),
@@ -121,7 +123,7 @@ object Fit {
         }
         session.write(data, 0, timestamp(end), timestamp(ride.startMs), 2, 7, end-ride.startMs,
             ride.timerMs, ride.distanceM * 100, speed(ride.avgSpeedKmh), speed(ride.maxSpeedKmh), ride.avgHr, ride.maxHr,
-            ride.avgPower, ride.maxPower, ride.ascentM.takeIf { it>0 || samples.any { s->s.altitudeM!=null || s.grade!=null } }, 0, laps.size)
+            ride.avgPower, ride.maxPower, ride.recordedAscent(samples.any { it.altitudeM!=null || it.grade!=null }), 0, laps.size)
         activity.write(data, timestamp(end), ride.timerMs, 1, 0, 26, 1,
             timestamp(end) + TimeZone.getDefault().getOffset(end) / 1000)
 

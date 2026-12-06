@@ -118,14 +118,25 @@ import java.time.ZoneId
                 Text(clockText(seconds),color=ink,fontSize=13.sp)
             }
         }
-        if(bars.isNotEmpty()) {
+        if(month!=null && bars.isNotEmpty()) {
             val peak=bars.max().coerceAtLeast(1.0)
             val description=remember(bars){bars.mapIndexedNotNull {i,d->if(d>0)"${i+1}日 ${decimal(d/1000)} 公里" else null}.joinToString("、")}
-            Canvas(Modifier.fillMaxWidth().padding(top=5.dp).height(22.dp).semantics{contentDescription=description}) {
-                val step=size.width/bars.size
-                bars.forEachIndexed {i,v->
-                    val height=(size.height*v/peak).toFloat().coerceAtLeast(2.dp.toPx())
-                    drawRect(if(v==0.0)green.copy(alpha=.28f) else green,Offset(i*step,size.height-height),Size(step*.64f,height))
+            var day by remember(month){mutableStateOf<Int?>(null)}
+            Box(Modifier.fillMaxWidth().padding(top=5.dp).height(30.dp).semantics{contentDescription=description}
+                .chartInspection(month){at->day=at?.let{(it*bars.size).toInt().coerceIn(bars.indices)}}) {
+                Canvas(Modifier.matchParentSize()) {
+                    val step=size.width/bars.size
+                    bars.forEachIndexed {i,v->
+                        val height=(size.height*v/peak).toFloat().coerceAtLeast(2.dp.toPx())
+                        drawRect(if(v==0.0)green.copy(alpha=.28f) else green,Offset(i*step,size.height-height),Size(step*.64f,height))
+                    }
+                    day?.let {
+                        val x=(it+.32f)*step
+                        drawLine(ink,Offset(x,0f),Offset(x,size.height),1.dp.toPx())
+                    }
+                }
+                day?.let {
+                    ChartReadout((it+.32f)/bars.size,"${month.monthValue} 月 ${it+1} 日",listOf(decimal(bars[it]/1000)+" km"))
                 }
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {

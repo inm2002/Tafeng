@@ -16,7 +16,8 @@ import java.util.UUID
 import javax.xml.parsers.SAXParserFactory
 
 internal data class CourseCue(val point: RoutePoint, val name: String)
-internal data class BikeCourse(val name: String, val segments: List<List<RoutePoint>>, val cues: List<CourseCue> = emptyList()) {
+internal data class BikeCourse(val name: String, val segments: List<List<RoutePoint>>, val cues: List<CourseCue> = emptyList(),
+                              val pauseJoins:Map<Int,Long> = emptyMap()) {
     val distanceM: Double by lazy { segments.sumOf { segment ->
         var meters = 0.0
         for (i in 1 until segment.size) {
@@ -28,7 +29,8 @@ internal data class BikeCourse(val name: String, val segments: List<List<RoutePo
     } }
 }
 
-internal data class CourseEntry(val id: String, val name: String, val distanceM: Double)
+internal data class CourseEntry(val id: String, val name: String, val distanceM: Double, val category: String = "",
+                               val legacyGeometry:Boolean=false)
 
 private const val maxCourseBytes = 16 * 1024 * 1024
 private const val maxCoursePoints = 100_000
@@ -37,6 +39,7 @@ private const val maxCourseCues = 2000
 private const val maxNameLength = 256
 private const val gpx11 = "http://www.topografix.com/GPX/1/1"
 private const val gpx10 = "http://www.topografix.com/GPX/1/0"
+private const val courseExtension="urn:tafeng:course:1"
 
 private fun hasCourseLine(segments: List<List<RoutePoint>>) = segments.any { segment ->
     segment.size >= 2 && segment.any { it != segment.first() }
@@ -102,10 +105,13 @@ internal object CourseGpx {
             writer.write("<wpt ${coordinates(cue.point)}><name>${cueNames[index]}</name></wpt>\n")
         }
         writer.write("<trk><name>$name</name>\n")
-        for (segment in course.segments) {
+        for ((i,segment) in course.segments.withIndex()) {
             if (segment.isEmpty()) continue
             writer.write("<trkseg>\n")
             for (point in segment) writer.write("<trkpt ${coordinates(point)}/>\n")
+            course.validPauseJoin(i)?.let { duration ->
+                writer.write("<extensions><tf:autoPause xmlns:tf=\"$courseExtension\" durationMs=\"$duration\"/></extensions>\n")
+            }
             writer.write("</trkseg>\n")
         }
         writer.write("</trk></gpx>\n")
@@ -133,12 +139,14 @@ internal object CourseGpx {
     }
 }
 
-private enum class GpxTag { ROOT, METADATA, TRACK, SEGMENT, ROUTE, TRACK_POINT, ROUTE_POINT, WAYPOINT, NAME, OTHER }
+private enum class GpxTag { ROOT, METADATA, TRACK, SEGMENT, ROUTE, TRACK_POINT, ROUTE_POINT, WAYPOINT, NAME, SEGMENT_EXTENSIONS, OTHER }
 
 private class CourseHandler : DefaultHandler2() {
     private val path = ArrayList<GpxTag>()
     private var namespace = ""
     private val tracks = mutableListOf<List<RoutePoint>>()
+    private val pauses=mutableMapOf<Int,Long>()
+    private var firstSegmentInTrack=0
     private val routes = mutableListOf<List<RoutePoint>>()
     private val waypoints = mutableListOf<CourseCue>()
     private val routeCues = mutableListOf<CourseCue>()
@@ -169,6 +177,10 @@ private class CourseHandler : DefaultHandler2() {
                 namespace = uri
                 GpxTag.ROOT
             }
+            uri==courseExtension && parent==GpxTag.SEGMENT_EXTENSIONS && localName=="autoPause" -> {
+                if(tracks.lastIndex>firstSegmentInTrack) attributes.getValue("durationMs")?.toLongOrNull()?.let {pauses[tracks.lastIndex]=it}
+                GpxTag.OTHER
+            }
             uri != namespace -> GpxTag.OTHER
             parent == GpxTag.ROOT && localName == "metadata" -> GpxTag.METADATA
             parent == GpxTag.ROOT && localName == "trk" -> GpxTag.TRACK
@@ -176,12 +188,14 @@ private class CourseHandler : DefaultHandler2() {
             parent == GpxTag.ROOT && localName == "wpt" -> GpxTag.WAYPOINT
             parent == GpxTag.TRACK && localName == "trkseg" -> GpxTag.SEGMENT
             parent == GpxTag.SEGMENT && localName == "trkpt" -> GpxTag.TRACK_POINT
+            parent == GpxTag.SEGMENT && localName == "extensions" -> GpxTag.SEGMENT_EXTENSIONS
             parent == GpxTag.ROUTE && localName == "rtept" -> GpxTag.ROUTE_POINT
             localName == "name" && parent in nameParents -> GpxTag.NAME
             else -> GpxTag.OTHER
         }
         path.add(tag)
         when (tag) {
+            GpxTag.TRACK -> firstSegmentInTrack=tracks.size
             GpxTag.SEGMENT, GpxTag.ROUTE -> {
                 if (tracks.size + routes.size >= maxCourseSegments) throw IOException("GPX 超过 4096 个路段，请按行程拆分。")
                 val segment = mutableListOf<RoutePoint>()
@@ -247,7 +261,16 @@ private class CourseHandler : DefaultHandler2() {
         val waypointSet = waypoints.toHashSet()
         val cues = waypoints + routeCues.filterNot { it in waypointSet }
         if (segments.sumOf { it.size } + cues.size > maxCoursePoints) throw IOException("路线和提示点合计超过 10 万个，请按行程拆分。")
-        return BikeCourse(fileName ?: (if (useTracks) trackName else routeName) ?: fallbackTitle, segments, cues)
+        val name=fileName ?: (if (useTracks) trackName else routeName) ?: fallbackTitle
+        if(!useTracks || pauses.isEmpty())return BikeCourse(name,segments,cues)
+        val original=BikeCourse(name,tracks,cues,pauses)
+        val valid=mutableMapOf<Int,Long>()
+        var newIndex=0
+        for(i in tracks.indices)if(tracks[i].isNotEmpty()) {
+            original.validPauseJoin(i)?.let { valid[newIndex]=it }
+            newIndex++
+        }
+        return BikeCourse(name,segments,cues,valid)
     }
 
     companion object {
@@ -256,9 +279,14 @@ private class CourseHandler : DefaultHandler2() {
 }
 
 /** A small header and GPX payload share one atomic file, so the catalogue and geometry cannot diverge. */
-internal class CourseLibrary(appFilesDir: File) {
-    constructor(context: Context) : this(context.applicationContext.filesDir)
+internal class CourseLibrary(appFilesDir: File, private val terrainDir:File?) {
+    constructor(appFilesDir:File):this(appFilesDir,null)
+    constructor(context: Context) : this(context.applicationContext.filesDir,TerrainElevationStore.directory(context))
     private val directory = File(appFilesDir, "course-library-v1")
+    private data class Opened(val id:String,val revision:Long,val segment:Boolean,val course:BikeCourse)
+    @Volatile private var opened:Opened?=null
+    private val lengths=java.util.concurrent.ConcurrentHashMap<Pair<String,Boolean>,Pair<Long,Double>>()
+    internal fun <T> withStableEntries(action: () -> T): T = synchronized(publishLock, action)
 
     fun list(): List<CourseEntry> = directory.listFiles()?.mapNotNull { file ->
         if (!file.isFile || file.extension != "course" || !validId.matches(file.nameWithoutExtension)) return@mapNotNull null
@@ -267,12 +295,48 @@ internal class CourseLibrary(appFilesDir: File) {
         } catch (_: IOException) { null }
     }?.sortedWith(compareBy<CourseEntry> { it.name }.thenBy { it.id }).orEmpty()
 
-    fun load(id: String): BikeCourse? {
+    fun get(id: String): CourseEntry? {
+        if (!validId.matches(id)) return null
+        return try {
+            DataInputStream(File(directory, "$id.course").inputStream().buffered()).use { readHeader(it, id) }
+        } catch (_: FileNotFoundException) { null }
+    }
+
+    fun load(id: String): BikeCourse? = readCourse(id)?.second
+
+    /** Resolve older routes on demand; library thumbnails and saved race results keep their original geometry. */
+    fun loadForNavigation(context:Context,id:String,segment:Boolean=false):BikeCourse? {
+        val entry=get(id) ?: return null
+        val revision=OfflineMaps.get(context).catalogRevision.value
+        opened?.takeIf {it.id==id && it.segment==segment && it.revision==revision && it.course.name==entry.name}?.let {return it.course}
+        val (format,raw)=readCourse(id) ?: return null
+        val course=when {
+            raw.segments.size<2->raw
+            segment && format!=currentHeader->legacySegmentGeometry(raw) {derivedStoredCourse(context,it)}
+            segment->raw
+            format!=currentHeader->legacyCourseGeometry(context,raw)
+            else->derivedStoredCourse(context,raw)
+        }
+        val distance=course.distanceM
+        if(entry.legacyGeometry)lengths[entry.id to segment]=revision to distance
+        opened=Opened(id,revision,segment,course)
+        return course
+    }
+
+    fun displayDistance(context:Context,entry:CourseEntry,segment:Boolean):Double? {
+        if(!entry.legacyGeometry)return entry.distanceM
+        val revision=OfflineMaps.get(context).catalogRevision.value
+        return lengths[entry.id to segment]?.takeIf {it.first==revision}?.second
+            ?: loadForNavigation(context,entry.id,segment)?.distanceM
+    }
+
+    private fun readCourse(id: String): Pair<Int,BikeCourse>? {
         if (!validId.matches(id)) return null
         return try {
             DataInputStream(File(directory, "$id.course").inputStream().buffered()).use {
-                val entry = readHeader(it, id)
-                CourseGpx.read(it, entry.name)
+                val format=it.readInt()
+                val entry = readHeader(it, id,format)
+                format to CourseGpx.read(it, entry.name).copy(name = entry.name)
             }
         } catch (_: FileNotFoundException) { null }
     }
@@ -287,9 +351,10 @@ internal class CourseLibrary(appFilesDir: File) {
         try {
             FileOutputStream(pending).use { file ->
                 val out = DataOutputStream(file.buffered())
-                out.writeInt(magic)
+                out.writeInt(currentHeader)
                 out.writeUTF(course.name)
                 out.writeDouble(distance)
+                out.writeUTF("")
                 CourseGpx.write(course, DigestOutputStream(out, digest))
                 out.flush()
                 file.fd.sync()
@@ -298,43 +363,92 @@ internal class CourseLibrary(appFilesDir: File) {
             val id = contentId(hash)
             val entry = CourseEntry(id, course.name, distance)
             val destination = File(directory, "$id.course")
-            if (destination.isFile) return entry
-            // Earlier library files use random v4 UUIDs. Keep their IDs (including any active selection).
-            for (candidate in list()) {
-                if (candidate.id[14] != '4' || candidate.name != course.name || candidate.distanceM != distance) continue
-                val same = try {
-                    DataInputStream(File(directory, "${candidate.id}.course").inputStream().buffered()).use { input ->
-                        readHeader(input, candidate.id)
-                        val prior = MessageDigest.getInstance("SHA-256")
-                        val block = ByteArray(8192)
-                        var n = input.read(block)
-                        while (n != -1) { prior.update(block, 0, n); n = input.read(block) }
-                        MessageDigest.isEqual(hash, prior.digest())
-                    }
-                } catch (_: FileNotFoundException) { false }
-                if (same) return candidate
-            }
             synchronized(publishLock) {
-                // Another importer can publish the same content while this one reads legacy entries.
-                if (!destination.isFile) Files.move(pending.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                get(id)?.let { return it }
+                for (candidate in list()) {
+                    if (candidate.distanceM != distance) continue
+                    try {
+                        // Older random IDs cannot be looked up by the original content hash.
+                        if (candidate.id[14] == '4' && originalDigestMatches(candidate.id, hash)) return candidate
+                        // A rider can export the renamed copy and later import it again.
+                        if (candidate.name == course.name && load(candidate.id) == course) return candidate
+                    } catch (_: IOException) {
+                        // An unreadable entry must not prevent importing another route.
+                    }
+                }
+                // A freshly imported course can reuse the content ID of a previously removed one.
+                terrainDir?.let { TerrainElevationStore.forgetRoute(it,id) }
+                Files.move(pending.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
             }
             return entry
         } finally { pending.delete() }
     }
 
-    fun remove(id: String): Boolean = validId.matches(id) && File(directory, "$id.course").delete()
+    private fun originalDigestMatches(id: String, hash: ByteArray): Boolean =
+        DataInputStream(File(directory, "$id.course").inputStream().buffered()).use { input ->
+            readHeader(input, id)
+            val prior = MessageDigest.getInstance("SHA-256")
+            val block = ByteArray(8192)
+            var n = input.read(block)
+            while (n != -1) { prior.update(block, 0, n); n = input.read(block) }
+            MessageDigest.isEqual(hash, prior.digest())
+        }
 
-    private fun readHeader(input: DataInputStream, id: String): CourseEntry {
-        if (input.readInt() != magic) throw IOException("此路书记录无法读取。")
+    fun updateDetails(id: String, name: String, category: String): CourseEntry = synchronized(publishLock) {
+        val title = name.trim()
+        val label = category.trim()
+        require(title.length in 1..maxNameLength) { "名称须为 1 至 256 个字符。" }
+        require(label.length <= 40) { "分类名称最多 40 个字符。" }
+        require(listOf(title, label).all { text -> text.codePoints().allMatch {
+            !Character.isISOControl(it) && it != 0x2028 && it != 0x2029 &&
+                (it in 0x20..0xd7ff || it in 0xe000..0xfffd || it in 0x10000..0x10ffff)
+        } }) { "名称和分类须为单行文字。" }
+        val old = get(id) ?: throw IOException("这条路线已移除。")
+        val entry = old.copy(name = title, category = label)
+        if (old == entry) return@synchronized old
+        val destination = File(directory, "$id.course")
+        val pending = File.createTempFile("edit-", ".tmp", directory)
+        try {
+            DataInputStream(destination.inputStream().buffered()).use { input ->
+                val format=input.readInt()
+                readHeader(input, id,format)
+                FileOutputStream(pending).use { file ->
+                    val out = DataOutputStream(file.buffered())
+                    out.writeInt(if(format==currentHeader)currentHeader else editableHeader)
+                    out.writeUTF(entry.name)
+                    out.writeDouble(entry.distanceM)
+                    out.writeUTF(entry.category)
+                    // Keep the original GPX bytes for stable IDs and duplicate detection.
+                    input.copyTo(out)
+                    out.flush()
+                    file.fd.sync()
+                }
+            }
+            Files.move(pending.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            entry
+        } finally { pending.delete() }
+    }
+
+    fun remove(id: String): Boolean = synchronized(publishLock) {
+        val removed=validId.matches(id) && File(directory, "$id.course").delete()
+        if(removed) terrainDir?.let { TerrainElevationStore.forgetRoute(it,id) }
+        removed
+    }
+
+    private fun readHeader(input: DataInputStream, id: String,format:Int=input.readInt()): CourseEntry {
+        if (format != originalHeader && format != editableHeader && format != currentHeader) throw IOException("此路书记录无法读取。")
         val name = input.readUTF()
         val distance = input.readDouble()
         if (name.isBlank() || !distance.isFinite() || distance <= 0) throw IOException("此路书记录无法读取。")
-        return CourseEntry(id, name, distance)
+        val category = if (format != originalHeader) input.readUTF() else ""
+        return CourseEntry(id, name, distance, category,format!=currentHeader)
     }
 
     companion object {
         private val publishLock = Any()
-        private const val magic = 0x54464331 // TFC1
+        private const val originalHeader = 0x54464331 // TFC1
+        private const val editableHeader = 0x54464332 // TFC2
+        private const val currentHeader = 0x54464333 // TFC3: newly saved geometry, no legacy source lookup
         private val validId = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
         private fun contentId(digest: ByteArray): String {
             val bytes = digest.copyOf(16)

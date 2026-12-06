@@ -1,6 +1,23 @@
 package cn.roadmeter
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
@@ -56,4 +73,39 @@ internal object RoadIconStyle {
     val standard = 24.dp
     val compact = 20.dp
     const val stroke = 1.75f
+}
+
+
+@Composable internal fun RoadSectionTabs(items: List<String>, current: Int, modifier: Modifier = Modifier,
+    select: (Int) -> Unit) {
+    BoxWithConstraints(modifier.fillMaxWidth().selectableGroup()) {
+        val tabWidth = maxWidth / items.size
+        val offset by animateDpAsState(tabWidth * current, tween(RoadMotion.page), label = "分类位置")
+        HorizontalDivider(Modifier.align(Alignment.BottomCenter), thickness = Dp.Hairline, color = rc.line)
+        Row {
+            items.forEachIndexed { index, title ->
+                val selected = index == current
+                Box(Modifier.weight(1f).selectable(selected, role = Role.Tab, onClick = { select(index) })
+                    .heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center) {
+                    Text(title, color = if (selected) rc.green else rc.muted, fontSize = 15.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                }
+            }
+        }
+        Box(Modifier.align(Alignment.BottomStart).offset { IntOffset(offset.roundToPx(), 0) }.width(tabWidth),
+            contentAlignment = Alignment.Center) {
+            Spacer(Modifier.width(26.dp).height(3.dp).background(rc.green, RoadShape.small))
+        }
+    }
+}
+
+@Composable internal fun LibraryItemMenu(description:String, enabled:Boolean=true, items:@Composable ColumnScope.(() -> Unit) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(enabled=enabled,onClick={open=true}) {
+            RoadSymbol(RoadIcon.More,rc.muted,Modifier.size(20.dp),description)
+        }
+        DropdownMenu(open,{open=false}) { items {open=false} }
+    }
 }

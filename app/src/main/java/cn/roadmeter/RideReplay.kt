@@ -293,14 +293,8 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
             HorizontalDivider(color = rc.line)
             ReplayReadouts(listOf(Triple("踏频",sample?.cadence?.toString() ?: "—","rpm"),
                 Triple("海拔",decimal(sample?.altitudeM,0),"m"),Triple("坡度",decimal(sample?.grade),"%")))
-            if(second>=duration)Text(sample?.let {"已播放完 · 最后记录 ${clockText(it.elapsedSec)} · 可重新播放"}
-                ?: "已播放完 · 没有可显示的记录样本",fontSize=11.sp,color=rc.muted)
-            else if (pauseText!=null) Text("暂停期间保留最后定位。",fontSize=11.sp,color=rc.muted)
-            else if (sample == null) Text("这个时刻没有记录样本。", fontSize = 11.sp, color = rc.muted)
-            else if (sample.lat == null || sample.lon == null || sample.lat !in -90.0..90.0 || sample.lon !in -180.0..180.0)
-                Text("等待定位，地图保留上次位置。", fontSize = 11.sp, color = rc.muted)
         }
-        ReplayTimeline(trace, chartMetric, second, duration, color, seek)
+        ReplayTimeline(data, trace, chartMetric, second, duration, color, seek)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(clockText(second), style = TextStyle(fontFeatureSettings = "tnum"), fontSize = 12.sp,
                 fontWeight = FontWeight.Medium, color = rc.ink)
@@ -343,6 +337,17 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
                 }
             }
         }
+        // Keep the scrubber and transport in place as playback crosses gaps in the track.
+        val status = when {
+            second >= duration -> sample?.let { "已播放完 · 最后记录 ${clockText(it.elapsedSec)} · 可重新播放" }
+                ?: "已播放完 · 没有可显示的记录样本"
+            pauseText != null -> "暂停期间保留最后定位。"
+            sample == null -> "这个时刻没有记录样本。"
+            sample.lat == null || sample.lon == null || sample.lat !in -90.0..90.0 || sample.lon !in -180.0..180.0 ->
+                "等待定位，地图保留上次位置。"
+            else -> ""
+        }
+        Text(status, fontSize = 11.sp, color = rc.muted)
     }
 }
 
@@ -376,12 +381,27 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
     }
 }
 
-/** The graph is also the seek target, so the bottom panel needs only one timeline. */
-@Composable private fun ReplayTimeline(trace: TrainingTrace?, metric: TrainingMetric, second: Long, duration: Long,
+/** Touch previews a sample immediately. A tap or horizontal scrub also seeks the replay. */
+@Composable private fun ReplayTimeline(data: TrainingReview, trace: TrainingTrace?, metric: TrainingMetric, second: Long, duration: Long,
                                       color: Color, seek: (Long) -> Unit) {
     val grid = rc.line
+    val inspectionInk = rc.ink
     val span = duration.coerceAtLeast(1)
     val select by rememberUpdatedState(seek)
+    val inspectionKey = remember(data.ride.id,data.ride.startMs,duration,metric) { Any() }
+    var inspected by remember(inspectionKey) { mutableStateOf<Float?>(null) }
+    val inspectedSecond = inspected?.let { (it.toDouble()*span).roundToLong().coerceIn(0,duration) }
+    val reading = remember(data,metric,inspectedSecond) {
+        inspectedSecond?.let { time ->
+            val pause = data.pauses.pauseAt(data.ride.startMs + time*1000L)
+            val v = replaySampleAt(data.samples,time)?.let(metric::measurement)
+            when {
+                pause != null -> if(pause.automatic) "自动暂停" else "已暂停"
+                v == null -> "此刻无${metric.label}记录"
+                else -> "${metric.label}  ${decimal(v,metric.decimals)} ${metric.unit}"
+            }
+        }
+    }
     fun secondAt(x: Float, width: Int) = (x / width.coerceAtLeast(1)).coerceIn(0f, 1f).times(span).roundToLong().coerceIn(0, duration)
     // Keep this modifier/cache stable while only the cursor second changes.
     val plot=remember(trace,span,color,grid) {
@@ -414,14 +434,17 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
             }
         }
     }
-    Box(Modifier.fillMaxWidth().height(48.dp)
+    Box(Modifier.fillMaxWidth().height(72.dp)
         .semantics {
             contentDescription = "回放时间轴 · ${metric.label}曲线"
-            stateDescription = clockText(second)
+            stateDescription = inspectedSecond?.let { "查看 ${clockText(it)}，$reading" } ?: clockText(second)
             progressBarRangeInfo = ProgressBarRangeInfo(second.toFloat(), 0f..span.toFloat())
             setProgress { target -> select(target.roundToLong().coerceIn(0, duration)); true }
         }
-        .pointerInput(duration) { detectTapGestures { select(secondAt(it.x, size.width)) } }
+        .chartInspection(inspectionKey, consumeHorizontalDrag = false) { inspected=it }
+        .pointerInput(duration) {
+            detectTapGestures(onLongPress = {}, onTap = { select(secondAt(it.x, size.width)) })
+        }
         .pointerInput(duration) {
             detectHorizontalDragGestures(onDragStart = { select(secondAt(it.x, size.width)) }) { change, _ ->
                 change.consume(); select(secondAt(change.position.x, size.width))
@@ -429,10 +452,17 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
         }) {
         Canvas(plot) {}
         Canvas(Modifier.fillMaxSize()) {
-            val x = (second.toDouble() / span * size.width).toFloat().coerceIn(2.dp.toPx(), size.width - 2.dp.toPx())
-            drawLine(color, Offset(x, 3.dp.toPx()), Offset(x, size.height - 3.dp.toPx()), 1.5.dp.toPx())
+            val inset = minOf(2.dp.toPx(),size.width/2f)
+            val x = (second.toDouble() / span * size.width).toFloat().coerceIn(inset, size.width - inset)
             drawCircle(color, 2.5.dp.toPx(), Offset(x, size.height - 3.dp.toPx()))
+            inspected?.let { fraction ->
+                val cursorX = (fraction * size.width).coerceIn(inset,size.width - inset)
+                drawLine(inspectionInk,Offset(cursorX,0f),Offset(cursorX,size.height),1.5.dp.toPx())
+            }
         }
+        val fraction = inspected
+        if(fraction!=null && inspectedSecond!=null && reading!=null)
+            ChartReadout(fraction,clockText(inspectedSecond),listOf(reading),Modifier.matchParentSize())
     }
 }
 

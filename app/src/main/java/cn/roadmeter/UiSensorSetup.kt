@@ -32,7 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private enum class PairStep { Devices, Detail, Type, Prepare, Phone, Search, Test }
+
 
 private data class SensorReading(
     val address: String?, val name: String?, val status: String, val value: Int?, val receivedAt: Long?, val battery: String
@@ -77,7 +77,8 @@ private fun openPhoneSetting(context: Context, action: String) {
 
 @Composable
 internal fun DeviceScreen(ble: Ble, revision: Int, scan: () -> Unit, backToRide: () -> Unit, connectSaved:()->Unit={ble.prepare()},
-    onFinishPreparation:(()->Unit)?=null) {
+    onFinishPreparation:(()->Unit)?=null,
+    navigation:PairNavigation=rememberSaveable(saver=PairNavigation.Saver){PairNavigation()}) {
     val context = LocalContext.current
     // BLE notifications may arrive several times per second. Read system services at most once per second.
     val phone = remember(SystemClock.elapsedRealtime() / 1000) { checkPhone(context) }
@@ -88,14 +89,13 @@ internal fun DeviceScreen(ble: Ble, revision: Int, scan: () -> Unit, backToRide:
     val canZero = ble.canStartZero
     val inRide = ble.inRide
     val found = remember(revision) { ble.devices.toList() }
-    var step by rememberSaveable { mutableStateOf(PairStep.Devices) }
-    var role by rememberSaveable { mutableStateOf("power") }
-    var manual by rememberSaveable { mutableStateOf(false) }
+    val step=navigation.current
+    val role=navigation.role
     var since by rememberSaveable { mutableLongStateOf(0L) }
     var priorPacket by rememberSaveable { mutableLongStateOf(-1L) }
     var received by rememberSaveable { mutableStateOf(false) }
-    var fromSaved by rememberSaveable { mutableStateOf(false) }
     var remove by rememberSaveable { mutableStateOf<String?>(null) }
+    var inlineTest by rememberSaveable { mutableStateOf(false) }
     var replacingAddress by rememberSaveable { mutableStateOf<String?>(null) }
     var replacementRole by rememberSaveable { mutableStateOf("power") }
     var showHelp by rememberSaveable { mutableStateOf(false) }
@@ -105,29 +105,33 @@ internal fun DeviceScreen(ble: Ble, revision: Int, scan: () -> Unit, backToRide:
     val valid = sensor.value != null && sensor.receivedAt?.let { it >= since && it > priorPacket } == true
 
     fun search() {
+        inlineTest=false
         backwards=false
         awaitingPermissionScan=false
         showHelp = false
         if (phone.ready) {
-            step = PairStep.Search
+            navigation.open(PairStep.Search)
             scan()
-        } else step = PairStep.Phone
+        } else navigation.open(PairStep.Phone)
+    }
+    LaunchedEffect(navigation.scanRequested) {
+        if(navigation.scanRequested){navigation.consumeScanRequest();search()}
     }
     fun test(targetRole: String, address: String, reconnect: Boolean) {
         backwards=false
         awaitingPermissionScan=false
         ble.cancelScan()
-        role = targetRole
+        navigation.role = targetRole
         since = SystemClock.elapsedRealtime()
         priorPacket = (if (targetRole == "power") ble.powerAtMs else ble.hrAtMs) ?: -1L
         received = false
         showHelp = false
-        step = PairStep.Test
+        if(step==PairStep.Search || inlineTest) inlineTest=true else navigation.open(PairStep.Test)
         if (reconnect) ble.select(targetRole, address) else ble.prepare()
     }
     fun choose(device: BleDevice) {
         val old = ble.selectedAddress(device.role)
-        fromSaved = false
+
         if (old != null && old != device.address) {
             replacementRole = device.role
             replacingAddress = device.address
@@ -138,25 +142,47 @@ internal fun DeviceScreen(ble: Ble, revision: Int, scan: () -> Unit, backToRide:
         awaitingPermissionScan=false
         if(step==PairStep.Search || step==PairStep.Phone)ble.cancelScan()
         showHelp = false
-        step = when (step) {
-            PairStep.Devices, PairStep.Detail, PairStep.Type -> PairStep.Devices
-            PairStep.Prepare -> PairStep.Type
-            PairStep.Phone -> if (manual) PairStep.Devices else PairStep.Prepare
-            PairStep.Search -> if (manual) PairStep.Devices else PairStep.Phone
-            PairStep.Test -> if (fromSaved) PairStep.Detail else PairStep.Search
-        }
+        inlineTest=false
+        navigation.back()
     }
     BackHandler(step != PairStep.Devices && replacingAddress == null) { back() }
     LaunchedEffect(step, phone.ready, ble.scanning) {
         // Granting Nearby Devices may already have started a scan in MainActivity.
         if (step == PairStep.Phone && awaitingPermissionScan && phone.ready && ble.scanning) {
-            awaitingPermissionScan=false;backwards=false;step=PairStep.Search
+            awaitingPermissionScan=false;backwards=false;navigation.open(PairStep.Search)
         }
     }
-    LaunchedEffect(step, valid) {
-        if (step == PairStep.Test && valid) received = true
+    LaunchedEffect(step, valid, inlineTest) {
+        if ((step == PairStep.Test || inlineTest) && valid) received = true
     }
 
+    @Composable fun ConnectionResult() {
+        val working = valid
+        Section(sensor.name ?: roleTitle(role))
+        Panel {
+            val title = when {
+                working -> "连接成功"
+                received -> "实时信号已中断"
+                sensor.status == "正在连接" -> "正在连接"
+                sensor.status.startsWith("已连接") || sensor.status == "接收中" -> "等待读数"
+                else -> sensor.status
+            }
+            Section(title)
+            Digits(if (valid) sensor.value.toString() + " " + unitFor(role) else "— " + unitFor(role), 31,
+                if (working) rc.green else rc.ink)
+            if (role == "power" && valid && ble.cadence != null) ValueRow("踏频", ble.cadence.toString() + " rpm")
+            if (sensor.status != title) Label("蓝牙状态  ·  " + sensor.status)
+            Label(if (role == "power") "轻踩踏板观察功率变化。静止时设备报告 0 W 也表示数据已到达。" else "让心率设备贴合皮肤，观察上方的心率读数是否更新。")
+        }
+        if (working) {
+            Action(if(onFinishPreparation==null) "完成" else "完成并返回准备出发", { if(onFinishPreparation!=null) onFinishPreparation() else { inlineTest=false;backwards=true;navigation.open(PairStep.Devices) } }, Modifier.fillMaxWidth(), true)
+            Action("连接另一种设备", { navigation.reset();search() }, Modifier.fillMaxWidth())
+        } else {
+            if (!phone.ready) PhoneConditions(phone, scan, backToRide, onReady = { search() })
+            else if (sensor.address != null) Action("重新连接此设备", { test(role, sensor.address, true) }, Modifier.fillMaxWidth(), true)
+            Action("重新选择设备", { search() }, Modifier.fillMaxWidth())
+        }
+    }
     DisposableEffect(ble) { onDispose { ble.cancelScan() } }
     AnimatedContent(targetState=step,transitionSpec={hierarchyMotion(!backwards)},label="配对步骤") { visibleStep ->
         Page {
@@ -173,7 +199,7 @@ internal fun DeviceScreen(ble: Ble, revision: Int, scan: () -> Unit, backToRide:
                     }
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         Text("设备",Modifier.weight(1f),color=rc.ink,fontSize=29.sp,fontWeight=FontWeight.Bold)
-                        if(ble.hasSavedDevices)TextButton(onClick={backwards=false;manual=false;fromSaved=false;showHelp=false;step=PairStep.Type}) {
+                        if(ble.hasSavedDevices)TextButton(onClick={search()}) {
                             RoadSymbol(RoadIcon.Plus,rc.green,Modifier.size(18.dp));Spacer(Modifier.width(4.dp));Text("添加设备")
                         }
                     }
@@ -181,12 +207,12 @@ internal fun DeviceScreen(ble: Ble, revision: Int, scan: () -> Unit, backToRide:
                         RoadSymbol(RoadIcon.Bluetooth,rc.green,Modifier.size(32.dp))
                         Section("尚未添加设备")
                         Label("连接蓝牙功率计或心率设备，骑行时可记录它们的读数。")
-                        Action("添加设备",{backwards=false;manual=false;fromSaved=false;showHelp=false;step=PairStep.Type},Modifier.fillMaxWidth(),true)
+                        Action("添加设备",{search()},Modifier.fillMaxWidth(),true)
                     } else {
                         Label("出发时自动连接已添加的设备")
                         listOf("power" to power,"hr" to heart).filter {it.second.address!=null}.forEach { (kind,reading)->
                             SavedSensorCard(kind,reading) {
-                                backwards=false;role=kind;fromSaved=true;showHelp=false;step=PairStep.Detail
+                                backwards=false;showHelp=false;navigation.openDevice(kind)
                             }
                         }
                         val hasMissingData=(power.address!=null && power.value==null) || (heart.address!=null && heart.value==null)
@@ -195,7 +221,6 @@ internal fun DeviceScreen(ble: Ble, revision: Int, scan: () -> Unit, backToRide:
                     PeripheralBatterySettings(context.getSharedPreferences("settings", Context.MODE_PRIVATE))
                     Trouble(null,showHelp,{showHelp=!showHelp})
                     if(showHelp) {
-                        Action("搜索附近的骑行传感器",{manual=true;fromSaved=false;search()},Modifier.fillMaxWidth())
                         if(ble.isActive)TextButton(onClick={ble.stop()}) {Text("断开全部设备")}
                     }
                 }
@@ -213,7 +238,7 @@ internal fun DeviceScreen(ble: Ble, revision: Int, scan: () -> Unit, backToRide:
                         if(reading.value==null)Label(if(role=="power")"转动曲柄唤醒功率计，然后连接。" else "戴好心率带或臂带。如果使用手表，请开启蓝牙心率广播。")
                         reading.address?.let {address->
                             Action(if(reading.value==null)"连接设备" else "检查实时读数",{
-                                fromSaved=true;manual=false;test(role,address,reading.value==null)
+                                test(role,address,reading.value==null)
                             },Modifier.fillMaxWidth(),reading.value==null)
                         }
                     }
@@ -226,17 +251,17 @@ internal fun DeviceScreen(ble: Ble, revision: Int, scan: () -> Unit, backToRide:
                         Section("连接信息")
                         reading.address?.let {ValueRow("设备地址",it)}
                         Label("同名设备可通过地址区分。更换设备前，请先确认附近的传感器。")
-                        Action("重新搜索",{manual=false;fromSaved=false;search()},Modifier.fillMaxWidth())
+                        Action("重新搜索",{search()},Modifier.fillMaxWidth())
                     }
                     TextButton(onClick={remove=role}) {Text("移除设备",color=rc.muted)}
                 }
                 PairStep.Type -> {
                     Head("要连接哪种设备？")
                     DeviceChoice(roleTitle("power"), "连接支持标准蓝牙骑行功率服务的功率计。设备提供踏频时可一并记录。", "bolt") {
-                        backwards=false;role = "power"; step = PairStep.Prepare
+                        backwards=false;navigation.role = "power"; navigation.open(PairStep.Prepare)
                     }
                     DeviceChoice(roleTitle("hr"), "连接支持标准蓝牙心率广播的心率带、臂带或手表。", "heart") {
-                        backwards=false;role = "hr"; step = PairStep.Prepare
+                        backwards=false;navigation.role = "hr"; navigation.open(PairStep.Prepare)
                     }
                 }
                 PairStep.Prepare -> {
@@ -247,62 +272,45 @@ internal fun DeviceScreen(ble: Ble, revision: Int, scan: () -> Unit, backToRide:
                         HorizontalDivider(color = rc.line)
                         Label(if (meter) "如果是双边功率计，请按厂商说明完成左右配对，再搜索用于连接码表的设备。" else "设备需支持标准蓝牙心率服务。请在搜索和骑行期间保持心率传输开启。")
                     }
-                    Action("检查手机连接条件", { backwards=false;step = PairStep.Phone }, Modifier.fillMaxWidth(), true)
+                    Action("检查手机连接条件", { backwards=false;navigation.open(PairStep.Phone) }, Modifier.fillMaxWidth(), true)
                 }
                 PairStep.Phone -> {
                     Head("检查手机连接条件")
                     PhoneConditions(phone, {awaitingPermissionScan=true;scan()}, backToRide, onReady = { search() })
                 }
                 PairStep.Search -> {
-                    val title = if (manual) "附近的传感器" else "搜索" + roleTitle(role)
+                    val origin=navigation.path.getOrNull(1)
+                    val allRoles=origin==PairStep.Phone || origin==PairStep.Search
+                    val title = if (allRoles) "附近的传感器" else "搜索" + roleTitle(role)
                     Head(title)
                     if (!phone.ready) {
                         PhoneConditions(phone, {awaitingPermissionScan=true;scan()}, backToRide, onReady = { search() })
                     } else {
-                        val candidates = found.filter { manual || it.role == role }
+                        val candidates = found.filter { allRoles || it.role == role }
+                        if(inlineTest) ConnectionResult()
                         Panel {
                             Section(if (ble.scanning) "正在扫描…" else "扫描结果")
+                            Label("转动曲柄唤醒功率计，或戴好心率设备。")
                             if (ble.scanStatus.isNotBlank()) Label(ble.scanStatus)
                             if (candidates.isEmpty()) Label(if (ble.scanning) "等待设备广播，请让手机靠近传感器。" else "未找到匹配设备。请确认传感器已唤醒，再试一次。")
                             else Label("请选择你的传感器。名称下方的蓝牙地址尾号可区分同名设备。")
-                            if (!ble.scanning) Action("重新扫描", { search() }, Modifier.fillMaxWidth())
+                            if (!ble.scanning && !inlineTest) Action("重新扫描", { search() }, Modifier.fillMaxWidth())
                         }
-                        for (device in candidates) {
+                        for ((kind,group) in candidates.groupBy { it.role }.toSortedMap()) {
+                            Section(roleTitle(kind))
+                            for (device in group) {
                             DeviceChoice(device.name, roleTitle(device.role) + "  ·  " + device.address.takeLast(5),
                                 if (device.role == "power") "bolt" else "heart") { choose(device) }
+                            }
                         }
-                        if (!manual && sensor.address != null && candidates.none { it.address == sensor.address }) {
-                            Action("检测已保存的设备", { fromSaved = false; test(role, sensor.address, false) }, Modifier.fillMaxWidth())
+                        if (!allRoles && sensor.address != null && candidates.none { it.address == sensor.address }) {
+                            Action("检测已保存的设备", { test(role, sensor.address, false) }, Modifier.fillMaxWidth())
                         }
-                        Trouble(if (manual) null else role, showHelp, { showHelp = !showHelp })
+                        Trouble(if (allRoles) null else role, showHelp, { showHelp = !showHelp })
                     }
                 }
                 PairStep.Test -> {
-                    val working = valid
-                    Head("连接" + roleTitle(role), sensor.name)
-                    Panel {
-                        val title = when {
-                            working -> "连接成功"
-                            received -> "实时信号已中断"
-                            sensor.status == "正在连接" -> "正在连接"
-                            sensor.status.startsWith("已连接") || sensor.status == "接收中" -> "等待读数"
-                            else -> sensor.status
-                        }
-                        Section(title)
-                        Digits(if (valid) sensor.value.toString() + " " + unitFor(role) else "— " + unitFor(role), 31,
-                            if (working) rc.green else rc.ink)
-                        if (role == "power" && valid && ble.cadence != null) ValueRow("踏频", ble.cadence.toString() + " rpm")
-                        if (sensor.status != title) Label("蓝牙状态  ·  " + sensor.status)
-                        Label(if (role == "power") "轻踩踏板观察功率变化。静止时设备报告 0 W 也表示数据已到达。" else "让心率设备贴合皮肤，观察上方的心率读数是否更新。")
-                    }
-                    if (working) {
-                        Action(if(onFinishPreparation==null) "完成" else "完成并返回准备出发", { if(onFinishPreparation!=null) onFinishPreparation() else { backwards=true;step=PairStep.Devices } }, Modifier.fillMaxWidth(), true)
-                        Action("连接另一种设备", { backwards=true;manual = false; fromSaved = false; step = PairStep.Type }, Modifier.fillMaxWidth())
-                    } else {
-                        if (!phone.ready) PhoneConditions(phone, scan, backToRide, onReady = { search() })
-                        else if (sensor.address != null) Action("重新连接此设备", { test(role, sensor.address, true) }, Modifier.fillMaxWidth(), true)
-                        Action("重新选择设备", { fromSaved = false; search() }, Modifier.fillMaxWidth())
-                    }
+                    ConnectionResult()
                     Trouble(role, showHelp, { showHelp = !showHelp })
                 }
             }
@@ -311,7 +319,7 @@ internal fun DeviceScreen(ble: Ble, revision: Int, scan: () -> Unit, backToRide:
     remove?.let { kind ->
         AlertDialog(onDismissRequest = { remove = null }, title = { Text("移除设备？") },
             text = { Text("之后可以重新扫描并连接这台" + roleTitle(kind) + "。") },
-            confirmButton = { TextButton(onClick = { ble.forget(kind); remove = null;backwards=true;step=PairStep.Devices }) { Text("移除") } },
+            confirmButton = { TextButton(onClick = { ble.forget(kind); remove = null;backwards=true;navigation.open(PairStep.Devices) }) { Text("移除") } },
             dismissButton = { TextButton(onClick = { remove = null }) { Text("取消") } })
     }
     replacingAddress?.let { address ->

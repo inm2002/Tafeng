@@ -10,8 +10,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,6 +25,7 @@ import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -33,6 +38,8 @@ import androidx.compose.ui.unit.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToLong
 
 /** A temporary orientation request, shared across the configuration recreation it causes. */
@@ -76,6 +83,54 @@ private data class VisibleComparison(val names:List<String>,val start:Long,val e
 private val ComparisonViewportSaver=listSaver<MutableState<ComparisonViewport>,Double>(
     save={listOf(it.value.start,it.value.end)},restore={mutableStateOf(ComparisonViewport(it[0],it[1]))})
 
+private fun ComparisonViewport.visibleSecond(time:Double)=
+    time.roundToLong().coerceIn(ceil(start).toLong(),floor(end).toLong())
+
+/** Leave all single-finger movement to the readout. A second finger can take over at any time. */
+private fun Modifier.comparisonGestures(key:Any, reset:()->Unit,
+    transform:(zoom:Double,anchorFraction:Double,panFraction:Double)->Unit):Modifier = pointerInput(key) {
+    var firstTapEnd:Long?=null
+    var firstTapPosition=Offset.Zero
+    awaitEachGesture {
+        val down=awaitFirstDown(requireUnconsumed=false)
+        var tap=!down.isConsumed
+        var twoFingers=false
+        do {
+            val event=awaitPointerEvent()
+            if(event.changes.count {it.pressed}>=2) {
+                twoFingers=true
+                firstTapEnd=null
+                if(event.changes.count {it.pressed && it.previousPressed}>=2) {
+                    val width=size.width.coerceAtLeast(1).toDouble()
+                    val factor=event.calculateZoom()
+                    val pan=event.calculatePan().x
+                    if(factor!=1f || pan!=0f)
+                        transform(factor.toDouble(),event.calculateCentroid(useCurrent=false).x/width,pan/width)
+                }
+            }
+            if(twoFingers) {
+                event.changes.forEach {it.consume()}
+            } else if(event.changes.size==1 && event.changes[0].id==down.id) {
+                val finger=event.changes[0]
+                if(finger.isConsumed || (finger.position-down.position).getDistance()>viewConfiguration.touchSlop) tap=false
+                if(!finger.pressed) {
+                    if(tap && finger.uptimeMillis-down.uptimeMillis<viewConfiguration.longPressTimeoutMillis) {
+                        val interval=firstTapEnd?.let {down.uptimeMillis-it}
+                        if(interval!=null && interval in viewConfiguration.doubleTapMinTimeMillis..viewConfiguration.doubleTapTimeoutMillis &&
+                            (down.position-firstTapPosition).getDistance()<=viewConfiguration.touchSlop*3) {
+                            firstTapEnd=null
+                            reset()
+                        } else {
+                            firstTapEnd=finger.uptimeMillis
+                            firstTapPosition=down.position
+                        }
+                    } else firstTapEnd=null
+                }
+            } else { tap=false;firstTapEnd=null }
+        } while(event.changes.any {it.pressed})
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun ComparisonExpanded(data:TrainingReview,samples:List<Sample>,start:Long,end:Long,
     cache:ReportTraceCache,selected:List<TrainingMetric>,selectedNames:List<String>,selectMetrics:(List<String>)->Unit,
@@ -107,6 +162,7 @@ private val ComparisonViewportSaver=listSaver<MutableState<ComparisonViewport>,D
     fun reset() {show(ComparisonViewport(start.toDouble(),end.toDouble()));onCursor(null)}
     var choosing by rememberSaveable {mutableStateOf(false)}
     var focused by rememberSaveable(data.ride.id,start,end) {mutableStateOf(false)}
+    var pressedSecond by remember(data.ride.id,start,end,selectedNames) {mutableStateOf<Long?>(null)}
     fun toggleFocus() {
         focused=!focused
         Diagnostics.get(activity.applicationContext).event("ui","comparison_focus",mapOf("enabled" to focused))
@@ -137,13 +193,24 @@ private val ComparisonViewportSaver=listSaver<MutableState<ComparisonViewport>,D
     // During gestures the last detailed layer remains, with the complete trace below it for newly exposed edges.
     val detailed=prepared?.takeIf {it.names==names}
     val traces=remember(fullTraces,names) {fullTraces.filterKeys {it in selected}}
-    val sample=remember(samples,cursor) {cursor?.let {replaySampleAt(samples,it)}}
+    val inspected=pressedSecond ?: cursor
+    val sample=remember(samples,inspected) {inspected?.let {replaySampleAt(samples,it)}}
+    val readings=inspected?.let {comparisonReadout(selected,sample)}
     val zoom=(end-start).coerceAtLeast(1).toDouble()/view.span.coerceAtLeast(1.0)
     val zoomed=view.span<(end-start)-.01
     val timeLabel="${clockText(view.start.roundToLong())} – ${clockText(view.end.roundToLong())}"
     val active=highlighted ?: selected.firstOrNull()
     val activeScale=active?.let {bounds[it]}
     val stateLabel="$timeLabel，缩放 ${decimal(zoom,1)} 倍"
+    val axisPan=Modifier.pointerInput(viewport,start,end) {
+        detectHorizontalDragGestures {change,amount->
+            val current=viewport.value
+            if(current.span < end-start) {
+                change.consume()
+                show(panComparisonViewport(current,start,end,-amount/size.width.coerceAtLeast(1)*current.span))
+            }
+        }
+    }
     ActivityFullscreenLayer(activity,onDismiss={if(focused)toggleFocus() else close()}) {
         Surface(Modifier.fillMaxSize(),color=rc.bg) {
           BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(
@@ -199,49 +266,43 @@ private val ComparisonViewportSaver=listSaver<MutableState<ComparisonViewport>,D
                   }
                     Box(Modifier.weight(1f).fillMaxHeight().clip(if(focused)RoadShape.small else RoadShape.inset).background(rc.surface)
                         .semantics {
-                            contentDescription="全屏对比画布";stateDescription=stateLabel+if(focused)"，专注看图，轻点显示工具" else ""
-                            progressBarRangeInfo=ProgressBarRangeInfo((cursor ?: view.start.roundToLong()).toFloat().coerceIn(view.start.toFloat(),view.end.toFloat()),view.start.toFloat()..view.end.toFloat())
-                            setProgress {onCursor(it.roundToLong().coerceIn(view.start.roundToLong(),view.end.roundToLong()));true}
+                            contentDescription="全屏对比画布"
+                            stateDescription=inspected?.let {clockText(it)+"，"+readings.orEmpty().joinToString("，")}
+                                ?: "$stateLabel，单指查看读数，双指平移或缩放，双击恢复全览"
+                            progressBarRangeInfo=ProgressBarRangeInfo((inspected ?: view.visibleSecond(view.start)).toFloat().coerceIn(view.start.toFloat(),view.end.toFloat()),
+                                view.start.toFloat()..view.end.toFloat())
+                            setProgress {onCursor(view.visibleSecond(it.toDouble()));true}
                             customActions=listOf(
                                 CustomAccessibilityAction(if(focused)"显示工具" else "专注看图") {toggleFocus();true},
                                 CustomAccessibilityAction("放大时间轴") {show(zoomComparisonViewport(viewport.value,start,end,2.0));true},
                                 CustomAccessibilityAction("缩小时间轴") {show(zoomComparisonViewport(viewport.value,start,end,.5));true},
                                 CustomAccessibilityAction("向前查看") {show(panComparisonViewport(viewport.value,start,end,-viewport.value.span*.75));true},
-                                CustomAccessibilityAction("向后查看") {show(panComparisonViewport(viewport.value,start,end,viewport.value.span*.75));true})
+                                CustomAccessibilityAction("向后查看") {show(panComparisonViewport(viewport.value,start,end,viewport.value.span*.75));true})+
+                                if(cursor!=null)listOf(CustomAccessibilityAction("结束查看读数") {onCursor(null);true}) else emptyList()
                         }
-                        .pointerInput(start,end,focused) {
-                            detectTapGestures(onDoubleTap={reset()},onTap={at->
-                                if(focused)toggleFocus() else {
-                                    val current=fitComparisonViewport(viewport.value,start,end)
-                                    onCursor((current.start+at.x.coerceIn(0f,size.width.toFloat())/size.width.coerceAtLeast(1)*current.span)
-                                        .roundToLong().coerceIn(start,end))
-                                }
-                            })
-                        }
-                        .pointerInput(start,end) {
-                            detectTransformGestures(panZoomLock=true) {centroid,pan,factor,_->
+                        .chartInspection(Triple(start,end,selectedNames),consumeHorizontalDrag=false) {fraction->
+                            if(fraction!=null && cursor!=null)onCursor(null)
+                            pressedSecond=fraction?.let {
                                 val current=fitComparisonViewport(viewport.value,start,end)
-                                val next=zoomComparisonViewport(current,start,end,factor.toDouble(),
-                                    centroid.x/size.width.coerceAtLeast(1).toDouble())
-                                show(panComparisonViewport(next,start,end,-pan.x/size.width.coerceAtLeast(1)*next.span))
+                                current.visibleSecond(current.start + it.toDouble()*current.span)
                             }
+                        }
+                        .comparisonGestures(viewport,{reset()}) {factor,anchor,pan->
+                            val current=viewport.value
+                            val next=zoomComparisonViewport(current,start,end,factor,anchor)
+                            show(panComparisonViewport(next,start,end,-pan*next.span))
                         }) {
-                        ComparisonPlot(traces,bounds,view.start,view.end,cursor,sample,active,Modifier.fillMaxSize(),
+                        ComparisonPlot(traces,bounds,view.start,view.end,inspected,sample,active,Modifier.fillMaxSize(),
                             viewport=viewport,stats=renderStats,detailedTraces=detailed?.traces,
                             detailedCoverage=detailed?.coverage)
                         if(traces.isEmpty())Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {Label("正在整理曲线…")}
-                        if(cursor!=null && !focused) TextButton(onClick={onCursor(null)},shape=RoadShape.control,
-                            colors=ButtonDefaults.textButtonColors(containerColor=rc.surface.copy(alpha=.94f),contentColor=rc.green),
-                            contentPadding=PaddingValues(horizontal=10.dp),
-                            modifier=Modifier.align(Alignment.TopEnd).padding(6.dp).heightIn(min=48.dp)
-                                .semantics {contentDescription="清除游标"}) {Text(clockText(cursor)+"  ×",fontSize=12.sp,maxLines=1)}
                         if(focused) {
                             // These compact overlays keep units and time endpoints visible without a side rail.
                             Column(Modifier.align(Alignment.TopStart).padding(8.dp).padding(end=112.dp)
                                 .background(rc.surface.copy(alpha=.92f),RoadShape.small).padding(horizontal=6.dp,vertical=3.dp)) {
                                 Text(active?.let {"${it.label} ${it.unit} · ${decimal(activeScale?.floor,it.decimals)}–${decimal(activeScale?.ceiling,it.decimals)}"}.orEmpty(),
                                     color=rc.ink,fontSize=11.sp,lineHeight=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-                                Text((if(shared)"统一刻度" else "独立刻度")+" · 轻点显示工具"+
+                                Text((if(shared)"统一刻度" else "独立刻度")+
                                     if(selected.any {it.isEstimate})" · 虚线估算" else "",color=rc.muted,fontSize=10.sp,lineHeight=13.sp)
                             }
                             TextButton(onClick={toggleFocus()},shape=RoadShape.control,
@@ -250,17 +311,23 @@ private val ComparisonViewportSaver=listSaver<MutableState<ComparisonViewport>,D
                                     .semantics {contentDescription="显示对比工具栏"}) {Text("显示工具",fontSize=12.sp,maxLines=1)}
 
                         }
+                        if(inspected!=null) {
+                            val current=fitComparisonViewport(viewport.value,start,end)
+                            if(inspected.toDouble() in current.start..current.end) ChartReadout(
+                                ((inspected-current.start)/current.span.coerceAtLeast(1.0)).toFloat(),
+                                clockText(inspected),readings.orEmpty(),Modifier.fillMaxSize())
+                        }
                     }
                 }
                 // Reserve the legend's natural height so zero values remain visible above it.
                 if(focused) {
-                    Row(Modifier.fillMaxWidth().clip(RoadShape.small).background(rc.surface)
+                    Row(Modifier.fillMaxWidth().heightIn(min=32.dp).clip(RoadShape.small).background(rc.surface).then(axisPan)
                         .semantics {contentDescription="对比图例与时间轴"}
                         .padding(horizontal=6.dp,vertical=3.dp),horizontalArrangement=Arrangement.SpaceBetween,
                         verticalAlignment=Alignment.CenterVertically) {
                         Text(if(moving)"—" else clockText(view.start.roundToLong()),color=rc.muted,fontSize=10.sp,lineHeight=13.sp)
                         FlowRow(Modifier.weight(1f).padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(10.dp,Alignment.CenterHorizontally)) {
-                            selected.forEach {metric->Text(metric.label+(if(metric.isForecast)"·模式" else if(metric.isEstimate)"·估算" else ""),
+                            selected.forEach {metric->Text(metric.legendLabel,
                                 color=comparisonColor(metric),fontSize=10.sp,lineHeight=13.sp,maxLines=1)}
                         }
                         Text(if(moving)"—" else clockText(view.end.roundToLong()),color=rc.muted,fontSize=10.sp,lineHeight=13.sp)
@@ -268,7 +335,8 @@ private val ComparisonViewportSaver=listSaver<MutableState<ComparisonViewport>,D
                 }
               AnimatedVisibility(!focused,enter=fadeIn(tween(RoadMotion.feedback)),exit=fadeOut(tween(RoadMotion.exit))) {
                Column(verticalArrangement=Arrangement.spacedBy(2.dp)) {
-                Row(Modifier.fillMaxWidth().padding(start=axisWidth+5.dp),horizontalArrangement=Arrangement.SpaceBetween) {
+                Row(Modifier.fillMaxWidth().padding(start=axisWidth+5.dp).heightIn(min=32.dp).then(axisPan),
+                    horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
                     Caption(if(moving)"—" else clockText(view.start.roundToLong()),10,rc.muted)
                     Caption(if(moving)"调整中" else clockText(((view.start+view.end)/2).roundToLong()),10,rc.muted)
                     Caption(if(moving)"—" else clockText(view.end.roundToLong()),10,rc.muted)
@@ -276,7 +344,7 @@ private val ComparisonViewportSaver=listSaver<MutableState<ComparisonViewport>,D
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
                     selected.forEach {metric->
                         val scale=bounds[metric];val trace=currentTrace?.statistics?.get(metric)
-                        val value=if(cursor!=null)sample?.let(metric::measurement) else if(moving)null else trace?.takeIf {it.count>0}?.average
+                        val value=if(moving)null else trace?.takeIf {it.count>0}?.average
                         val color=comparisonColor(metric)
                         Column(Modifier.weight(1f).heightIn(min=48.dp).clip(RoadShape.inset)
                             .background(if(metric==active)color.copy(alpha=.09f) else rc.surface)
@@ -285,7 +353,7 @@ private val ComparisonViewportSaver=listSaver<MutableState<ComparisonViewport>,D
                             .padding(horizontal=8.dp,vertical=3.dp)) {
                             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
                                 Box(Modifier.size(6.dp).background(color,androidx.compose.foundation.shape.CircleShape))
-                                Text(metric.label+(if(metric.isForecast)" · 模式" else if(metric.isEstimate)" · 估算" else ""),
+                                Text(metric.legendLabel,
                                     fontSize=11.sp,lineHeight=14.sp,color=rc.ink,maxLines=1,overflow=TextOverflow.Ellipsis)
                             }
                             Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
@@ -298,8 +366,9 @@ private val ComparisonViewportSaver=listSaver<MutableState<ComparisonViewport>,D
                     }
                 }
                 Text((if(shared)"统一刻度" else "各项独立刻度")+
-                    (if(cursor==null)if(moving || currentTrace==null)" · 更新中" else " · 当前时段均值" else " · 所选时刻")+
-                    (if(selected.any {it.isEstimate})" · 虚线为估算" else ""),fontSize=10.sp,lineHeight=13.sp,color=rc.muted,maxLines=if(compact)1 else 2,overflow=TextOverflow.Ellipsis)
+                    (if(moving || currentTrace==null)" · 更新中" else " · 当前时段均值")+
+                    (if(selected.any {it.isEstimate})" · 虚线为估算" else "")+
+                    (if(zoomed)" · 拖动时间轴平移" else " · 单指查看读数，双指缩放"),fontSize=10.sp,lineHeight=13.sp,color=rc.muted,maxLines=if(compact)1 else 2,overflow=TextOverflow.Ellipsis)
                }
               }
             }

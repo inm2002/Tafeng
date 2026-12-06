@@ -26,6 +26,13 @@ class TrackAuditTest {
         for(i in 0..30) distance+=fix(i,i*1.0+(if(i%2==0) -2 else 2),1.0,0.1)!!.meters
         assertEquals(30.0,distance,0.001)
     }
+    @Test fun firstReliableDopplerReadingAfterPositionOnlyFixUpdatesWithoutOdometerConfirmation() {
+        fix(0,0.0)
+        val fresh=fix(1,1.5,3.0,0.3)!!
+        assertEquals(3.0,fresh.mps!!,0.0)
+        assertEquals(0.0,fresh.meters,0.0)
+        assertEquals(5.0,fix(2,5.5,5.0,0.25)!!.mps!!,0.0)
+    }
     @Test fun oneTeleportIsIgnoredAndConfirmedRelocationStartsCleanSegment() {
         fix(0,0.0,5.0,0.2); fix(1,5.0,5.0,0.2)
         assertNull(fix(2,2500.0,5.0,0.2))

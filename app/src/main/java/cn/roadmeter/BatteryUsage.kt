@@ -42,6 +42,17 @@ internal fun connectedBatterySamples(a: BatterySample, b: BatterySample): Boolea
     a.session == b.session && b.monotonicMs - a.monotonicMs in 1..BATTERY_MAX_GAP_MS &&
         b.rideElapsedMs >= a.rideElapsedMs
 
+/** Inspect a real observation without borrowing a level from the other side of a recording gap. */
+internal fun batterySampleAt(samples:List<BatterySample>, elapsedMs:Long):BatterySample? {
+    val index=samples.binarySearchBy(elapsedMs) {it.rideElapsedMs}
+    if(index>=0)return samples[index]
+    val next=-index-1
+    val left=samples.getOrNull(next-1) ?: return null
+    val right=samples.getOrNull(next) ?: return null
+    if(!connectedBatterySamples(left,right))return null
+    return if(elapsedMs-left.rideElapsedMs<=right.rideElapsedMs-elapsedMs) left else right
+}
+
 /**
  * Integrates known adjacent observation intervals only. A discharge run uses net start/end loss,
  * rather than summing every downward step, so a 80→79→80→79 gauge wobble counts once.

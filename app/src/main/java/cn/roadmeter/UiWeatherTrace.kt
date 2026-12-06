@@ -4,15 +4,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -23,11 +20,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.*
@@ -39,18 +34,13 @@ import kotlin.math.*
             value=withContext(Dispatchers.Default) {owner.weatherTimeline(samples,start,end)}
         }.value
     }
-    var selected by rememberSaveable(start,end,samples.firstOrNull()?.timeMs,samples.lastOrNull()?.timeMs,samples.size) {mutableStateOf<Long?>(null)}
     var details by remember {mutableStateOf(false)}
-    val sample=remember(samples,selected) {selected?.let {replaySampleAt(samples,it)}}
     val accent=trainingChartColor(TrainingMetric.WIND,rc.dark)
     Panel {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Caption("天气与风向",17,rc.ink,bold=true)
                 Caption("沿途风速与天气",11,rc.muted)
-            }
-            if(selected!=null)TextButton(onClick={selected=null},modifier=Modifier.heightIn(min=48.dp)) {
-                Text("清除游标",color=rc.green,fontSize=12.sp)
             }
             val noteColor=rc.muted
             IconButton(onClick={details=true},modifier=Modifier.size(48.dp).semantics {contentDescription="天气与风向数据说明"}) {
@@ -66,27 +56,20 @@ import kotlin.math.*
             return@Panel
         }
         if(chart.coveredSlots==0) {Label("这个时段没有天气记录。");return@Panel}
-        val selectedWind=sample?.windSpeedMps?.takeIf {it.isFinite() && it>=0}
-        val value=if(selected==null)chart.wind.average.takeIf {chart.wind.count>0} else selectedWind
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
-                Caption(selected?.let(::clockText) ?: "采样均值",12,rc.muted)
+                Caption("平均风速",12,rc.muted)
                 Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                    ReportNumber(decimal(value,1),25,rc.ink)
+                    ReportNumber(decimal(chart.wind.average.takeIf {chart.wind.count>0},1),25,rc.ink)
                     Caption("m/s",12,rc.muted,Modifier.padding(bottom=4.dp))
                 }
             }
             Column(Modifier.weight(1f),horizontalAlignment=Alignment.End) {
-                if(selected==null) {
-                    Caption("最高 ${decimal(chart.wind.high.takeIf {chart.wind.count>0},1)} m/s",13,rc.ink,bold=true)
-                    Caption("天气覆盖 ${decimal(100.0*chart.coveredSlots/chart.recordedSlots.coerceAtLeast(1),0)}%",11,rc.muted)
-                } else {
-                    Caption(if(selectedWind==0.0) "静风" else windDirectionText(sample?.windFromDegrees),15,rc.ink,bold=true)
-                    Caption(if(sample==null) "这一秒没有记录" else sample.weatherText ?: weatherDescription(sample.weatherCode),12,rc.muted)
-                }
+                Caption("最高 ${decimal(chart.wind.high.takeIf {chart.wind.count>0},1)} m/s",13,rc.ink,bold=true)
+                Caption("天气覆盖 ${decimal(100.0*chart.coveredSlots/chart.recordedSlots.coerceAtLeast(1),0)}%",11,rc.muted)
             }
         }
-        WeatherTimelinePlot(chart,accent,selected,selectedWind) {selected=it}
+        WeatherTimelinePlot(chart,accent,samples)
         val kinds=remember(chart) {chart.bands.map {it.kind}.distinct()}
         // The legend reflects only the categories present in this interval.
         if(kinds.isNotEmpty())Column(verticalArrangement=Arrangement.spacedBy(5.dp)) {
@@ -101,7 +84,7 @@ import kotlin.math.*
                 }
             }
         }
-        Caption("横拖查看 · 箭头指向风的来向 · 圆点为静风",11,rc.muted)
+        Caption("箭头指向风的来向 · 圆点为静风",11,rc.muted)
         if(chart.sources.isNotEmpty()) Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             chart.sources.forEach { WeatherProviderCredit(it) }
         }
@@ -126,20 +109,15 @@ private fun weatherBandColor(kind:WeatherKind,dark:Boolean)=when(kind) {
     WeatherKind.OTHER -> if(dark)Color(0xFFD7A17F) else Color(0xFF9C755A)
 }
 
-@Composable private fun WeatherTimelinePlot(chart:WeatherTimeline,color:Color,selected:Long?,wind:Double?,select:(Long)->Unit) {
+@Composable private fun WeatherTimelinePlot(chart:WeatherTimeline,color:Color,samples:List<Sample>) {
     val span=(chart.end-chart.start).coerceAtLeast(1)
+    var selected by remember(chart) { mutableStateOf<Long?>(null) }
+    val sample=selected?.let {replaySampleAt(samples,it)}
+    val wind=sample?.windSpeedMps?.takeIf {it.isFinite() && it>=0}
     val ceiling=remember(chart) {maxOf(2.0,ceil(chart.wind.high.takeIf {it.isFinite()} ?: 0.0))}
     val grid=rc.line
     val dark=rc.dark
     val background=rc.bg
-    fun second(x:Float,width:Int)= (chart.start+(x/width.coerceAtLeast(1)).coerceIn(0f,1f)*span).roundToLong().coerceIn(chart.start,chart.end)
-    val gestures=Modifier.pointerInput(chart.start,chart.end) {
-        detectTapGestures {select(second(it.x,size.width))}
-    }.pointerInput(chart.start,chart.end) {
-        detectHorizontalDragGestures(onDragStart={select(second(it.x,size.width))}) {change,_ ->
-            change.consume();select(second(change.position.x,size.width))
-        }
-    }
     Column {
         Row(Modifier.fillMaxWidth()) {
             Column(Modifier.width(31.dp).height(160.dp),verticalArrangement=Arrangement.SpaceBetween) {
@@ -147,9 +125,10 @@ private fun weatherBandColor(kind:WeatherKind,dark:Boolean)=when(kind) {
                 Caption(decimal(ceiling/2,1),10,rc.muted)
                 Caption("0",10,rc.muted)
             }
-            Box(Modifier.weight(1f).height(160.dp).then(gestures).semantics {
-                contentDescription="风速时间曲线，${clockText(chart.start)}至${clockText(chart.end)}。"+
-                    (selected?.let {"游标${clockText(it)}，风速${decimal(wind,1)}米每秒。"} ?: "横拖查看记录。")
+            Box(Modifier.weight(1f).height(160.dp).chartInspection(chart) { fraction ->
+                selected=fraction?.let { (chart.start+(span*it.toDouble()).roundToLong()).coerceIn(chart.start,chart.end) }
+            }.semantics {
+                contentDescription="风速时间曲线，${clockText(chart.start)}至${clockText(chart.end)}。按住查看。"
             }) {
                 Box(Modifier.matchParentSize().drawWithCache {
                     val paths=mutableListOf<Pair<Path,Path>>()
@@ -193,6 +172,15 @@ private fun weatherBandColor(kind:WeatherKind,dark:Boolean)=when(kind) {
                             drawCircle(background,5.dp.toPx(),Offset(x,y));drawCircle(color,3.dp.toPx(),Offset(x,y))
                         }
                     }
+                }
+                selected?.let { time ->
+                    val lines=buildList {
+                        if (wind!=null) add("风速 ${decimal(wind,1)} m/s")
+                        if (wind==0.0) add("静风") else sample?.windFromDegrees?.takeIf {it.isFinite()}?.let {add(windDirectionText(it))}
+                        (sample?.weatherText?.takeIf {it.isNotBlank()} ?: sample?.weatherCode?.let(::weatherDescription))?.let(::add)
+                        if (isEmpty()) add("暂无天气记录")
+                    }
+                    ChartReadout((time-chart.start).toFloat()/span,clockText(time),lines,Modifier.matchParentSize())
                 }
             }
         }

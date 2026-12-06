@@ -9,6 +9,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -23,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -227,23 +229,41 @@ internal data class PhoneBatteryNow(val level:Int?,val temperature:Double?,val p
     val scale=LocalDensity.current.fontScale
     Panel {
         Section("近期下降速度")
-        Label("每柱一次骑行 · % / h")
+        Label("每柱一次骑行 · 0 – ${decimal(maximum,1)} %/h")
+        val scroll=rememberScrollState()
+        var selected by remember(entries) {mutableStateOf<Int?>(null)}
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val columnWidth=maxOf((46f*scale).dp,(maxWidth-7.dp*(entries.size-1))/entries.size)
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-            entries.forEach {entry->
-                val rate=entry.summary.dropPerHour ?: 0.0
-                Column(Modifier.width(columnWidth),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(5.dp)) {
-                    Text(decimal(rate),color=rc.ink,fontSize=10.sp,maxLines=1)
-                    Box(Modifier.fillMaxWidth().height(76.dp),contentAlignment=Alignment.BottomCenter) {
-                        Box(Modifier.widthIn(max=24.dp).fillMaxWidth().fillMaxHeight((rate/maximum).toFloat().coerceIn(.02f,1f))
-                            .clip(RoadShape.small).background(tint.copy(alpha=.65f)))
+            val columnWidth=maxOf((46f*scale).dp,maxWidth/entries.size)
+            Box(Modifier.fillMaxWidth().horizontalScroll(scroll)) {
+                Box(Modifier.width(columnWidth*entries.size).chartInspection(entries, consumeHorizontalDrag = false) { fraction ->
+                    selected=fraction?.let {(it*entries.size).toInt().coerceIn(entries.indices)}
+                }) {
+                    Row {
+                        entries.forEach {entry->
+                            val rate=entry.summary.dropPerHour ?: 0.0
+                            Column(Modifier.width(columnWidth).semantics {
+                                contentDescription="${dateText(entry.ride.startMs,"M月d日 HH:mm")}，每小时下降${decimal(rate,1)}%"
+                            },horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                                Box(Modifier.fillMaxWidth().height(76.dp),contentAlignment=Alignment.BottomCenter) {
+                                    Box(Modifier.width(24.dp).fillMaxHeight((rate/maximum).toFloat().coerceIn(0f,1f))
+                                        .clip(RoadShape.small).background(tint.copy(alpha=.65f)))
+                                }
+                                Text(dateText(entry.ride.startMs,"M/d"),color=rc.muted,fontSize=10.sp,maxLines=1)
+                            }
+                        }
                     }
-                    Text(dateText(entry.ride.startMs,"M/d"),color=rc.muted,fontSize=10.sp,maxLines=1)
+                    selected?.takeUnless { scroll.isScrollInProgress }?.let {index->
+                        val entry=entries[index]
+                        val fraction=(index+.5f)/entries.size
+                        Canvas(Modifier.fillMaxWidth().height(76.dp)) {
+                            drawLine(tint,Offset(size.width*fraction,0f),Offset(size.width*fraction,size.height),1.dp.toPx())
+                        }
+                        ChartReadout(fraction,dateText(entry.ride.startMs,"M/d HH:mm"),
+                            listOf("平均下降 ${decimal(entry.summary.dropPerHour,1)} %/h"),Modifier.matchParentSize())
+                    }
                 }
             }
         }
-        }
-        if(entries.size>4)Label("左右滑动查看")
+        if(scroll.canScrollForward || scroll.canScrollBackward)Label("左右滑动查看更多骑行")
     }
 }

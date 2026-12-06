@@ -4,10 +4,18 @@ package cn.roadmeter
 internal object ChineseVoiceText {
     private const val digits="零一二三四五六七八九"
     private val number=Regex("[+-]?[0-9]+(?:\\.[0-9]+)?")
+    private val cadencePerMinute=Regex("踏频每分钟([0-9零〇一二两三四五六七八九十百千点.]+)转")
     // Only for target audio. Do not apply to UI, pack lookup, or reference transcripts.
     fun forSynthesis(text:String):String = text
+        .replace(cadencePerMinute) {"榻频每分钟${it.groupValues[1]}撰"}
         .replace("功率", "功律").replace("心率", "心律")
         .replace("骑行", "骑型").replace("踏频", "榻频").replace("转每分钟", "撰每分钟")
+
+    private val advanceMeters=Regex("^前方([1-9][0-9]{0,3})米")
+    private val roundaboutExit=Regex("进入环岛，从第([1-9][0-9]?)个出口驶出(?=。?$)")
+    fun forNavigation(text:String):String = roundaboutExit.replace(advanceMeters.replace(text) {
+        "前方"+integer(it.groupValues[1].toInt())+"米"
+    }) { "进入环岛，从第"+integer(it.groupValues[1].toInt())+"个出口驶出" }
 
     fun normalize(text:String):String {
         require(text.none { it in "<>[]{}" || it=='\u0000' }) { "参考文字请使用普通文字和标点" }

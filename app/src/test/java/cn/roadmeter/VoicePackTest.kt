@@ -23,6 +23,102 @@ class VoicePackTest {
     }
     private fun ids(parts:List<VoicePackPart>?)=parts?.filterIsInstance<VoicePackPart.Clip>()?.map {it.id}
 
+    @Test fun segmentAuditionsRequireTheSameClipsAsLiveAnnouncements() {
+        for(event in SegmentEvent.entries) {
+            val sample=spokenExamples.single {it.text==event.phrase}
+            assertTrue(sample.navigation)
+            val key="event.${event.clip}"
+            val pack=manifest(setOf(key)).copy(events=setOf(event.clip))
+            assertEquals(listOf(key),ids(VoicePackComposer.plan(sample.text,pack)))
+            assertNull(VoicePackComposer.plan(sample.text,pack.copy(events=emptySet())))
+            assertNull(VoicePackComposer.plan(sample.text,pack.copy(clips=emptyMap())))
+        }
+    }
+
+    @Test fun namedRoadsUseTheSystemAndDoNotAppearAmongRecordableGaps() {
+        val named = spokenExamples.single { it.title=="带路名的转向" }
+        assertTrue(named.text.contains("滨河路"))
+        val landmark=spokenExamples.single {it.title=="途经地标"}
+        assertTrue(landmark.needsSystem)
+        assertFalse(landmark.needsRecording(SampleSource.NO_SYSTEM))
+        for (source in SampleSource.entries) assertFalse(named.needsRecording(source))
+        val turn = spokenExamples.single { it.title == "提前右转" }
+        assertTrue(turn.needsRecording(SampleSource.ABSENT))
+        assertTrue(turn.needsRecording(SampleSource.FALLBACK))
+        assertFalse(turn.needsRecording(SampleSource.UNREADABLE))
+        assertFalse(turn.needsRecording(SampleSource.PACK))
+    }
+
+    @Test fun navigationUsesExactCuesAndFallsBackForIncompleteOrNamedTurns() {
+        val events=setOf("nav.ahead","nav.meters","nav.right","nav.rejoin")
+        val keys=events.map { "event.$it" }.toSet()+"n.80"
+        val p=manifest(keys).copy(events=events)
+        assertEquals(listOf("event.nav.ahead","n.80","event.nav.meters","event.nav.right"),
+            ids(VoicePackComposer.plan("前方八十米，右转。",p)))
+        assertEquals(listOf("event.nav.ahead","event.nav.right"),ids(VoicePackComposer.plan("前方，右转。",p)))
+        assertEquals(listOf("event.nav.rejoin"),ids(VoicePackComposer.plan("已回到路线上。",p)))
+        val whole=manifest(keys+"phrase.nav.right.100").copy(events=events)
+        assertEquals(listOf("phrase.nav.right.100"),ids(VoicePackComposer.plan("前方100米，右转。",whole)))
+        val current=manifest(keys+"phrase.nav.ahead.80").copy(events=events)
+        assertEquals(listOf(VoicePackPart.Clip("phrase.nav.ahead.80"), VoicePackPart.Silence(140), VoicePackPart.Clip("event.nav.right")),
+            VoicePackComposer.plan("前方80米，右转。",current))
+        assertEquals(listOf("event.nav.right"),ids(VoicePackComposer.plan("右转。",p)))
+        assertNull(VoicePackComposer.plan("前方80米，右转进入解放路。",p))
+        assertNull(VoicePackComposer.plan("前方80米，右转。",p.copy(events=events-"nav.meters")))
+    }
+
+    @Test fun junctionClipsKeepTheExitNumberAndOnlyNamedTurnsCanDropTheirRoad() {
+        val actions=mapOf("掉头" to "uturn","在岔路口靠右行驶" to "fork_right","进入环岛" to "roundabout",
+            "进入环岛，从第3个出口驶出" to "roundabout_3","驶出环岛" to "exit_roundabout")
+        for((words,id) in actions) {
+            val event="nav.$id"
+            val pack=manifest(setOf("phrase.nav.ahead.50","event.$event")).copy(events=setOf(event))
+            assertTrue(VoicePackComposer.supportsNavigationText("前方50米，$words。"))
+            assertEquals(listOf("phrase.nav.ahead.50","event.$event"),
+                ids(VoicePackComposer.plan("前方50米，$words。",pack)))
+            assertNull(VoicePackComposer.plan("前方50米，$words。",pack.copy(events=emptySet())))
+            assertNull(VoicePackComposer.namedTurnWithoutRoad("前方50米，$words。"))
+        }
+        assertEquals("前方80米，右转。",VoicePackComposer.namedTurnWithoutRoad("前方80米，右转进入人民路。"))
+        assertEquals("左转。",VoicePackComposer.namedTurnWithoutRoad("左转进入河滨路。"))
+        assertNull(VoicePackComposer.namedTurnWithoutRoad("前方80米，右岸公园。"))
+        assertNull(VoicePackComposer.namedTurnWithoutRoad("前方80米，右转进入人民路，再过桥。"))
+    }
+
+    @Test fun addedPromptsUseDeclaredClipsAndLeaveAnOlderPackPlayable() {
+        val fixed=mapOf("已进入路线。" to "nav.joined", "赛段计时已中断。" to "segment.interrupted",
+            "直行。" to "nav.straight", "向左急转。" to "nav.sharp_left", "向右急转。" to "nav.sharp_right")
+        val old=manifest(setOf("event.nav.right")).copy(events=setOf("nav.right"))
+        val updated=manifest(old.clips.keys+fixed.values.map {"event.$it"}).copy(events=old.events+fixed.values)
+        for((words,event) in fixed) {
+            assertTrue(words,VoicePackComposer.supportsNavigationText(words))
+            assertNull(words,VoicePackComposer.plan(words,old))
+            assertEquals(listOf("event.$event"),ids(VoicePackComposer.plan(words,updated)))
+        }
+        assertEquals(listOf("event.nav.right"),ids(VoicePackComposer.plan("右转。",old)))
+        assertEquals("向右急转。",VoicePackComposer.namedTurnWithoutRoad("向右急转进入人民路。"))
+    }
+
+    @Test fun fullNavigationEventListFitsTheImporterAlongsideRideAndSegmentPrompts() {
+        val events=(1..30).map {"nav.roundabout_$it"} + CourseTurn.entries.map {"nav.${it.clip}"} +
+            SegmentEvent.entries.map {it.clip} + RideVoiceEvent.entries.map {it.clip} + "nav.joined"
+        assertTrue(events.size>32)
+        assertEquals(events.toSet(),VoicePackJson.coverageKeys(events.size,256,events::get))
+        assertThrows(IllegalArgumentException::class.java){VoicePackJson.coverageKeys(257,256){"x"}}
+        assertThrows(IllegalArgumentException::class.java){VoicePackJson.coverageKeys(1,256){"invalid field"}}
+    }
+    @Test fun missingClipsHaveCompleteLocalizableDirectionsButNeverTranslateAnUnknownRoadOrLandmark() {
+        assertEquals("50メートル先、大きく右折します。",VoicePackComposer.systemText("前方50米，向右急转。","ja-JP"))
+        assertEquals("In 100 meters, at the roundabout, take exit 4.",
+            VoicePackComposer.systemText("前方一百米，进入环岛，从第4个出口驶出。","en-US"))
+        assertEquals("Segment timing interrupted.",VoicePackComposer.systemText(SegmentEvent.INTERRUPTED.phrase,"en-US"))
+        for(ex in spokenExamples.filter {it.navigation})for(lang in listOf("en-US","ja-JP","es-ES","ar-SA")) {
+            assertEquals("${ex.title}:$lang",!ex.needsSystem,VoicePackComposer.systemText(ex.text,lang)!=null)
+        }
+        assertNull(VoicePackComposer.systemText("前方，桥头公园。","en-US"))
+        assertNull(VoicePackComposer.systemText("前方50米，向左急转进入G104。","ja-JP"))
+    }
+
     @Test fun fractionalMilestoneAndAllFieldsAreComposedInOrder() {
         val result=VoicePackComposer.plan(VOICE_PACK_PREVIEW,manifest(allKeys()))!!
         assertEquals(listOf("label.distance","n.12","decimal.5","unit.km","label.speed","n.28","unit.kmh",
@@ -58,6 +154,18 @@ class VoicePackTest {
             "已骑行十二点五公里。均速二十八公里每小时。功率二百一十八瓦。心率一百四十六。",pack)))
         assertNotNull(VoicePackComposer.plan("骑行时间一小时二十八分钟六秒。",pack))
         listOf("一二","一百百","零一","一十零").forEach {assertNull(VoicePackComposer.decimal(it))}
+    }
+    @Test fun previousAndCurrentMilestoneReadingsChooseIdenticalAudioAndFallbackText() {
+        val legacy="均速28公里每小时，心率140，踏频80转每分钟。"
+        val current="平均时速28公里，心率每分钟140次，踏频每分钟80转。"
+        val pack=manifest(allKeys())
+        val original=requireNotNull(VoicePackComposer.plan(legacy,pack))
+        assertEquals(original,VoicePackComposer.plan(current,pack))
+        assertEquals(original,VoicePackComposer.plan("平均速度二十八公里每小时。心率一百四十次每分钟。踏频八十。",pack))
+        for(locale in listOf("ja-JP","en-US","es-ES","ar-SA"))
+            assertEquals(requireNotNull(VoicePackComposer.systemText(legacy,locale)),VoicePackComposer.systemText(current,locale))
+        for(missingUnit in listOf("平均时速28","心率每分钟140","踏频每分钟80"))
+            assertNull(VoicePackComposer.plan(missingUnit,pack))
     }
     @Test fun unsupportedClauseOrMissingClipRejectsEntireMessage() {
         val pack=manifest(allKeys())

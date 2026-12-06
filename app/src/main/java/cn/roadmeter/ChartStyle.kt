@@ -1,6 +1,8 @@
 package cn.roadmeter
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import java.util.Locale
 
 /** One metric palette for reports, comparison and replay; route speed gradients retain their meaning. */
 internal const val TrainingLineWidth=1.55f
@@ -17,6 +19,7 @@ internal fun trainingChartColor(metric:TrainingMetric,dark:Boolean):Color = Colo
     TrainingMetric.TEMPERATURE -> if(dark)0xFFEDB182 else 0xFFAD622D
     TrainingMetric.WIND -> if(dark)0xFF7ECDD8 else 0xFF087D91
     TrainingMetric.HEADWIND -> if(dark)0xFFBFC993 else 0xFF70783A
+    TrainingMetric.CYCLING_ESTIMATE -> if(dark)0xFF95CFCB else 0xFF397D78
     TrainingMetric.RESISTANCE_POWER -> if(dark)0xFFC9A5D1 else 0xFF91669A
 })
 
@@ -29,3 +32,13 @@ internal fun trainingZoneColor(index:Int,dark:Boolean):Color = Color(
         0->0xFF71828E;1->0xFF287FBE;2->0xFF3B8A61;3->0xFF9D7A1B
         4->0xFFC16B30;5->0xFFC95467;else->0xFF7955CF
     })
+
+/** Use the history chart swatches for climb identity. Green is reserved for the whole route. */
+private val climbSwatches = listOf(TrainingMetric.TEMPERATURE, TrainingMetric.SPEED, TrainingMetric.POWER,
+    TrainingMetric.HEART, TrainingMetric.CADENCE)
+
+internal fun climbColor(index: Int, dark: Boolean): Color =
+    trainingChartColor(climbSwatches[index.coerceAtLeast(0) % climbSwatches.size], dark)
+
+internal fun climbColorHex(index: Int, dark: Boolean): String =
+    String.format(Locale.ROOT, "#%06X", climbColor(index, dark).toArgb() and 0xffffff)

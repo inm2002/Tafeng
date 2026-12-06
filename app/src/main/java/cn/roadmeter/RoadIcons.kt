@@ -15,8 +15,9 @@ import androidx.compose.ui.graphics.vector.path
 /** Original, optically centred symbols on a 24-unit grid. Geometry is built once per symbol. */
 internal enum class RoadIcon {
     Speed, Bluetooth, History, Settings, Heart, Power, Location, Flag, Pause, Play, Stop, Check,
-    Cadence, Route, Grade, Ascent, Mountain, ChevronLeft, ChevronRight, ChevronUp, ChevronDown,
-    ArrowRight, TurnLeft, TurnRight, Calendar, Layers, Expand, Collapse, More, Close, Plus, Minus, Info, Battery,
+    Cadence, Route, OffRoute, Grade, Ascent, Mountain, ChevronLeft, ChevronRight, ChevronUp, ChevronDown,
+    ArrowRight, Straight, TurnLeft, TurnRight, SharpLeft, SharpRight, BendLeft, BendRight, UTurn, ForkLeft, ForkRight, Roundabout, LeaveRoundabout,
+    Calendar, Layers, Expand, Collapse, More, Close, Plus, Minus, Info, Diagnostics, Battery,
     Temperature, Pressure, Wind, Sun, Cloud, Rain, Lock, Unlock, Download, Share, Refresh, Speaker, Microphone;
 
     internal val vector:ImageVector by lazy(LazyThreadSafetyMode.PUBLICATION) { buildRoadIcon(this) }
@@ -102,6 +103,12 @@ private fun buildRoadIcon(icon:RoadIcon):ImageVector {
             moveTo(13f,15.5f);lineTo(13f,6.5f)
             moveTo(18f,15.5f);lineTo(18f,9f)
         }
+        RoadIcon.Diagnostics -> b.outline {
+            moveTo(3f,8f);lineTo(3f,6f);quadTo(3f,4f,5f,4f);lineTo(19f,4f)
+            quadTo(21f,4f,21f,6f);lineTo(21f,18f);quadTo(21f,20f,19f,20f);lineTo(5f,20f)
+            quadTo(3f,20f,3f,18f);lineTo(3f,16f)
+            moveTo(2f,12f);lineTo(7f,12f);lineTo(10f,8.5f);lineTo(13f,15.5f);lineTo(16f,12f);lineTo(18f,12f)
+        }
         RoadIcon.Settings -> b.outline {
             moveTo(3.5f,7f);lineTo(10.5f,7f);moveTo(15.5f,7f);lineTo(20.5f,7f)
             circle(13f,7f,2.5f)
@@ -154,6 +161,12 @@ private fun buildRoadIcon(icon:RoadIcon):ImageVector {
             moveTo(7.2f,18f);lineTo(13f,18f);curveTo(17f,18f,17f,12f,13f,12f)
             lineTo(11f,12f);curveTo(7f,12f,7f,6f,11f,6f);lineTo(16.8f,6f)
         }
+        RoadIcon.OffRoute -> b.outline {
+            moveTo(7f,21f);lineTo(7f,16f);quadTo(7f,13f,10f,11f);lineTo(15.5f,7.4f)
+            circle(18f,5.8f,2.6f)
+            moveTo(7f,9.7f);lineTo(7f,8.2f)
+            moveTo(7f,5.2f);lineTo(7f,3.5f)
+        }
         RoadIcon.Grade -> b.outline {
             moveTo(3f,19f);lineTo(21f,5f);lineTo(21f,19f);close()
             moveTo(16f,19f);lineTo(16f,15f);lineTo(21f,15f)
@@ -174,9 +187,53 @@ private fun buildRoadIcon(icon:RoadIcon):ImageVector {
             moveTo(17f,20f);lineTo(17f,12f);quadTo(17f,8f,13f,8f);lineTo(4f,8f)
             moveTo(9f,3f);lineTo(4f,8f);lineTo(9f,13f)
         }
+        RoadIcon.Straight -> b.outline {
+            moveTo(12f,21f);lineTo(12f,3.5f)
+            moveTo(6f,9.5f);lineTo(12f,3.5f);lineTo(18f,9.5f)
+        }
+        RoadIcon.SharpLeft -> b.outline {
+            moveTo(17f,21f);lineTo(17f,5.5f);quadTo(17f,3.5f,15.5f,5f);lineTo(4.5f,16f)
+            moveTo(4.5f,9f);lineTo(4.5f,16f);lineTo(11.5f,16f)
+        }
+        RoadIcon.SharpRight -> b.outline {
+            moveTo(7f,21f);lineTo(7f,5.5f);quadTo(7f,3.5f,8.5f,5f);lineTo(19.5f,16f)
+            moveTo(19.5f,9f);lineTo(19.5f,16f);lineTo(12.5f,16f)
+        }
         RoadIcon.TurnRight -> b.outline {
             moveTo(7f,20f);lineTo(7f,12f);quadTo(7f,8f,11f,8f);lineTo(20f,8f)
             moveTo(15f,3f);lineTo(20f,8f);lineTo(15f,13f)
+        }
+        RoadIcon.BendLeft -> b.outline {
+            moveTo(18f,21f);quadTo(18f,13f,13f,9f);lineTo(6f,3.5f)
+            moveTo(6.5f,11f);lineTo(6f,3.5f);lineTo(13.5f,3.5f)
+        }
+        RoadIcon.BendRight -> b.outline {
+            moveTo(6f,21f);quadTo(6f,13f,11f,9f);lineTo(18f,3.5f)
+            moveTo(10.5f,3.5f);lineTo(18f,3.5f);lineTo(17.5f,11f)
+        }
+        RoadIcon.UTurn -> b.outline {
+            moveTo(18f,21f);lineTo(18f,10f);quadTo(18f,4f,12f,4f);quadTo(6f,4f,6f,10f);lineTo(6f,16f)
+            moveTo(2f,12f);lineTo(6f,16f);lineTo(10f,12f)
+        }
+        RoadIcon.ForkLeft -> b.outline {
+            moveTo(12f,21f);lineTo(12f,13f);lineTo(4f,5f)
+            moveTo(4f,11f);lineTo(4f,5f);lineTo(10f,5f)
+            moveTo(15f,10f);lineTo(20f,5f)
+        }
+        RoadIcon.ForkRight -> b.outline {
+            moveTo(12f,21f);lineTo(12f,13f);lineTo(20f,5f)
+            moveTo(14f,5f);lineTo(20f,5f);lineTo(20f,11f)
+            moveTo(9f,10f);lineTo(4f,5f)
+        }
+        RoadIcon.Roundabout -> b.outline {
+            moveTo(12f,21f);lineTo(12f,16f);quadTo(19f,16f,19f,10f)
+            quadTo(19f,4f,12.5f,4f);quadTo(6f,4f,6f,10f);quadTo(6f,12f,7.5f,14f)
+            moveTo(3.5f,13.5f);lineTo(7.8f,14.5f);lineTo(8.5f,10.2f)
+        }
+        RoadIcon.LeaveRoundabout -> b.outline {
+            moveTo(5f,20f);quadTo(2.5f,16f,5f,12f);quadTo(7.5f,8f,12f,9f)
+            quadTo(14f,9.5f,15f,11f);lineTo(21f,4f)
+            moveTo(15f,4f);lineTo(21f,4f);lineTo(21f,10f)
         }
         RoadIcon.ArrowRight -> b.outline {
             moveTo(3.5f,12f);lineTo(20.5f,12f)

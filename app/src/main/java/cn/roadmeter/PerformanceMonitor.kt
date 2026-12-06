@@ -262,9 +262,10 @@ internal class PerformanceMonitor(context:Context,private val log:DiagnosticSink
 /** Compose dialogs own a separate Window; the Activity frame listener cannot see its frames. */
 @Composable internal fun ObserveDialogPerformance(label:String) {
     val view=LocalView.current
-    DisposableEffect(view,label) {
+    val monitor=Diagnostics.get(view.context).performance
+    DisposableEffect(view,label,monitor) {
         val window=(view.parent as? DialogWindowProvider)?.window
-        val detach=window?.let {Diagnostics.get(view.context).performance.attach(it,label)}
+        val detach=window?.let { monitor?.attach(it,label) }
         onDispose {detach?.invoke()}
     }
 }

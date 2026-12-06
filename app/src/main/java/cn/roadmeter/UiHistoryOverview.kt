@@ -32,42 +32,62 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Compact report content; the page owns the single map behind the draggable sheet. */
-@Composable internal fun HistoryOverview(data:TrainingReview,cache:ReportTraceCache) {
+@Composable internal fun HistoryOverview(data:TrainingReview,cache:ReportTraceCache,attempt:HistoryAttempt?=null) {
     val ride=data.ride
+    val distanceKm = if (attempt == null) ride.recordedDistanceKm else attempt.distanceKm
     val totals=rememberReportTotals(data.samples,cache)
     val cadence by produceState(cache.cachedMetric(data.samples,TrainingMetric.CADENCE,0,data.endSec),cache) {
         if(TrainingMetric.CADENCE in data.metrics)value=withContext(Dispatchers.Default) {
             cache.metric(data.samples,TrainingMetric.CADENCE,0,data.endSec)
         }
     }
+    val heartSlots by produceState<Int?>(null,cache) {
+        if(TrainingMetric.HEART in data.metrics)value=withContext(Dispatchers.Default) {
+            cache.metric(data.samples,TrainingMetric.HEART,0,data.endSec).trace.count
+        }
+    }
+    val recorded=data.powerCoverage.recordedSlots
+    val estimate=data.powerEstimate
+    fun coverage(count:Int?)=count?.takeIf {it in 1 until recorded}?.let { "有效时长 "+clockText(it.toLong()) }
+    val missing=remember(data.metrics,ride.avgPower,ride.maxPower,ride.avgHr) {
+        listOfNotNull("功率".takeIf { TrainingMetric.POWER !in data.metrics && estimate==null && ride.avgPower==null && ride.maxPower==null },
+            "心率".takeIf { TrainingMetric.HEART !in data.metrics && ride.avgHr==null },
+            "踏频".takeIf { TrainingMetric.CADENCE !in data.metrics }).joinToString("、")
+    }
     val hasAltitude=TrainingMetric.ALTITUDE in data.metrics || TrainingMetric.GRADE in data.metrics
     Column(Modifier.fillMaxWidth().clip(RoadShape.card).background(rc.surface)) {
         Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
             Column(verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                    Text("骑行距离",Modifier.weight(1f),color=rc.muted,fontSize=12.sp)
+                    Text(if (attempt != null) "赛段距离" else "骑行距离",Modifier.weight(1f),color=rc.muted,fontSize=12.sp)
                     Text("总用时 "+clockText(ride.elapsedSec),color=rc.muted,fontSize=11.sp)
                 }
                 Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                    if(ride.recordedDistanceKm!=null) {
-                        ReportNumber(decimal(ride.recordedDistanceKm,2),36,rc.ink,Modifier.weight(1f,fill=false))
+                    if(distanceKm!=null) {
+                        ReportNumber(decimal(distanceKm,2),36,rc.ink,Modifier.weight(1f,fill=false))
                         Text("km",Modifier.padding(bottom=7.dp),color=rc.muted,fontSize=13.sp)
                     } else Text("距离未记录",color=rc.ink,fontSize=22.sp,fontWeight=FontWeight.SemiBold)
                 }
             }
+            if (attempt != null) {
+                Caption(attemptTime(attempt.result), 12, rc.muted)
+                attempt.result.interruption?.let {Caption("未完成 · "+it,12,rc.warning)}
+            }
             HorizontalDivider(color=rc.line)
-            val values=listOf(
+            val values=listOfNotNull(
                 OverviewValue("骑行计时",clockText(ride.movingSec),"",true),
-                OverviewValue("平均速度",decimal(ride.avgSpeedKmh),"km/h"),
+                OverviewValue("平均速度",decimal(ride.avgSpeedKmh.takeIf { distanceKm != null }),"km/h"),
                 OverviewValue("最高速度",decimal(ride.maxSpeedKmh),"km/h"),
-                OverviewValue("平均功率",decimal(ride.avgPower,0),"W"),
-                OverviewValue("最高功率",ride.maxPower?.toString() ?: "—","W"),
-                OverviewValue("平均心率",decimal(ride.avgHr,0),"bpm"),
-                OverviewValue("平均踏频",decimal(cadence?.trace?.takeIf {it.count>0}?.average,0),"rpm"),
-                OverviewValue("累计爬升",if(hasAltitude)decimal(ride.ascentM,0) else "—","m"),
+                OverviewValue("平均实测功率",decimal(ride.avgPower,0),"W",note=coverage(data.powerCoverage.measuredSlots)),
+                OverviewValue("最高实测功率",ride.maxPower?.toString() ?: "—","W"),
+                estimate?.let { OverviewValue("平均"+it.metric.label,decimal(it.meanW,0),"W",note=coverage(it.count)) },
+                estimate?.let { OverviewValue("最高"+it.metric.label,decimal(it.peakW,0),"W") },
+                OverviewValue("平均心率",decimal(ride.avgHr,0),"bpm",note=coverage(heartSlots)),
+                OverviewValue("平均踏频",decimal(cadence?.trace?.takeIf {it.count>0}?.average,0),"rpm",note=coverage(cadence?.trace?.count)),
+                OverviewValue("累计爬升",decimal(ride.recordedAscent(hasAltitude),0),"m"),
                 OverviewValue("踩踏热量估算",decimal(totals?.energy?.kcal,0),"kcal",
-                    note=totals?.energy?.let { "覆盖 "+clockText(it.coveredSeconds) })
-            )
+                    note=totals?.energy?.let { "有效时长 "+clockText(it.coveredSeconds) })
+            ).filter {it.value != "—"}
             val scale=LocalDensity.current.fontScale
             val density=LocalDensity.current
             val measurer=rememberTextMeasurer()
@@ -91,7 +111,8 @@ import kotlinx.coroutines.withContext
                     }
                 }
             }
-            if(data.route.isEmpty()) Text("未记录路线 · 本次没有有效定位点",color=rc.muted,fontSize=12.sp)
+            if(missing.isNotEmpty()) Text("未记录"+missing,color=rc.muted,fontSize=12.sp)
+            if(data.route.isEmpty()) Text("本次没有有效定位点",color=rc.muted,fontSize=12.sp)
             if(data.metrics.isEmpty()) Text("本次没有可绘制的数据",color=rc.muted,fontSize=12.sp)
         }
     }
@@ -127,6 +148,20 @@ private data class OverviewValue(val label:String,val value:String,val unit:Stri
     }
 }
 
+@Composable internal fun HistoryMetricCard(data:TrainingReview,samples:List<Sample>,metric:TrainingMetric,
+    start:Long,end:Long,cache:ReportTraceCache,showPowerZones:Boolean=false) {
+    if (metric.isModelPower) {
+        val models=remember(data,samples) {
+            if (samples===data.samples) data.powerModels else data.powerModels.filter { model ->
+                samples.any { model.measurement(it)!=null }
+            }
+        }
+        HistoryMetricDetail(data,samples,models,start,end,cache,"功率估算")
+    } else {
+        MetricReportCard(data,samples,metric,start,end,cache,showPowerZones=showPowerZones)
+    }
+}
+
 /** A single, selectable detail chart complements the comparison canvas without repeating every metric. */
 @Composable internal fun HistoryMetricDetail(data:TrainingReview,samples:List<Sample>,metrics:List<TrainingMetric>,
     start:Long,end:Long,cache:ReportTraceCache,label:String="单项数据") {
@@ -154,7 +189,7 @@ private data class OverviewValue(val label:String,val value:String,val unit:Stri
             }
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Text("曲线对比",color=rc.ink,fontSize=16.sp,fontWeight=FontWeight.SemiBold)
-                Text(selectedLabel.ifEmpty {"横屏查看 · 缩放比较变化"},color=rc.muted,fontSize=11.sp)
+                Text(selectedLabel.ifEmpty {"横屏对比多项指标"},color=rc.muted,fontSize=11.sp)
             }
             RoadChevron(rc.muted,Modifier.size(20.dp).rotate(-90f))
         }
@@ -168,7 +203,7 @@ internal fun selectedAnalysisSeconds(from:Float,to:Float,start:Long,end:Long):Lo
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun HistoryRangeSelection(rideId:Long,start:Long,end:Long,
-    initialFrom:Long=start,initialTo:Long=end,open:(Long,Long)->Unit) {
+    initialFrom:Long=start,initialTo:Long=end,originLabel:String="从骑行开始计时",open:(Long,Long)->Unit) {
     var from by rememberSaveable(rideId,start,end,initialFrom) {mutableFloatStateOf(initialFrom.toFloat())}
     var to by rememberSaveable(rideId,start,end,initialTo) {mutableFloatStateOf(initialTo.toFloat())}
     var fixed by rememberSaveable(rideId,start,end) {mutableStateOf(false)}
@@ -177,18 +212,24 @@ internal fun selectedAnalysisSeconds(from:Float,to:Float,start:Long,end:Long):Lo
     val seconds=if(fixed)first..(first+ftpTestSeconds-1) else selectedAnalysisSeconds(from,to,start,end)
     Panel {
         Text("选择分析时段",color=rc.ink,fontSize=16.sp,fontWeight=FontWeight.SemiBold)
-        Text(clockText(seconds.first)+" – "+clockText(seconds.last)+" · 从出发起，含暂停",color=rc.muted,fontSize=12.sp)
+        Text(clockText(seconds.first)+" – "+clockText(seconds.last)+" · "+originLabel+"，含暂停",color=rc.muted,fontSize=12.sp)
         if(latestStart>=start) Choices(listOf("自由选段","固定 20 分钟"),if(fixed)1 else 0,{
             fixed=it==1
-            if(fixed)from=from.coerceAtMost(latestStart.toFloat())
-            else to=maxOf(to,from)
+            if(fixed){
+                from=from.coerceAtMost(latestStart.toFloat())
+                open(from.roundToLong(),from.roundToLong()+ftpTestSeconds-1)
+            } else {
+                to=maxOf(to,from)
+                val next=selectedAnalysisSeconds(from,to,start,end)
+                open(next.first,next.last)
+            }
         })
         if(fixed) {
             if(latestStart>start) Slider(value=first.toFloat(),onValueChange={from=it},valueRange=start.toFloat()..latestStart.toFloat(),
+                onValueChangeFinished={val value=from.roundToLong().coerceIn(start,latestStart);open(value,value+ftpTestSeconds-1)},
                 modifier=Modifier.fillMaxWidth().semantics {contentDescription="20 分钟片段起点"})
         } else if(end>start) RangeSlider(value=from..to,onValueChange={from=it.start;to=it.endInclusive},valueRange=start.toFloat()..end.toFloat(),
+            onValueChangeFinished={val next=selectedAnalysisSeconds(from,to,start,end);open(next.first,next.last)},
             modifier=Modifier.fillMaxWidth().semantics {contentDescription="分析时间范围"})
-        Button(onClick={open(seconds.first,seconds.last)},shape=RoadShape.control,
-            modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {Text("打开时段分析")}
     }
 }

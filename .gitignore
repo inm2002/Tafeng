@@ -33,6 +33,7 @@
 !/tools/voicepack/studio.py
 !/tools/voicepack/studio_shelf.py
 !/tools/voicepack/pack_core.py
+!/tools/voicepack/previous-prompts.json
 !/tools/voicepack/pack_dsp.py
 !/tools/voicepack/studio.html
 !/tools/voicepack/studio.css
@@ -42,6 +43,7 @@
 !/tools/voicepack/README.md
 !/tools/voicepack/studio-guide.webp
 !/tools/voicepack/studio-library.gif
+!/tools/voicepack/tafeng-icon.png
 !/tools/voicepack/start-voice-studio.cmd
 !/tools/voicepack/start-voice-studio.ps1
 !/tools/voicepack/test_pack_core.py

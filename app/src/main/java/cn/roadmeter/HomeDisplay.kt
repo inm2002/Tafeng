@@ -32,5 +32,8 @@ internal fun homeDisplayKey(live:Live,powerName:String?,powerStatus:String,heart
 
 /** Preview sampling policy is independent of UI refresh policy and never lowers recording quality. */
 internal data class LocationCapturePolicy(val intervalMs:Long,val pressure:Boolean,val freshnessMs:Long)
-internal fun locationCapturePolicy(full:Boolean) = if(full) LocationCapturePolicy(1000L,true,5000L)
-    else LocationCapturePolicy(10_000L,false,20_000L)
+internal fun locationCapturePolicy(full:Boolean, recording:Boolean=false) = when {
+    recording -> LocationCapturePolicy(500L,true,5000L)
+    full -> LocationCapturePolicy(1000L,true,5000L)
+    else -> LocationCapturePolicy(10_000L,false,20_000L)
+}

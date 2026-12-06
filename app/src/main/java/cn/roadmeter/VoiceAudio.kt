@@ -12,7 +12,7 @@ import java.nio.ByteOrder
 import kotlin.math.*
 
 internal const val CUSTOM_VOICE_PROMPT = "今天阳光很好，我们一起出发。"
-internal const val CUSTOM_VOICE_TRIAL = "已骑行五公里。均速二十六公里每小时。功率一百八十五瓦。心率一百三十二。"
+internal const val CUSTOM_VOICE_TRIAL = "已骑行五公里。平均时速二十六公里。功率一百八十五瓦。心率每分钟一百三十二次。"
 internal const val VOICE_SAMPLE_RATE = 24000
 internal const val VOICE_MAX_SECONDS = 15
 

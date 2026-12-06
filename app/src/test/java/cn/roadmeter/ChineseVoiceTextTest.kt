@@ -21,6 +21,8 @@ class ChineseVoiceTextTest {
             ChineseVoiceText.normalize(original))
         val unrelated="银行、行走、率先、率领、转弯、踏实、计圈。"
         assertEquals(unrelated,ChineseVoiceText.forSynthesis(unrelated))
+        assertEquals("平均时速26公里。心律每分钟140次。榻频每分钟八十撰。",
+            ChineseVoiceText.forSynthesis("平均时速26公里。心率每分钟140次。踏频每分钟八十转。"))
     }
     @Test fun longIdentifiersReadAllDigitsWithoutOverflow() {
         assertEquals("零一零一二三",ChineseVoiceText.normalize("010123"))
@@ -31,5 +33,11 @@ class ChineseVoiceTextTest {
         listOf("<zhong1>","[S1] hello","a\u0000b").forEach { text ->
             assertThrows(IllegalArgumentException::class.java) { ChineseVoiceText.normalize(text) }
         }
+    }
+    @Test fun navigationReadsDistancesAndExitNumbersButPreservesRoadNames() {
+        assertEquals("前方一百米，进入环岛，从第三个出口驶出。",
+            ChineseVoiceText.forNavigation("前方100米，进入环岛，从第3个出口驶出。"))
+        assertEquals("前方五十米，向右急转进入G104骑行绿道。",
+            ChineseVoiceText.forNavigation("前方50米，向右急转进入G104骑行绿道。"))
     }
 }

@@ -91,6 +91,11 @@ class FitTest {
         assertEquals(0x7fffffffL, row[0])
     }
 
+    @Test fun manualTakeoverOfAnAutomaticPauseDoesNotExportAnExtraTimerStop() {
+        val takeover=events.take(2)+RideEvent(at(50),false,"manual")+events.drop(2)
+        assertArrayEquals(Fit.encode(ride,emptyList(),laps,events), Fit.encode(ride,emptyList(),laps,takeover))
+    }
+
     @Test fun subsecondTimerAndLapBoundariesAreKeptAndMissingGpsDoesNotProduceZeroSpeed() {
         val end=start+1950
         val short=ride.copy(endMs=end,elapsedSec=1,movingSec=0,exactActiveMs=600,
@@ -104,6 +109,15 @@ class FitTest {
         assertEquals(65535L,sessions[14]); assertEquals(65535L,sessions[22])
         assertEquals(listOf(300L,300L),output.getValue(19).map {it[8]})
         assertEquals(65535L,output.getValue(20).single()[2])
+    }
+    @Test fun sessionPreservesRelativeHeightAndLeavesUnknownAscentMissing() {
+        fun field(gain: Double, known: Boolean): Long? {
+            val flat = ride.copy(ascentM = gain, hasClimbData = known)
+            return fields(Fit.encode(flat, emptyList(), laps, events)).getValue(18).single()[22]
+        }
+        assertEquals(65535L, field(0.0, false))
+        assertEquals(0L, field(0.0, true))
+        assertEquals(27L, field(27.0, true))
     }
     @Test fun dateLineLongitudeAndMeasuredAverageSpeedEncode() {
         val one=listOf(Sample(at(5),5,30.0,21.6,null,null,null,null,null,31.22,180.0,1))

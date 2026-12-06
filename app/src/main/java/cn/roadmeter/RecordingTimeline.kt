@@ -44,5 +44,5 @@ private fun Sample.withMissingFrom(other:Sample):Sample {
         grade=grade ?: other.grade,altitudeM=altitudeM ?: other.altitudeM,
         headingDeg=headingDeg ?: other.headingDeg,power=power ?: other.power,
         hr=hr ?: other.hr,cadence=cadence ?: other.cadence,
-        estimatedPowerW=estimatedPowerW ?: other.estimatedPowerW,headwindMps=headwindMps ?: other.headwindMps)
+        cyclingEstimateW=cyclingEstimateW ?: other.cyclingEstimateW,estimatedPowerW=estimatedPowerW ?: other.estimatedPowerW,headwindMps=headwindMps ?: other.headwindMps)
 }

@@ -32,13 +32,38 @@ private val layoutExample = Live(
     recentPowerSeries = List(60) { (195.0 + 24.0 * sin(it / 7.0)).roundToInt() },
     recentAltitude = List(60) { 230.0 + it * 0.3 },
     pressureHpa = 985.4, hasBarometer = true, headwindMps = 1.4,
-    estimatedPowerW = 203.0, weatherApplicable = true,
+    hasClimbData = true, estimate3 = 211.0, estimate30 = 202.0, estimatedPowerW = 203.0, weatherApplicable = true,
     weather = WeatherSnapshot(30.0, 120.0, 0,
         WeatherHour(0, 22.0, 985.4, 3.2, 45.0, 2), emptyList())
 )
 
+// Public Longjing cycling route, simplified to two metres. Data © OpenStreetMap contributors (ODbL).
+private val exampleRoute = listOf(listOf(
+    RoutePoint(30.240612, 120.118609), RoutePoint(30.240620, 120.118458),
+    RoutePoint(30.240835, 120.118500), RoutePoint(30.240767, 120.119049),
+    RoutePoint(30.240860, 120.119754), RoutePoint(30.240512, 120.119834),
+    RoutePoint(30.240165, 120.119860), RoutePoint(30.239595, 120.119824),
+    RoutePoint(30.239362, 120.119919), RoutePoint(30.239247, 120.120005),
+    RoutePoint(30.239109, 120.120183), RoutePoint(30.238831, 120.120643),
+    RoutePoint(30.238234, 120.121520), RoutePoint(30.237218, 120.121274),
+    RoutePoint(30.236921, 120.121136), RoutePoint(30.236781, 120.121033),
+    RoutePoint(30.236447, 120.120588), RoutePoint(30.236173, 120.120277),
+    RoutePoint(30.235946, 120.120073), RoutePoint(30.235672, 120.119883),
+    RoutePoint(30.234596, 120.119469), RoutePoint(30.234383, 120.119282),
+    RoutePoint(30.233509, 120.118365), RoutePoint(30.233345, 120.118234),
+    RoutePoint(30.233129, 120.118122), RoutePoint(30.232532, 120.117981),
+    RoutePoint(30.232253, 120.117833)
+))
+
+private val exampleClimb by lazy {
+    val profile = analyzeTerrain(List(81) { i ->
+        TerrainSample(distanceM = i * 30.0, elevationM = 200.0 + 1.4 * i + 2.0 * sin(i / 6.0), segment = 0)
+    })
+    plannedClimb(profile, CourseProgress(state = CourseState.ON_ROUTE, remainingM = 1_350.0))
+}
+
 @Composable
-internal fun DashboardPreview(fields: List<String>, wide: Boolean, selected: Int?, onSlotClick: (Int) -> Unit) {
+internal fun DashboardPreview(page: DashboardPage, fields: List<String>, ftp: Int, wide: Boolean, selected: Int?, onSlotClick: (Int) -> Unit) {
     val config = LocalConfiguration.current
     val density = LocalDensity.current
     val fontScale = density.fontScale
@@ -50,12 +75,13 @@ internal fun DashboardPreview(fields: List<String>, wide: Boolean, selected: Int
     val footer = maxOf(56.dp, (36 + 20 * fontScale).dp) + 8.dp
     val timing = if (virtualWidth.value / fontScale < 300) (30 * fontScale + 8).dp else 19.dp
     val controls = if (wide) 48.dp + footer else 96.dp + footer + timing
-    val virtualHeight = maxOf(rideDataMinimumHeight(virtualWidth, fontScale, wide, fields.size),
+    val minHeight = if (page == DashboardPage.Map) (144 + 130 * fontScale).dp
+        else rideDataMinimumHeight(virtualWidth, fontScale, wide, page.readoutCount(fields.size))
+    val virtualHeight = maxOf(minHeight,
         (if (wide) shortEdge else longEdge) - systemHeight - controls)
     val scroll = rememberScrollState()
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("总览数据区 · " + if (wide) "横屏" else "竖屏", color = rc.muted, fontSize = 12.sp)
         BoxWithConstraints(Modifier.fillMaxWidth().clip(RoadShape.inset)
             .background(rc.surface).border(1.dp, rc.line, RoadShape.inset).padding(6.dp)) {
             val fit = (maxWidth / virtualWidth).coerceAtMost(1f)
@@ -64,11 +90,16 @@ internal fun DashboardPreview(fields: List<String>, wide: Boolean, selected: Int
             val scale = if (wide) maxOf(fit, minScale) else fit
             val scrolls = virtualWidth * scale > maxWidth
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.fillMaxWidth().horizontalScroll(scroll)) {
+                Box(Modifier.fillMaxWidth().horizontalScroll(scroll), contentAlignment = Alignment.TopCenter) {
                     Layout(content = {
-                        RideDataPage(layoutExample, 250, page = 0, overview = fields, wide = wide,
-                            modifier = Modifier.fillMaxSize(), onReadoutClick = onSlotClick,
-                            selectedReadout = selected, scrollEnabled = false)
+                        if (page == DashboardPage.Map) {
+                            RideMapPage(layoutExample, locked = false, wide = wide, active = true, example = true) { browsing ->
+                                MapSurface(if (browsing) "full" else "preview", exampleRoute, Modifier.fillMaxSize(), interactive = browsing)
+                            }
+                        } else RideDataPage(layoutExample, ftp, page = page.ordinal, overview = fields, wide = wide,
+                            modifier = Modifier.fillMaxSize(), onReadoutClick = onSlotClick.takeIf { page == DashboardPage.Overview },
+                            selectedReadout = selected.takeIf { page == DashboardPage.Overview }, scrollEnabled = false,
+                            planned = if (page == DashboardPage.Climb) exampleClimb else null)
                     }) { measurables, _ ->
                         val w = virtualWidth.roundToPx()
                         val h = virtualHeight.roundToPx()
@@ -82,12 +113,12 @@ internal fun DashboardPreview(fields: List<String>, wide: Boolean, selected: Int
                         }
                     }
                 }
-                if (scrolls) Text("左右滑动预览 · 点读数格更换指标", Modifier.padding(top = 7.dp),
+                if (scrolls) Text("左右滑动查看完整布局", Modifier.padding(top = 7.dp),
                     color = rc.muted, fontSize = 12.sp)
             }
-            LaunchedEffect(wide, scroll.maxValue) {
+            LaunchedEffect(page, wide, scroll.maxValue) {
                 // Start with all editable cells in view; the main instrument remains reachable to the left.
-                scroll.scrollTo(if (wide) scroll.maxValue else 0)
+                scroll.scrollTo(if (wide && page == DashboardPage.Overview) scroll.maxValue else 0)
             }
         }
     }

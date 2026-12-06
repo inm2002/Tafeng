@@ -25,44 +25,41 @@ private fun saveFtp(prefs: SharedPreferences, watts: Int, source: String) {
 }
 
 @Composable internal fun FtpEditor(prefs: SharedPreferences, close: () -> Unit) {
-    var mode by rememberSaveable { mutableStateOf("choose") }
+    var mode by rememberSaveable { mutableStateOf("direct") }
     val current = prefs.getInt("ftp", 0)
+    var directInput by rememberSaveable { mutableStateOf(current.takeIf { it > 0 }?.toString().orEmpty()) }
+    var testInput by rememberSaveable { mutableStateOf("") }
     if (mode == "history") {
-        FtpRidePicker(prefs, back = { mode = "choose" }, close)
-        return
-    }
-    if (mode == "choose") {
-        AlertDialog(onDismissRequest = close, title = { Text("设置 FTP") }, text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (current > 0) Label("当前 $current W" + prefs.getString("ftpSource", null)?.let { " · $it" }.orEmpty())
-                SettingLink("从骑行记录估算", "选择自己的 20 分钟功率片段", { mode = "history" })
-                SettingLink("填写测试均功率", "用 20 分钟尽力测试结果换算", { mode = "test" })
-                SettingLink("直接填写 FTP", "已知道自己的阈值功率", { mode = "direct" })
-            }
-        }, confirmButton = { TextButton(onClick = close) { Text("关闭") } })
+        FtpRidePicker(prefs, back = { mode = "test" }, close)
         return
     }
     val test = mode == "test"
-    var input by rememberSaveable(mode) { mutableStateOf(if (!test && current > 0) current.toString() else "") }
+    val input = if (test) testInput else directInput
     val watts = input.toIntOrNull()?.takeIf { it in 1..2500 }
     val candidate = watts?.let { ftpFromTestAverage(it.toDouble()) }
     val valid = if (test) candidate != null else watts != null || input.isEmpty()
-    AlertDialog(onDismissRequest = close, title = { Text(if (test) "用测试结果估算" else "直接填写 FTP") }, text = {
+    AlertDialog(onDismissRequest = close, title = { Text("功能阈值功率") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(input, { if (it.length <= 4 && it.all(Char::isDigit)) input = it }, singleLine = true,
-                label = { Text(if (test) "20 分钟测试均功率" else "FTP") }, suffix = { Text("W") },
+            Choices(listOf("填写 FTP", "20 分钟测试"), if (test) 1 else 0, { mode = if (it == 0) "direct" else "test" })
+            OutlinedTextField(input, { value ->
+                if (value.length <= 4 && value.all(Char::isDigit)) {
+                    if (test) testInput = value else directInput = value
+                }
+            }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text(if (test) "20 分钟测试平均功率" else "FTP") }, suffix = { Text("W") },
                 isError = input.isNotBlank() && watts == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             if (test) {
-                if (candidate != null) Section("建议 FTP  $candidate W")
-                Label("按 20 分钟尽力测试均功率的 95% 估算。")
+                if (candidate != null) Section("FTP 估算值  $candidate W")
+                Label("按 20 分钟测试平均功率的 95% 估算。")
+                TextButton(onClick = { mode = "history" }) { Text("从骑行记录选择测试片段") }
             } else Label("1–2500 W，留空可清除。")
         }
     }, confirmButton = { TextButton(enabled = valid, onClick = {
         val result = if (test) requireNotNull(candidate) else watts ?: 0
-        saveFtp(prefs, result, if (test) "20 分钟测试 · 均功率 ${watts} W" else "手动填写")
+        saveFtp(prefs, result, if (test) "20 分钟测试 · 平均功率 ${watts} W" else "手动填写")
         close()
-    }) { Text(if (test) "采用建议" else "保存") } }, dismissButton = {
-        TextButton(onClick = { mode = "choose" }) { Text("上一步") }
+    }) { Text(if (test) "使用此估算值" else "保存") } }, dismissButton = {
+        TextButton(onClick = close) { Text("取消") }
     })
 }
 
@@ -83,7 +80,7 @@ private fun saveFtp(prefs: SharedPreferences, watts: Int, source: String) {
         FtpRideWindow(ride, store, prefs, back = { chosen = null }, close)
         return
     }
-    AlertDialog(onDismissRequest = close, title = { Text("选择骑行记录") }, text = {
+    AlertDialog(onDismissRequest = back, title = { Text("选择骑行记录") }, text = {
         val available = rides
         when {
             error != null -> Label(error!!)
@@ -117,7 +114,7 @@ private fun saveFtp(prefs: SharedPreferences, watts: Int, source: String) {
     val effort = best
     val rows = samples
     if (effort == null || rows == null) {
-        AlertDialog(onDismissRequest = close, title = { Text("选择测试片段") }, text = {
+        AlertDialog(onDismissRequest = back, title = { Text("选择测试片段") }, text = {
             Label(error ?: if (rows == null) "正在分析功率…" else "这条记录缺少连续 20 分钟的实测功率。")
         }, confirmButton = { TextButton(onClick = back) { Text("重新选骑行") } })
         return
@@ -140,20 +137,20 @@ private fun saveFtp(prefs: SharedPreferences, watts: Int, source: String) {
 @Composable internal fun FtpEstimateDialog(ride: Ride, effort: PowerEffort?, prefs: SharedPreferences,
     close: () -> Unit, back: () -> Unit = close, content: @Composable ColumnScope.() -> Unit = {}) {
     val candidate = effort?.let { ftpFromTestAverage(it.watts) }
-    AlertDialog(onDismissRequest = close, title = { Text("从骑行估算 FTP") }, text = {
+    AlertDialog(onDismissRequest = back, title = { Text("FTP 估算") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             content()
             if (effort != null && candidate != null) {
-                Section("建议 FTP  $candidate W")
+                Section("FTP 估算值  $candidate W")
                 Label(dateText(ride.startMs, "M月d日") + " · " + clockText(effort.startSec) + " 起 · 连续 20 分钟")
-                Label("实测均功率 ${decimal(effort.watts, 1)} W × 95%。如果这段是尽力测试，可采用此值。")
+                Label("按平均实测功率 ${decimal(effort.watts, 1)} W 的 95% 计算。适用于连续 20 分钟的全力测试。")
             } else Label("该片段缺少连续有效的测试功率，请调整时段。")
         }
     }, confirmButton = { TextButton(enabled = candidate != null, onClick = {
         if (effort != null && candidate != null) {
             saveFtp(prefs, candidate, dateText(ride.startMs, "yyyy-MM-dd") + " · " + clockText(effort.startSec) +
-                " 起 20 分钟 · 均功率 ${decimal(effort.watts, 1)} W")
+                " 起 20 分钟 · 平均功率 ${decimal(effort.watts, 1)} W")
             close()
         }
-    }) { Text("采用建议") } }, dismissButton = { TextButton(onClick = back) { Text("返回") } })
+    }) { Text("使用此估算值") } }, dismissButton = { TextButton(onClick = back) { Text("返回") } })
 }

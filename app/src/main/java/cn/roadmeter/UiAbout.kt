@@ -1,6 +1,17 @@
 package cn.roadmeter
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.util.Patterns
+import android.widget.Toast
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +40,7 @@ private val credits = listOf(
     CreditDocument("Apache License 2.0", "AndroidX、Kotlin、Guava 等", "licenses/Apache-2.0.txt"),
     CreditDocument("Leaflet", "1.9.4 · BSD 2-Clause", "map/LEAFLET-LICENSE.txt"),
     CreditDocument("Mapsforge", "离线矢量地图引擎 · LGPL v3", "licenses/Mapsforge.txt"),
+    CreditDocument("GeoNames", "离线城市坐标 · CC BY 4.0", "licenses/GeoNames.txt"),
     CreditDocument("MapLibre GL JS", "4.7.1 · BSD 3-Clause 及原始声明", "map/MAPLIBRE-LICENSE.txt"),
     CreditDocument("MapLibre 内嵌组件", "地图引擎的第三方库与版权声明", "licenses/maplibre-dependencies.txt"),
     CreditDocument("MapLibre GL Leaflet", "0.1.4 · ISC", "map/MAPLIBRE-LEAFLET-LICENSE.txt"),
@@ -83,6 +95,7 @@ internal fun AboutScreen(back: () -> Unit) {
                 Section("踏风")
                 ValueRow("应用版本", version)
                 ValueRow("开发者", "jin inm · Codex")
+                UpdateLinks(version)
             }
             Panel {
                 Section("第三方许可与署名")
@@ -95,4 +108,17 @@ internal fun AboutScreen(back: () -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun UpdateLinks(installed:String) {
+    val context=LocalContext.current
+    val updates=LocalProjectUpdate.current
+    HorizontalDivider(color=rc.line)
+    SettingLink("项目仓库","GitHub · inm2002/Tafeng",{
+        try { context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(ProjectUpdates.repository))) }
+        catch(_:ActivityNotFoundException){Toast.makeText(context,"此设备没有可打开链接的浏览器",Toast.LENGTH_SHORT).show()}
+    })
+    HorizontalDivider(color=rc.line)
+    SettingLink("检查更新",if(updates.checking) "正在查询最新正式版…" else "当前版本 $installed",{updates.check(manual=true)})
 }

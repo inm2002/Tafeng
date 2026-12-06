@@ -1,7 +1,6 @@
 package cn.roadmeter
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,7 +17,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -61,8 +59,7 @@ import kotlin.math.roundToInt
             SlimStat("平均速度", decimal(ride.avgSpeedKmh), "km/h", Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            SlimStat("累计爬升", if (TrainingMetric.ALTITUDE in data.metrics || TrainingMetric.GRADE in data.metrics)
-                decimal(ride.ascentM, 0) else "—", "m", Modifier.weight(1f))
+            SlimStat("累计爬升", decimal(ride.recordedAscent(TrainingMetric.ALTITUDE in data.metrics || TrainingMetric.GRADE in data.metrics), 0), "m", Modifier.weight(1f))
             SlimStat("总用时", clockText(ride.elapsedSec), "", Modifier.weight(1f))
         }
     }
@@ -80,14 +77,14 @@ import kotlin.math.roundToInt
 @Composable internal fun WorkSummary(samples: List<Sample>,cache:ReportTraceCache?=null) {
     val totals=rememberReportTotals(samples,cache)
     if(totals==null) {
-        Panel { Caption("全程净做功",15,rc.ink,bold=true);Label("正在分析…") }
+        Panel { Caption("机械净做功",15,rc.ink,bold=true);Label("正在分析…") }
         return
     }
     val work = totals.work ?: return
     Panel {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Caption("全程净做功", 15, rc.ink, bold = true)
+                Caption("机械净做功", 15, rc.ink, bold = true)
                 Caption("功率计净机械输出", 11, rc.muted)
             }
             ReportNumber(decimal(work.kilojoules, 1), 26)
@@ -100,7 +97,7 @@ import kotlin.math.roundToInt
 @Composable internal fun HeartDistributionCard(samples: List<Sample>,cache:ReportTraceCache?=null) {
     val totals=rememberReportTotals(samples,cache)
     if(totals==null) {
-        Panel { Caption("全程心率分布",17,rc.ink,bold=true);Label("正在分析…") }
+        Panel { Caption("心率分布",17,rc.ink,bold=true);Label("正在分析…") }
         return
     }
     val bands = totals.heartBands
@@ -108,7 +105,7 @@ import kotlin.math.roundToInt
     val total = bands.sumOf { it.samples }
     val heart = trainingChartColor(TrainingMetric.HEART,rc.dark)
     Panel {
-        Caption("全程心率分布", 17, rc.ink, bold = true)
+        Caption("心率分布", 17, rc.ink, bold = true)
         Caption("按实际 bpm 分组 · 有效样本占比", 11, rc.muted)
         bands.forEach { band ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -136,20 +133,20 @@ import kotlin.math.roundToInt
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Caption("最佳持续功率", 17, rc.ink, bold = true)
-                Caption("本次骑行 · 各时长的最高平均功率", 12, rc.muted)
+                Caption("各时长内功率计记录的最高平均功率", 12, rc.muted)
             }
             IconButton(onClick = { explain = true }, modifier = Modifier.size(48.dp)) {
                 RoadSymbol(RoadIcon.Info, rc.muted, Modifier.size(20.dp), contentDescription = "最佳持续功率计算说明")
             }
         }
         if (effort == null) {
-            Label("当前记录没有连续 5 秒的功率读数。")
+            Label("所选时段缺少连续 5 秒的实测功率。")
         } else {
             val color = trainingChartColor(TrainingMetric.POWER, rc.dark)
             val choose: (Int) -> Unit = { duration = curve[it].seconds }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Caption(effortTitle(effort.seconds) + "最佳均功率", 13, rc.ink, bold = true)
+                    Caption(effortTitle(effort.seconds) + "最高平均功率", 13, rc.ink, bold = true)
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         ReportNumber(decimal(effort.watts, 0), 29)
                         Caption("W", 13, rc.muted, Modifier.padding(bottom = 4.dp))
@@ -181,10 +178,10 @@ import kotlin.math.roundToInt
             color = rc.muted, fontSize = 12.sp, lineHeight = 17.sp)
     }
     if (explain) AlertDialog(onDismissRequest = { explain = false }, shape = RoadShape.sheet,
-        title = { Text("最佳持续功率怎么算？") },
-        text = { Text("每个点取本次骑行对应时长内的最高平均功率。点选圆点或用箭头切换时长，可查看原始记录。\n\n" +
-            "一秒取一次功率读数，0 W 也计入。暂停、缺测或采样间隔异常会打断连续时间。出现时段显示首末两个读数的时间。\n\n" +
-            "最长连续功率记录为 ${effortTitle(coverage.longestRunSlots)}。只有保存过采样的秒数才计入卡片底部的已记录秒数。",
+        title = { Text("最佳持续功率计算说明") },
+        text = { Text("每个点代表所选范围内、对应时长的最高平均功率。按住曲线可查看读数，用箭头切换时长，点「查看这段记录」打开对应时段。\n\n" +
+            "按秒统计功率计读数，0 W 也计入。暂停、缺测或采样间隔异常会打断连续时间。出现时段显示首末两个读数的时间。\n\n" +
+            "最长连续实测时长为 ${effortTitle(coverage.longestRunSlots)}。只有保存过采样的秒数才计入卡片底部的已记录秒数。",
             modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) },
         confirmButton = { TextButton(onClick = { explain = false }) { Text("知道了") } })
 }
@@ -201,6 +198,7 @@ internal fun nearestDurationIndex(positions: List<Float>, fraction: Float): Int 
 
 @Composable private fun PowerDurationPlot(curve: List<PowerEffort>, index: Int, color: Color, choose: (Int) -> Unit) {
     val positions = remember(curve) { durationPositions(curve) }
+    var inspected by remember(curve) { mutableStateOf<Int?>(null) }
     val bounds = remember(curve) {
         val low = minOf(0.0, curve.minOf { it.watts })
         val high = maxOf(0.0, curve.maxOf { it.watts })
@@ -218,17 +216,17 @@ internal fun nearestDurationIndex(positions: List<Float>, fraction: Float): Int 
             Caption(decimal(bounds.floor, 0), 10, rc.muted)
         }
         Column(Modifier.weight(1f)) {
-            Spacer(Modifier.fillMaxWidth().height(110.dp).padding(5.dp)
+            Box(Modifier.fillMaxWidth().height(110.dp).padding(5.dp)
                 .semantics {
-                    contentDescription = "最佳持续功率曲线"
+                    contentDescription = "最佳持续功率曲线，按住查看"
                     stateDescription = effortTitle(selected.seconds) + "，" + decimal(selected.watts, 0) + " W"
                     progressBarRangeInfo = ProgressBarRangeInfo(index.toFloat(), 0f..curve.lastIndex.toFloat(), curve.size - 2)
                     setProgress { choose(it.roundToInt().coerceIn(curve.indices)); true }
                 }
-                .pointerInput(positions) {
-                    detectTapGestures { tap -> choose(nearestDurationIndex(positions, tap.x / size.width.coerceAtLeast(1))) }
-                }
-                .drawWithCache {
+                .chartInspection(positions) { fraction ->
+                    inspected = fraction?.let { nearestDurationIndex(positions,it) }
+                }) {
+                Spacer(Modifier.matchParentSize().drawWithCache {
                     val points = curve.mapIndexed { i, effort -> Offset(size.width * positions[i],
                         size.height * ((bounds.ceiling - effort.watts) / (bounds.ceiling - bounds.floor)).toFloat()) }
                     val path = Path().apply {
@@ -237,14 +235,21 @@ internal fun nearestDurationIndex(positions: List<Float>, fraction: Float): Int 
                     }
                     onDrawBehind {
                         for (i in 0..2) drawLine(grid, Offset(0f, size.height * i / 2), Offset(size.width, size.height * i / 2), 1.dp.toPx())
-                        val active = points[index]
-                        drawLine(grid, Offset(active.x, 0f), Offset(active.x, size.height), 1.dp.toPx())
+                        val active = points[inspected ?: index]
                         drawPath(path, color, style = Stroke(TrainingLineWidth.dp.toPx(), cap = StrokeCap.Round))
                         points.forEach { drawCircle(color, 2.5.dp.toPx(), it) }
+                        if (inspected != null) drawLine(color.copy(alpha=.65f), Offset(active.x,0f), Offset(active.x,size.height), 1.dp.toPx())
                         drawCircle(surface, 5.dp.toPx(), active)
                         drawCircle(color, 4.dp.toPx(), active, style = Stroke(2.dp.toPx()))
                     }
                 })
+                inspected?.let { i ->
+                    val point = curve[i]
+                    ChartReadout(positions[i],effortTitle(point.seconds),
+                        listOf("最高平均功率 ${decimal(point.watts,0)} W",clockText(point.startSec)+" – "+clockText(point.endSec)),
+                        Modifier.matchParentSize())
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Caption(effortTitle(curve.first().seconds), 11, rc.muted)
                 Caption("时长 · 对数刻度", 10, rc.muted)

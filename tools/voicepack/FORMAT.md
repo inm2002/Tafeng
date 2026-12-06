@@ -8,6 +8,7 @@
 | --- | --- |
 | `format`、`version` | 当前为 `tafeng.voicepack` 和整数 `1`。 |
 | `id`、`name`、`locale` | 作品标识、显示名（最多 40 字）及输出语言，如 `zh-CN`、`en-US`、`ja-JP`、`es-ES`、`ar-SA`。修订同一作品时沿用标识。 |
+| `revision` | 同一作品的文件修订号，从 1 递增。旧包可以省略此字段。有修订号的包可拒绝较早的更新文件。 |
 | `sampleRate`、`channels`、`encoding` | 所有音频均为 24000 Hz、单声道、`pcm_s16le`。 |
 | `numberScheme`、`coverage` | 数词规则、最大整数、小数位数和实际支持的指标与事件。 |
 | `clips` | 每个片段记录 `id`、`path`、`text`、`frames` 和文件的 SHA-256。路径和索引必须唯一。 |
@@ -43,7 +44,20 @@
 | 踏频持续低于或高于目标区间 | `cadence.low`、`cadence.high` |
 | 功率计、心率设备低电量 | `power.battery_low`、`heart_rate.battery_low` |
 
-后两组是可选整句。旧语音包可以继续使用，缺少的提醒由系统声音补播。
+### 路书和赛段
+
+| 场景 | 事件名 |
+| --- | --- |
+| 直行、左转、右转 | `nav.straight`、`nav.left`、`nav.right` |
+| 随道路转弯、急转 | `nav.bend_left`、`nav.bend_right`、`nav.sharp_left`、`nav.sharp_right` |
+| 岔路靠左或靠右、掉头 | `nav.fork_left`、`nav.fork_right`、`nav.uturn` |
+| 进入环岛、驶出环岛、指定出口 | `nav.roundabout`、`nav.exit_roundabout`、`nav.roundabout_1` 至 `nav.roundabout_30` |
+| 首次进入路线、偏航、提醒返回、回到路线、到达终点 | `nav.joined`、`nav.offroute`、`nav.further`、`nav.rejoin`、`nav.arrived` |
+| 赛段开始、完成、中断 | `segment.start`、`segment.finish`、`segment.interrupted` |
+
+50 米和 100 米如有对应动作的整句（例如 `phrase.nav.right.100`），优先播放整句。其余提前提示可用 `phrase.nav.ahead.<米数>`（10 至 210，每隔 10 米一条），再接方向或出口。临近路口时可独立播放动作。旧包可使用 `event.nav.ahead`、数词和 `event.nav.meters` 拼出距离。包内无法录下任意道路名称，动态路名使用手机上的系统声音。
+
+同一个提前提示按播报语言录制。例如，50 米后右转分别录作「前方五十米，右转」「五十メートル先、右へ」和“In fifty meters, turn right.”。带编号的环岛出口独立录音，以保留序数读音，如日语「二つ目」与英语“second”。
 
 ## 拼接与导入
 

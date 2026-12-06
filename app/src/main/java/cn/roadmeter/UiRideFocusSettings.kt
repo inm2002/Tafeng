@@ -5,11 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.provider.Settings
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -26,8 +26,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -162,24 +160,25 @@ private data class FocusApp(val name:String,val packageName:String,val icon:Imag
         selected=if(pack in selected) selected-pack else selected+pack
         prefs.edit().putStringSet("rideMessageApps",selected).apply();RideMessages.clear()
     }
-    Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
+    val activity=checkNotNull(LocalActivity.current)
+    ActivityFullscreenLayer(activity,onDismiss=onClose,screenName="focus_apps",immersive=false) {
         Column(Modifier.fillMaxSize().background(rc.bg).safeDrawingPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically) {
                 IconButton(onClick=onClose) {RoadSymbol(RoadIcon.ChevronLeft,contentDescription="返回骑行专注")}
                 Text("允许提示的应用",Modifier.weight(1f),color=rc.ink,fontSize=21.sp,fontWeight=FontWeight.SemiBold)
                 TextButton(onClick=onClose) {Text("完成")}
             }
-            OutlinedTextField(query,{query=it.take(100)},singleLine=true,label={Text("搜索应用")},shape=RoadShape.control,
-                modifier=Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=8.dp))
-            Row(Modifier.fillMaxWidth().padding(horizontal=18.dp),verticalAlignment=Alignment.CenterVertically) {
-                Label("已选择 ${selected.size} 个 · 即时保存",Modifier.weight(1f))
-                TextButton(enabled=selected.isNotEmpty(),onClick={selected=emptySet();prefs.edit().putStringSet("rideMessageApps",selected).apply();RideMessages.clear()}) {Text("清空")}
-            }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f),contentPadding=PaddingValues(start=18.dp,end=18.dp,top=8.dp,bottom=24.dp),
-                verticalArrangement=Arrangement.spacedBy(2.dp)) {
+            SettingsFilteredList(Modifier.weight(1f),contentPadding=PaddingValues(bottom=24.dp),filters={
+                OutlinedTextField(query,{query=it.take(100)},singleLine=true,label={Text("搜索应用")},shape=RoadShape.control,
+                    modifier=Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=8.dp))
+                Row(Modifier.fillMaxWidth().padding(horizontal=18.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Label("已选择 ${selected.size} 个 · 即时保存",Modifier.weight(1f))
+                    TextButton(enabled=selected.isNotEmpty(),onClick={selected=emptySet();prefs.edit().putStringSet("rideMessageApps",selected).apply();RideMessages.clear()}) {Text("清空")}
+                }
+            }) {
                 if(apps==null)item {LinearProgressIndicator(Modifier.fillMaxWidth())}
                 items(filtered,key={it.packageName}) {app ->
-                    Row(Modifier.fillMaxWidth().clip(RoadShape.control).background(rc.surface)
+                    Row(Modifier.fillMaxWidth().padding(horizontal=18.dp).clip(RoadShape.control).background(rc.surface)
                         .clickable(role=Role.Checkbox) {select(app.packageName)}.padding(horizontal=14.dp,vertical=8.dp),
                         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                         if(app.icon!=null)Image(app.icon,null,Modifier.size(38.dp))
@@ -188,8 +187,8 @@ private data class FocusApp(val name:String,val packageName:String,val icon:Imag
                         Checkbox(checked=app.packageName in selected,onCheckedChange=null)
                     }
                 }
-                if(apps!=null && filtered.isEmpty())item {Label(if(failed) "无法读取应用列表，请关闭后重试。" else "没有找到匹配的应用。",Modifier.padding(vertical=16.dp))}
-                item {Label("仅列出系统允许踏风看到的应用。勾选控制码表内的消息提示，不会修改其他应用的通知权限。",Modifier.padding(top=16.dp))}
+                if(apps!=null && filtered.isEmpty())item {Label(if(failed) "无法读取应用列表，请关闭后重试。" else "没有找到匹配的应用。",Modifier.padding(horizontal=18.dp,vertical=16.dp))}
+                item {Label("仅列出系统允许踏风看到的应用。勾选控制码表内的消息提示，不会修改其他应用的通知权限。",Modifier.padding(start=18.dp,end=18.dp,top=16.dp))}
             }
         }
     }

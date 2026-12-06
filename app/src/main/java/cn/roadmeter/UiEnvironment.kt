@@ -34,6 +34,7 @@ import java.time.Instant
 import java.time.ZoneId
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToLong
 import kotlin.math.sin
 
 @Composable internal fun EnvironmentScreen(
@@ -236,14 +237,22 @@ private data class WeatherReading(val label:String,val value:String,val unit:Str
             }
         }
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(18.dp)) {
-            EnvironmentMetric("功率计实测",live.power?.toString() ?: "—","W",Modifier.weight(1f))
-            EnvironmentMetric("阻力功率估算",decimal(live.estimatedPowerW,0),"W",Modifier.weight(1f),ink=rc.green)
+            EnvironmentMetric(TrainingMetric.POWER.label,live.power?.toString() ?: "—","W",Modifier.weight(1f))
+            EnvironmentMetric(TrainingMetric.RESISTANCE_POWER.label,decimal(live.estimatedPowerW,0),"W",Modifier.weight(1f),ink=rc.green)
+        }
+        if(riding) {
+            Row(horizontalArrangement=Arrangement.spacedBy(18.dp)) {
+                EnvironmentMetric(threeSecondPowerEstimateLabel,decimal(live.estimate3,0),"W",Modifier.weight(1f))
+                EnvironmentMetric(thirtySecondPowerEstimateLabel,decimal(live.estimate30,0),"W",Modifier.weight(1f))
+            }
+            Label(if(live.estimate3==null)live.estimateNote(3)
+                else if(live.personalFactor)"已采用本机实骑校准参数" else "使用通用骑行模型")
         }
         HorizontalDivider(color=rc.line)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             EnvironmentWindArrow(live.weather?.takeIf {live.weatherApplicable}?.current?.windFromDegrees,rc.green,Modifier.size(34.dp))
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                Text(if(headwind==null) "迎风分量" else if(abs(headwind)<.05) "纵向风接近零" else if(headwind>0) "当前迎风" else "当前顺风",
+                Text(if(headwind==null) TrainingMetric.HEADWIND.label else if(abs(headwind)<.05) "沿骑行方向的风速接近零" else if(headwind>0) "当前迎风" else "当前顺风",
                     color=rc.ink,fontSize=14.sp,fontWeight=FontWeight.Medium)
                 Text(if(headwind==null) "需要有效速度、行进方向与天气" else "根据附近风况和骑行方向估算",color=rc.muted,fontSize=11.sp)
             }
@@ -252,14 +261,14 @@ private data class WeatherReading(val label:String,val value:String,val unit:Str
         }
         if(profile==null) Text(if(riding) "本次未设置重量，填写后将用于下一次骑行。" else "填写骑手与车辆重量后，可查看阻力功率估算。",
             color=rc.muted,fontSize=12.sp,lineHeight=19.sp)
-        else if(live.estimatedPowerW==null) Text("估算需要有效速度、坡度、行进方向和新鲜天气数据，条件不足时留空。",
+        else if(live.estimatedPowerW==null) Text("阻力功率估算 · "+live.resistanceNote,
             color=rc.muted,fontSize=12.sp,lineHeight=19.sp)
         if(profile!=null) Text("已用参数：骑手 ${decimal(profile.riderMassKg)} kg · 车辆 ${decimal(profile.bikeMassKg)} kg · CdA ${decimal(profile.cdaM2,2)} m²",
             color=rc.muted,fontSize=11.sp,lineHeight=18.sp)
-        if(riding) Text("本次参数已在开始时保存；现在修改，下次骑行生效。",color=rc.muted,fontSize=11.sp,lineHeight=18.sp)
+        if(riding) Text("修改后的参数从下次骑行起生效。",color=rc.muted,fontSize=11.sp,lineHeight=18.sp)
         if(live.estimatedPowerW!=null && live.estimatedWithStandardDensity)
             Text("温压数据不足，空气密度按标准值 1.225 kg/m³ 估算。",color=rc.muted,fontSize=11.sp,lineHeight=18.sp)
-        Text("估算使用附近天气的风速与风向。道路遮挡、跟骑和姿势变化都会影响实际阻力。",
+        Text("阻力功率结合附近风况估算。骑行功率估算还考虑加减速，缺少可用风况时按静风计算。",
             color=rc.muted,fontSize=12.sp,lineHeight=19.sp)
     }
 }
@@ -285,37 +294,58 @@ private data class WeatherReading(val label:String,val value:String,val unit:Str
             Text("${decimal(minimum,1)} – ${decimal(maximum,1)} $unit",color=rc.ink,fontSize=20.sp,
                 fontWeight=FontWeight.SemiBold,style=TextStyle(fontFeatureSettings="tnum"))
             val lineColor=rc.line
+            val firstTime=hours.first().timeMs
+            val span=(hours.last().timeMs-firstTime).coerceAtLeast(1)
+            var fraction by remember(hours,title) {mutableStateOf<Float?>(null)}
+            val time=fraction?.let {firstTime+(span*it.toDouble()).roundToLong()}
+            val selected=time?.let { target ->
+                hours.indices.minByOrNull {abs(hours[it].timeMs-target)}
+                    ?.takeIf {abs(hours[it].timeMs-target)<=30*60_000L}
+            }
+            val cursor=selected?.let {(hours[it].timeMs-firstTime).toFloat()/span} ?: fraction
             Row(Modifier.fillMaxWidth().height(132.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.width(axisWidth).fillMaxHeight(),verticalArrangement=Arrangement.SpaceBetween) {
                     Text(decimal(high,1),fontSize=10.sp,color=rc.muted,maxLines=1)
                     Text(decimal((high+low)/2,1),fontSize=10.sp,color=rc.muted,maxLines=1)
                     Text(decimal(low,1),fontSize=10.sp,color=rc.muted,maxLines=1)
                 }
-                Canvas(Modifier.weight(1f).fillMaxHeight().padding(vertical=7.dp).semantics {
-                    contentDescription="$title，最低${decimal(minimum,1)}$unit，最高${decimal(maximum,1)}$unit"
+                Box(Modifier.weight(1f).fillMaxHeight().padding(vertical=7.dp).chartInspection(hours) {fraction=it}.semantics {
+                    contentDescription="$title，最低${decimal(minimum,1)}$unit，最高${decimal(maximum,1)}$unit，按住查看"
                 }) {
-                    for(i in 0..2) drawLine(lineColor,Offset(0f,size.height*i/2),Offset(size.width,size.height*i/2),1.dp.toPx())
-                    val span=(hours.last().timeMs-hours.first().timeMs).coerceAtLeast(1).toDouble()
-                    fun point(index: Int, v: Double)=Offset(((hours[index].timeMs-hours.first().timeMs)/span*size.width).toFloat(),
-                        ((high-v)/(high-low)*size.height).toFloat())
-                    var run=mutableListOf<Offset>()
-                    fun drawRun() {
-                        if(run.isEmpty()) return
-                        val path=Path().apply {moveTo(run.first().x,run.first().y);run.drop(1).forEach {lineTo(it.x,it.y)}}
-                        if(run.size>1) {
-                            val area=Path().apply {addPath(path);lineTo(run.last().x,size.height);lineTo(run.first().x,size.height);close()}
-                            drawPath(area,Brush.verticalGradient(listOf(color.copy(alpha=TrainingFillAlpha),color.copy(alpha=0f))))
-                            drawPath(path,color,style=Stroke(TrainingLineWidth.dp.toPx(),cap=StrokeCap.Round))
+                    Canvas(Modifier.matchParentSize()) {
+                        for(i in 0..2) drawLine(lineColor,Offset(0f,size.height*i/2),Offset(size.width,size.height*i/2),1.dp.toPx())
+                        fun point(index: Int, v: Double)=Offset((hours[index].timeMs-firstTime).toFloat()/span*size.width,
+                            ((high-v)/(high-low)*size.height).toFloat())
+                        var run=mutableListOf<Offset>()
+                        fun drawRun() {
+                            if(run.isEmpty()) return
+                            val path=Path().apply {moveTo(run.first().x,run.first().y);run.drop(1).forEach {lineTo(it.x,it.y)}}
+                            if(run.size>1) {
+                                val area=Path().apply {addPath(path);lineTo(run.last().x,size.height);lineTo(run.first().x,size.height);close()}
+                                drawPath(area,Brush.verticalGradient(listOf(color.copy(alpha=TrainingFillAlpha),color.copy(alpha=0f))))
+                                drawPath(path,color,style=Stroke(TrainingLineWidth.dp.toPx(),cap=StrokeCap.Round))
+                            }
+                            run.forEach {drawCircle(color,2.5.dp.toPx(),it)}
+                            run=mutableListOf()
                         }
-                        run.forEach {drawCircle(color,2.5.dp.toPx(),it)}
-                        run=mutableListOf()
+                        values.forEachIndexed { index,v ->
+                            // Preserve absent hours rather than drawing through missing observations.
+                            if(index>0 && hours[index].timeMs-hours[index-1].timeMs>90*60_000L) drawRun()
+                            if(v==null) drawRun() else run.add(point(index,v))
+                        }
+                        drawRun()
+                        if (cursor != null) {
+                            val x=size.width*cursor
+                            drawLine(color.copy(alpha=.65f),Offset(x,0f),Offset(x,size.height),1.dp.toPx())
+                            selected?.let { index -> values[index]?.let { drawCircle(color,4.dp.toPx(),point(index,it)) } }
+                        }
                     }
-                    values.forEachIndexed { index,v ->
-                        // Preserve absent hours rather than drawing through missing observations.
-                        if(index>0 && hours[index].timeMs-hours[index-1].timeMs>90*60_000L) drawRun()
-                        if(v==null) drawRun() else run.add(point(index,v))
+                    if(cursor!=null && time!=null) {
+                        val stamp=selected?.let {hours[it].timeMs} ?: time
+                        val reading=selected?.let {values[it]}
+                        ChartReadout(cursor,dateText(stamp,"M/d HH:mm"),
+                            listOf(reading?.let {"$title ${decimal(it,1)} $unit"} ?: "暂无该项预报"),Modifier.matchParentSize())
                     }
-                    drawRun()
                 }
             }
             Row(Modifier.fillMaxWidth().padding(start=axisWidth+8.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)) {

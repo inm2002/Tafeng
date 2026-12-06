@@ -58,3 +58,73 @@ internal class BatteryAlerts {
 
     fun delivered(address: String) { announced.add(address) }
 }
+
+/** A playback attempt belongs to one condition on one ride. Only a completed sentence acknowledges it. */
+internal class RideSensorAlerts {
+    internal data class Condition(val alert: RideAlert, val address: String, val range: IntRange)
+    internal class Attempt(val condition: Condition)
+
+    private var owner: Long? = null
+    private var cadenceDevice: String? = null
+    private var cadence = CadenceAlerts()
+    private var battery = BatteryAlerts()
+    private var eligible = emptyList<Condition>()
+    private var playing: Attempt? = null
+    private val retryAfter = mutableMapOf<Condition, Long>()
+
+    /** Returns true when the speech in progress has lost its device, settings or ride. */
+    fun update(rideId: Long?, recording: Boolean, power: String?, powerPercent: Int?,
+               heart: String?, heartPercent: Int?, limit: Int, rpm: Int?, crankMs: Long?, target: IntRange?): Boolean {
+        val previous = playing
+        if (owner != rideId) {
+            owner = rideId
+            battery = BatteryAlerts()
+            cadence = CadenceAlerts()
+            retryAfter.clear()
+            playing = null
+        }
+        if (cadenceDevice != power) {
+            cadenceDevice = power
+            cadence = CadenceAlerts()
+        }
+        val active = recording && rideId != null
+        val cadenceAlert = cadence.update(rpm, crankMs, target.takeIf { active && power != null })
+        eligible = buildList {
+            val threshold = limit..limit
+            if (battery.pending(power, powerPercent, limit) && active && power != null)
+                add(Condition(RideAlert.PowerBattery, power, threshold))
+            if (battery.pending(heart, heartPercent, limit) && active && heart != null)
+                add(Condition(RideAlert.HeartBattery, heart, threshold))
+            if (cadenceAlert != null && power != null && target != null)
+                add(Condition(cadenceAlert, power, target))
+        }
+        retryAfter.keys.retainAll(eligible)
+        if (playing?.condition !in eligible) playing = null
+        return previous != null && playing == null
+    }
+
+    fun next(now: Long): Attempt? {
+        if (playing != null) return null
+        val condition = eligible.firstOrNull { now >= (retryAfter[it] ?: 0L) } ?: return null
+        return Attempt(condition).also { playing = it }
+    }
+
+    fun playback(attempt: Attempt, state: VoicePlayback, now: Long) {
+        if (playing !== attempt) return
+        val condition = attempt.condition
+        when (state) {
+            VoicePlayback.Finished -> {
+                when (condition.alert) {
+                    RideAlert.PowerBattery, RideAlert.HeartBattery -> battery.delivered(condition.address)
+                    RideAlert.CadenceLow, RideAlert.CadenceHigh -> cadence.delivered()
+                }
+                eligible = eligible - condition
+                retryAfter.remove(condition)
+            }
+            VoicePlayback.Stopped -> retryAfter[condition] = now + 2_500L
+            VoicePlayback.Failed -> retryAfter[condition] = now + 60_000L
+            else -> return
+        }
+        playing = null
+    }
+}

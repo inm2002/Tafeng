@@ -56,7 +56,7 @@ import java.util.Locale
     history: List<Ride>, devices: () -> Unit, start: () -> Unit, view: (Long) -> Unit,
     onGnss: () -> Unit, onWeather: () -> Unit, energyKcal: Map<Long, Double> = emptyMap(),
     nowMs: Long = System.currentTimeMillis(), onConnectSaved: (() -> Unit)? = null, energyStore:Store?=null, allHistory:(()->Unit)?=null,
-    lowBatteryThreshold:Int=20
+    onDevice:(String)->Unit, lowBatteryThreshold:Int=20
 ) {
     ObserveUiComposition("home")
     val monitor=rememberCompositionMonitor()
@@ -112,6 +112,7 @@ import java.util.Locale
         if(returnToCalendar) {showCalendar=true;returnToCalendar=false}
     }
     LaunchedEffect(state,monitor) {
+        if(monitor==null)return@LaunchedEffect
         snapshotFlow {state.isScrollInProgress}.distinctUntilChanged().collect {scrolling->
             val visible=state.layoutInfo.visibleItemsInfo
             monitor.homeScroll(scrolling,visible.firstOrNull()?.index,visible.lastOrNull()?.index,visible.size)
@@ -134,14 +135,10 @@ import java.util.Locale
                         RoadSymbol(RoadIcon.Location,rc.muted,Modifier.size(18.dp))
                         Text(readings.gpsStatus.replace("卫星定位 ±0 m","定位已就绪"),color=rc.ink,fontSize=13.sp)
                     }
-                    TextButton(onClick=connect ?: devices) {
+                    if(sensors.isEmpty() || connect!=null) TextButton(onClick=connect ?: devices) {
                         RoadSymbol(RoadIcon.Bluetooth,rc.muted,Modifier.size(17.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(when {
-                            sensors.isEmpty() -> "添加设备"
-                            connect != null -> "连接我的设备"
-                            else -> "我的设备"
-                        },color=rc.ink,fontSize=13.sp)
+                        Text(if(sensors.isEmpty()) "添加设备" else "连接我的设备",color=rc.ink,fontSize=13.sp)
                     }
                 }
                 if (sensors.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom=12.dp)) {
@@ -149,11 +146,11 @@ import java.util.Locale
                     val minCardWidth = 72.dp + with(LocalDensity.current) { 12.sp.toDp() } * 6
                     if (sensors.size > 1 && maxWidth < minCardWidth * 2 + 8.dp) {
                         Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                            sensors.forEach { HomeSensor(it, lowBatteryThreshold, devices, Modifier.fillMaxWidth()) }
+                            sensors.forEach { HomeSensor(it, lowBatteryThreshold, { onDevice(if(it.icon==RoadIcon.Power) "power" else "hr") }, Modifier.fillMaxWidth()) }
                         }
                     } else {
                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                            sensors.forEach { HomeSensor(it, lowBatteryThreshold, devices, Modifier.weight(1f)) }
+                            sensors.forEach { HomeSensor(it, lowBatteryThreshold, { onDevice(if(it.icon==RoadIcon.Power) "power" else "hr") }, Modifier.weight(1f)) }
                         }
                     }
                 }
@@ -204,8 +201,8 @@ import java.util.Locale
             }
         }
     }
-    if(showEnergyInfo) AlertDialog(onDismissRequest={showEnergyInfo=false},title={Text("热量估算")},
-        text={Text("根据已记录的功率做功估算，采用 22% 的人体效率假设。仅统计有连续功率读数的片段；缺测、未配对功率计的骑行不会补算。数值用于骑行参考。")},
+    if(showEnergyInfo) AlertDialog(onDismissRequest={showEnergyInfo=false},title={Text("踩踏热量估算")},
+        text={Text("仅统计有连续功率计读数的时段。踩踏热量由正向机械做功折算，人体效率按 22% 计算。")},
         confirmButton={TextButton(onClick={showEnergyInfo=false}) {Text("知道了")}})
 
 }
@@ -287,7 +284,7 @@ import java.util.Locale
             }
             if(week.energyKcal!=null)Row(Modifier.fillMaxWidth().heightIn(min=44.dp).clip(RoadShape.small)
                 .clickable(role=Role.Button,onClick=energyInfo),verticalAlignment=Alignment.CenterVertically) {
-                Text("估算消耗",Modifier.weight(1f),fontSize=12.sp,color=rc.muted)
+                Text("踩踏热量估算",Modifier.weight(1f),fontSize=12.sp,color=rc.muted)
                 HomeNumber(decimal(week.energyKcal,0),18)
                 Text(" kcal",fontSize=11.sp,color=rc.muted)
                 Spacer(Modifier.width(8.dp));RoadSymbol(RoadIcon.Info,rc.muted,Modifier.size(16.dp))
@@ -475,7 +472,7 @@ private data class HomeSensorInfo(
                 HomeNumber(decimal(ride.distanceM/1000,2),26)
                 Text("km",fontSize=11.sp,color=rc.muted,modifier=Modifier.padding(bottom=4.dp))
             }
-            Text(clockText(ride.timerMs/1000)+(kcal?.takeIf { it.isFinite() && it>=0 }?.let { "  ·  估算 ${decimal(it,0)} kcal" } ?: ""),
+            Text(clockText(ride.timerMs/1000)+(kcal?.takeIf { it.isFinite() && it>=0 }?.let { "  ·  踩踏热量估算 ${decimal(it,0)} kcal" } ?: ""),
                 fontSize=12.sp,color=rc.muted,maxLines=2)
         }
         HomeGlyph("next",rc.muted,Modifier.size(16.dp))

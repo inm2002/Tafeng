@@ -36,8 +36,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
@@ -45,13 +43,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private const val RIDE_VOICE_SAMPLE = "已骑行五公里，均速二十六公里每小时。"
+private const val RIDE_VOICE_SAMPLE = "已骑行五公里，平均时速二十六公里。"
 
 private data class VoiceSample(val source:String,val id:String?=null)
-
-private enum class VoiceLibraryPage(val title:String) {
-    Choose("声音库"), Manage("声音管理"), System("系统声音"), Recordings("原录音"), Packs("语音包")
-}
 
 @Composable internal fun VoiceSettings(p:SharedPreferences) {
     val context=LocalContext.current
@@ -68,10 +62,15 @@ private enum class VoiceLibraryPage(val title:String) {
     var playback by remember {mutableStateOf(VoicePlayback.Idle)}
     var sample by remember {mutableStateOf<VoiceSample?>(null)}
     var feedback by remember {mutableStateOf("")}
+    var examplesOpen by rememberSaveable {mutableStateOf(false)}
+    var segmentVoice by remember {mutableStateOf(p.getBoolean("segmentVoiceEnabled",true))}
+    var rideEvents by remember(p) {mutableStateOf(p.getBoolean(RideVoiceEvent.Start.setting,true))}
+    var disconnections by remember(p) {mutableStateOf(p.getBoolean(RideVoiceEvent.PowerDisconnected.setting,true))}
+    var milestoneCadence by remember(p) {mutableStateOf(p.getBoolean(MILESTONE_CADENCE,false))}
+    var milestoneDuration by remember(p) {mutableStateOf(p.getBoolean(MILESTONE_DURATION,false))}
     var showVoices by rememberSaveable {mutableStateOf(false)}
     var showAdjustment by rememberSaveable {mutableStateOf(false)}
     var libraryOpen by rememberSaveable {mutableStateOf(false)}
-    var libraryPage by rememberSaveable {mutableStateOf(VoiceLibraryPage.Choose)}
     val packs by remember(activity) {lazy {ViewModelProvider(activity)[VoicePackLibraryViewModel::class.java]}}
     val recordings by remember(activity) {lazy {ViewModelProvider(activity)[LegacyRecordingsModel::class.java]}}
     var showMigration by remember(p) {mutableStateOf(p.getString("voiceUpgradeNotice",null)=="recordings")}
@@ -83,6 +82,9 @@ private enum class VoiceLibraryPage(val title:String) {
         else -> "尚无可用的中文声线"
     }
     val current=VoiceSample(selection.first,selection.second)
+    val guidance=remember(context.applicationContext) { Engine.get(context.applicationContext).course }
+    val navigationVoice by guidance.spoken.collectAsState()
+    val guidanceFeedback by guidance.voiceStatus.collectAsState()
     val playing=playback==VoicePlayback.Preparing || playback==VoicePlayback.Speaking
     val activeSample=sample.takeIf {playing}
 
@@ -107,8 +109,7 @@ private enum class VoiceLibraryPage(val title:String) {
             }
         }
     }
-    fun openLibrary() {stopSample();libraryPage=VoiceLibraryPage.Choose;libraryOpen=true}
-    fun openPage(next:VoiceLibraryPage) {stopSample();libraryPage=next}
+    fun openLibrary() {stopSample();libraryOpen=true}
     fun systemSettings() {
         stopSample();showVoices=false
         try {
@@ -131,7 +132,7 @@ private enum class VoiceLibraryPage(val title:String) {
         p.registerOnSharedPreferenceChangeListener(listener)
         onDispose {p.unregisterOnSharedPreferenceChangeListener(listener)}
     }
-    val needsCatalog=selection.first=="system" || showVoices || libraryOpen && libraryPage==VoiceLibraryPage.System
+    val needsCatalog=examplesOpen || selection.first=="system" || showVoices || libraryOpen
     DisposableEffect(lifecycle,voice,needsCatalog) {
         val observer=LifecycleEventObserver {_,event ->
             when(event) {
@@ -161,25 +162,38 @@ private enum class VoiceLibraryPage(val title:String) {
                 if(selection.first=="pack") SelectedVoicePackSummary(packs,selection.second)
                 else VoiceSelectionSummary("系统声音",systemDetail)
             }
-            Text("更换",color=rc.green,fontWeight=FontWeight.SemiBold,fontSize=15.sp)
+            Text("打开",color=rc.green,fontWeight=FontWeight.SemiBold,fontSize=15.sp)
             RoadSymbol(RoadIcon.ChevronRight,rc.green,Modifier.size(18.dp))
-        }
-        val isCurrent=activeSample==current
-        OutlinedButton(onClick={audition(current)},modifier=Modifier.fillMaxWidth().heightIn(min=50.dp),
-            shape=RoadShape.control) {
-            if(isCurrent && playback==VoicePlayback.Preparing) CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
-            else RoadSymbol(if(isCurrent)RoadIcon.Stop else RoadIcon.Play,rc.green,Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(if(isCurrent) "停止试听" else "试听当前声音")
         }
         if(!libraryOpen && feedback.isNotBlank()) VoiceFeedback(feedback)
         if(!libraryOpen && selection.first=="system" && !loading && selectedSystem==null) {
             TextButton(onClick=::systemSettings) {Text("打开系统语音设置")}
         }
     }
+    Panel {
+        SettingLink("播报清单与试听","按功能查看语音覆盖",{stopSample();examplesOpen=true},RoadIcon.Speaker)
+        HorizontalDivider(color=rc.line)
+        Toggle("导航播报","跟随路书时播报转弯、偏航和到达",navigationVoice,guidance::setSpoken)
+        if(navigationVoice && guidanceFeedback.isNotBlank()) Label(guidanceFeedback)
+        HorizontalDivider(color=rc.line)
+        Toggle("赛段语音","自动匹配赛段时播报开始和完成",segmentVoice) {
+            segmentVoice=it;p.edit().putBoolean("segmentVoiceEnabled",it).apply()
+        }
+        HorizontalDivider(color=rc.line)
+        Toggle("骑行状态","开始、暂停、继续、结束和计圈时播报",rideEvents) {
+            rideEvents=it;p.edit().putBoolean(RideVoiceEvent.Start.setting,it).apply()
+        }
+        HorizontalDivider(color=rc.line)
+        Toggle("设备断开","骑行中功率计或心率设备意外断开时提醒",disconnections) {
+            disconnections=it;p.edit().putBoolean(RideVoiceEvent.PowerDisconnected.setting,it).apply()
+        }
+    }
+    if(examplesOpen) VoiceExamples(p,selection,voice,catalog,loading,navigationVoice,::systemSettings) {
+        stopSample();examplesOpen=false
+    }
     if(showMigration) {
         Panel {
-            Label("骑行播报已切换为系统声音。原录音可以在声音库的「管理」中导出。")
+            Label("骑行播报已切换为系统声音。原录音可在声音库底部导出。")
             TextButton(onClick={p.edit().remove("voiceUpgradeNotice").apply();showMigration=false}) {Text("知道了")}
         }
     }
@@ -190,11 +204,20 @@ private enum class VoiceLibraryPage(val title:String) {
     }
     Panel {
         Section("里程播报")
-        Label("按距离播报均速，以及有记录的功率和心率。")
+        Label("按距离播报平均时速，以及有记录的功率和心率。")
         Choices(listOf("关闭","1 公里","5 公里","10 公里"),options.indexOf(interval),{setDistance(options[it])})
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Label(if(interval==0) "已关闭里程播报" else voiceDistanceLabel(interval),Modifier.weight(1f))
             TextButton(onClick={customDistance=true},shape=RoadShape.control) {Text("自定义距离")}
+        }
+        if(interval>0) {
+            HorizontalDivider(color=rc.line)
+            Toggle("附报踏频","有踏频读数时播报当前转速",milestoneCadence) {
+                milestoneCadence=it;p.edit().putBoolean(MILESTONE_CADENCE,it).apply()
+            }
+            Toggle("附报骑行时长","播报已骑时间，暂停时间不计入",milestoneDuration) {
+                milestoneDuration=it;p.edit().putBoolean(MILESTONE_DURATION,it).apply()
+            }
         }
     }
     CadenceAlertSettings(p)
@@ -203,85 +226,42 @@ private enum class VoiceLibraryPage(val title:String) {
     })
     if(libraryOpen) {
         val close={stopSample();libraryOpen=false}
-        val back:()->Unit={
-            when(libraryPage) {
-                VoiceLibraryPage.Choose -> close()
-                VoiceLibraryPage.Manage -> openPage(VoiceLibraryPage.Choose)
-                else -> openPage(VoiceLibraryPage.Manage)
-            }
-        }
         val importFile=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri ->
-            if(uri!=null) {openPage(VoiceLibraryPage.Packs);packs.importPack(uri)}
+            if(uri!=null) packs.importPack(uri)
         }
         val importPack={stopSample();importFile.launch(arrayOf("*/*"))}
         val system=VoiceSample("system")
-        val quick=libraryPage==VoiceLibraryPage.Choose
-        Dialog(onDismissRequest=back,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
+        ActivityFullscreenLayer(activity,onDismiss=close,screenName="voice_library",immersive=false) {
             val packState by packs.state.collectAsState()
-            ObserveDialogPerformance("voice_library")
+            val originals by recordings.profiles.collectAsState()
             Column(Modifier.fillMaxSize().background(rc.bg).safeDrawingPadding().imePadding()) {
-                SettingsFrame(libraryPage.title,back,action={
-                    when(libraryPage) {
-                        VoiceLibraryPage.Choose -> Row(verticalAlignment=Alignment.CenterVertically) {
-                            TextButton(enabled=!packState.busy,onClick=importPack) {Text("导入语音包")}
-                            TextButton(onClick={openPage(VoiceLibraryPage.Manage)}) {Text("管理")}
-                        }
-                        VoiceLibraryPage.Packs -> TextButton(enabled=!packState.busy,onClick=importPack) {Text("导入语音包")}
-                        else -> Unit
-                    }
+                SettingsFrame("声音库",close,action={
+                    TextButton(enabled=!packState.busy,onClick=importPack) {Text("导入语音包")}
                 }) {
-                    key(libraryPage) {
-                        Page {
-                            when(libraryPage) {
-                                VoiceLibraryPage.Manage -> VoiceManagementCategories(
-                                    systemDetail=systemDetail,recordings=recordings,
-                                    packs=packState.packs.size,current=current.source,open=::openPage)
-                                VoiceLibraryPage.Recordings -> LegacyRecordingsPage(recordings)
-                                VoiceLibraryPage.System -> {
-                                    Panel {
-                                        SettingLink("系统声线",systemDetail,{stopSample();showVoices=true})
-                                        HorizontalDivider(color=rc.line)
-                                        SettingLink("语速与音高","语速 ${voiceNumber(preferences.rate)}× · 音高 ${voiceNumber(preferences.pitch)}×",
-                                            {stopSample();showAdjustment=true})
-                                        HorizontalDivider(color=rc.line)
-                                        SettingLink("系统语音设置","管理手机的语音引擎和语言",::systemSettings)
-                                    }
-                                    OutlinedButton(onClick={audition(system)},shape=RoadShape.control,
-                                        modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
-                                        Text(if(activeSample==system)"停止试听" else "试听系统声音")
-                                    }
-                                    if(feedback.isNotBlank())VoiceFeedback(feedback)
-                                }
-                                else -> Panel {
-                                    if(quick)Section("里程播报声音")
-                                    Column(if(quick) Modifier.fillMaxWidth().selectableGroup() else Modifier.fillMaxWidth(),
-                                        verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                                        if(quick) {
-                                            VoiceLibraryRow("系统声音",systemDetail,selection.first=="system",true,activeSample==system,
-                                                onSelect={stopSample();RideVoiceSelection.useSystem(p)},onPreview={audition(system)},
-                                                preparing=playback==VoicePlayback.Preparing)
-                                            if(!loading && selectedSystem==null && (selection.first=="system" || sample==system)) {
-                                                TextButton(onClick=::systemSettings) {Text("打开系统语音设置")}
-                                            }
-                                            if((sample==system || sample==null) && feedback.isNotBlank()) VoiceFeedback(feedback)
-                                        }
-                                        if(quick || libraryPage==VoiceLibraryPage.Packs) {
-                                            if(!quick && packState.packs.isEmpty() && !packState.busy) {
-                                                Section("还没有语音包")
-                                                Label("点右上角「导入语音包」，选择电脑工作室导出的 .tfvoice 文件。")
-                                            }
-                                            VoicePackLibrary(packs,packState,selection.second.takeIf {selection.first=="pack"},::stopSample,
-                                                onPreview={audition(VoiceSample("pack",it))},previewId=activeSample?.takeIf {it.source=="pack"}?.id,
-                                                previewFeedback=feedback.takeIf {sample?.source=="pack"}.orEmpty(),
-                                                preparing=playback==VoicePlayback.Preparing,managing=!quick)
-                                        }
-
-                                    }
+                    Page {
+                        Panel {
+                            VoiceLibraryRow("系统声音",systemDetail,selection.first=="system",!packState.busy,activeSample==system,
+                                onSelect={stopSample();RideVoiceSelection.useSystem(p)},onPreview={audition(system)},
+                                preparing=playback==VoicePlayback.Preparing) {
+                                LibraryItemMenu("系统声音的更多选项") { dismiss ->
+                                    DropdownMenuItem(text={Text("选择系统声线")},onClick={dismiss();stopSample();showVoices=true})
+                                    DropdownMenuItem(text={Text("语速与音高")},onClick={dismiss();stopSample();showAdjustment=true})
+                                    DropdownMenuItem(text={Text("系统语音设置")},onClick={dismiss();systemSettings()})
                                 }
                             }
+                            if((sample==system || sample==null) && feedback.isNotBlank()) VoiceFeedback(feedback)
                         }
+                        Panel {
+                            Section("已安装语音包")
+                            if(packState.packs.isEmpty() && !packState.busy)
+                                Label("点右上角「导入语音包」，选择 .tfvoice 文件。")
+                            VoicePackLibrary(packs,packState,selection.second.takeIf {selection.first=="pack"},::stopSample,
+                                onPreview={audition(VoiceSample("pack",it))},previewId=activeSample?.takeIf {it.source=="pack"}?.id,
+                                previewFeedback=feedback.takeIf {sample?.source=="pack"}.orEmpty(),
+                                preparing=playback==VoicePlayback.Preparing)
+                        }
+                        if(originals.isNotEmpty()) LegacyRecordingsPage(recordings)
                     }
-
                 }
             }
         }
@@ -317,45 +297,12 @@ private tailrec fun Context.voiceSettingsActivity():ComponentActivity?=when(this
     Label(detail)
 }
 
-@Composable private fun VoiceManagementCategories(systemDetail:String,recordings:LegacyRecordingsModel,packs:Int,current:String,
-    open:(VoiceLibraryPage)->Unit) {
-    val originals by recordings.profiles.collectAsState()
-    fun summary(source:String,detail:String)=if(current==source) "$detail · 使用中" else detail
-    Column(Modifier.fillMaxWidth().clip(RoadShape.card).background(rc.surface)) {
-        SettingLink("系统声音",summary("system",systemDetail),{open(VoiceLibraryPage.System)},RoadIcon.Speaker)
-        HorizontalDivider(Modifier.padding(start=68.dp),color=rc.line)
-        SettingLink("语音包",summary("pack",if(packs==0) "导入离线语音包" else "已导入 $packs 个语音包"),
-            {open(VoiceLibraryPage.Packs)},RoadIcon.Layers)
-        if(originals.isNotEmpty()) {
-            HorizontalDivider(Modifier.padding(start=68.dp),color=rc.line)
-            SettingLink("原录音","${originals.size} 段 · 可导出到电脑工作室",{open(VoiceLibraryPage.Recordings)},RoadIcon.Microphone)
-        }
-    }
-}
-
-@Composable internal fun VoiceManageRow(title:String,subtitle:String,active:Boolean,playing:Boolean,
-    onOpen:()->Unit,onPreview:()->Unit,previewEnabled:Boolean=true,openEnabled:Boolean=true,menu:@Composable ()->Unit) {
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).clip(RoadShape.control).clickable(enabled=openEnabled,role=Role.Button,onClick=onOpen)
-            .heightIn(min=64.dp).padding(start=4.dp,end=8.dp,top=8.dp,bottom=8.dp),
-            verticalArrangement=Arrangement.Center) {
-            Text(title,color=rc.ink,fontWeight=FontWeight.SemiBold,fontSize=16.sp)
-            Label(if(active)"使用中 · $subtitle" else subtitle)
-        }
-        IconButton(onClick=onPreview,enabled=previewEnabled) {
-            RoadSymbol(if(playing)RoadIcon.Stop else RoadIcon.Play,rc.green,
-                contentDescription=if(playing)"停止试听 $title" else "试听 $title")
-        }
-        menu()
-    }
-}
-
 @Composable internal fun VoiceFeedback(message:String) {
     Label(message,Modifier.semantics {liveRegion=LiveRegionMode.Polite}.padding(vertical=4.dp),color=rc.warning)
 }
 
 @Composable internal fun VoiceLibraryRow(title:String,subtitle:String,selected:Boolean,enabled:Boolean,
-    previewing:Boolean,onSelect:()->Unit,onPreview:()->Unit,preparing:Boolean=false) {
+    previewing:Boolean,onSelect:()->Unit,onPreview:()->Unit,preparing:Boolean=false,menu:@Composable ()->Unit) {
     Row(Modifier.fillMaxWidth().clip(RoadShape.control)
         .background(if(selected) rc.green.copy(alpha=.08f) else Color.Transparent),
         verticalAlignment=Alignment.CenterVertically) {
@@ -373,6 +320,7 @@ private tailrec fun Context.voiceSettingsActivity():ComponentActivity?=when(this
             RoadSymbol(if(previewing)RoadIcon.Stop else RoadIcon.Play,rc.green,
                 contentDescription=if(previewing) "停止试听 $title" else "试听 $title")
         }
+        menu()
     }
 }
 
@@ -416,7 +364,7 @@ private tailrec fun Context.voiceSettingsActivity():ComponentActivity?=when(this
             }
         }
     },confirmButton={TextButton(onClick=onDismiss) { Text("关闭") }},
-        dismissButton={TextButton(onClick=onSystemSettings) { Text("系统语音设置") }})
+        dismissButton={if(!loading && catalog.voices.isEmpty()) TextButton(onClick=onSystemSettings) { Text("系统语音设置") }})
 }
 
 @Composable private fun VoiceChoiceRow(title:String,subtitle:String,selected:Boolean,enabled:Boolean,onClick:()->Unit) {

@@ -1,13 +1,13 @@
 """Loopback workbench. Projects survive restarts; native model processes belong to this host."""
 from __future__ import annotations
 import argparse, ctypes, hashlib, json, math, os, re, secrets, shutil, subprocess, threading, time, uuid, webbrowser
-import tempfile
+import tempfile, zipfile
 import studio_shelf as shelf
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, quote, unquote
 from pack_core import LANGUAGES, library_items, build_package, master_audio, compose, utf16_length
-from pack_core import speech_rhythm, synthesis_items
+from pack_core import speech_rhythm, synthesis_items, NAV_KEYS, LEGACY_NAV_WORDS, navigation_sentences
 
 HERE=Path(__file__).resolve().parent
 WORK=HERE/"projects"
@@ -127,11 +127,22 @@ def refresh_recipe(project, locale):
     legacy_ja={"label.distance":"走行距離","label.speed":"平均速度","label.power":"パワー",
                "label.heart_rate":"心拍数","label.cadence":"ケイデンス","label.duration":"走行時間",
                "unit.kmh":"キロメートル毎時","unit.bpm":"拍毎分","unit.rpm":"回転毎分"}
-    # Keep user-authored recordings and wording. Only known old defaults need new Japanese text.
-    items=[{**i,"text":template_by_id[i["id"]]["text"]} if locale=="ja-JP" and legacy_ja.get(i["id"])==i["text"]
-           else i for i in old_items]
-    present={i["id"] for i in items}
-    items.extend(i for i in template if i["id"] not in present)
+    legacy={"event.nav."+key: word for key,word in zip(NAV_KEYS,LEGACY_NAV_WORDS[locale])}
+    if locale=="ja-JP":
+        legacy.update(legacy_ja)
+    previous=json.loads((HERE/"previous-prompts.json").read_text(encoding="utf-8")).get(locale,{})
+    old={item["id"]:item for item in old_items}
+    def use_template(item):
+        key=item["id"]
+        saved=old.get(key)
+        if saved is None:
+            return {**item,"templateText":item["text"]}
+        defaults=(previous.get(key),legacy.get(key),saved.get("templateText"))
+        text=item["text"] if saved["text"] in defaults else saved["text"]
+        return {**item,**saved,"text":text,"templateText":item["text"]}
+    items=[use_template(item) for item in template if item["group"]!="导航整句"]
+    items.extend(use_template(item) for item in navigation_sentences(items,locale))
+    items.extend(item for item in old_items if item["id"] not in template_by_id)
     atomic_json(project/"items.json",items)
     atomic_json(project/"trial-items.json",trial_items(items,locale))
 
@@ -199,9 +210,9 @@ class OwnedProcess:
                 else:self.process.kill()
 
 TRIAL_SENTENCES={
- "zh-CN":["已骑行十二点五公里，平均速度二十八公里每小时。","当前功率二百一十八瓦，心率一百四十六次每分钟。","骑行已暂停，准备好后继续出发。"],
- "en-US":["Distance twelve point five kilometers. Average speed twenty eight kilometers per hour.","Power two hundred eighteen watts. Heart rate one hundred forty six beats per minute.","Ride paused. Continue when you are ready."],
- "ja-JP":["走行距離は十二点五キロメートル。平均速度は時速二十八キロメートルです。","パワーは二百十八ワット。心拍数は毎分百四十六拍です。","ライドを一時停止しました。準備ができたら再開しましょう。"],
+ "zh-CN":["已骑行十二点五公里，平均时速二十八公里。","功率二百一十八瓦，心率每分钟一百四十六次。","前方五十米，右转。"],
+ "en-US":["Distance, twelve point five kilometers. Average speed, twenty-eight kilometers per hour.","Power, two hundred eighteen watts. Heart rate, one hundred forty-six beats per minute.","In fifty meters, turn right."],
+ "ja-JP":["走行距離、十二点五キロ。平均時速、二十八キロ。","パワー、二百十八ワット。心拍数、毎分百四十六拍。","五十メートル先、右へ。"],
  "es-ES":["Distancia doce coma cinco kilómetros. Velocidad media veintiocho kilómetros por hora.","Potencia doscientos dieciocho vatios. Frecuencia cardíaca ciento cuarenta y seis latidos por minuto.","Recorrido en pausa. Continúa cuando estés listo."],
  "ar-SA":["المسافة اثنا عشر فاصلة خمسة كيلومتر. متوسط السرعة ثمانية وعشرون كيلومتر في الساعة.","القدرة مئتان وثمانية عشر واط. معدل ضربات القلب مئة وست وأربعون نبضة في الدقيقة.","تم إيقاف الرحلة مؤقتا. تابع عندما تكون مستعدا."]}
 
@@ -319,7 +330,7 @@ def run_job(project,kind):
             if {'label.power','unit.watt','n.218','label.heart_rate','unit.bpm','n.146'} <= paths.keys():
                 metrics_sample = project/'trial-mastered/metrics-composed.wav'
                 compose(paths, [('power','218'), ('heart_rate','146')], metrics_sample,scheme,rhythm)
-                previews.insert(4, {'text':'功率 218 瓦、心率 146 次每分钟 · 实际拼接', 'group':'拼接试听',
+                previews.insert(4, {'text':'功率 218 W、心率 146 bpm', 'group':'拼接试听',
                                     'url':f'/file/{project.name}/trial-mastered/{metrics_sample.name}'})
             update(status="trial_ready",message="试听已完成。确认音色、数字与衔接后，再制作完整语音包。",canResume=False,
                 previews=previews,pace=meta.get("pace","normal"),fullCount=len(json.loads((project/"items.json").read_text(encoding="utf-8"))))
@@ -327,7 +338,11 @@ def run_job(project,kind):
             generator={"engine":"IndexTTS-2.5","revision":cfg.get("sourceCommit",""),"referenceSha256":hashlib.sha256((project/"reference.wav").read_bytes()).hexdigest(),"referenceLanguage":meta.get("referenceLanguage","unspecified")}
             if meta.get("referenceSource"):generator["referenceSource"]=meta["referenceSource"]
             generator["rhythm"]=rhythm
-            package=build_package(project,meta["name"],meta["packId"],items,generator,converter,meta["locale"],progress=progress,cancelled=check_cancelled)
+            prior=[entry["revision"] for entry in shelf.entries(WORK/"packages") if entry["packId"]==meta["packId"]]
+            manifest_file=project/"manifest.json"
+            if manifest_file.exists(): prior.append(json.loads(manifest_file.read_text(encoding="utf-8")).get("revision",1))
+            revision=max(prior,default=0)+1
+            package=build_package(project,meta["name"],meta["packId"],items,generator,converter,meta["locale"],progress=progress,cancelled=check_cancelled,revision=revision)
             collection_issue=""
             try:shelf_publish(package, project.name)
             except OSError:
@@ -386,8 +401,8 @@ class Handler(BaseHTTPRequestHandler):
                     "pre{padding:1rem;overflow:auto;background:#eeeee7}"
                     "code{overflow-wrap:anywhere}img{max-width:100%;height:auto}</style><main>" + guide + "</main></html>")
             self.send(200, page.encode(), "text/html; charset=utf-8")
-        elif path in ("/studio-guide.webp", "/studio-library.gif"):
-            kind = "image/gif" if path.endswith(".gif") else "image/webp"
+        elif path in ("/studio-guide.webp", "/studio-library.gif", "/tafeng-icon.png"):
+            kind = {".gif":"image/gif", ".webp":"image/webp", ".png":"image/png"}[Path(path).suffix]
             self.send(200, (HERE / path[1:]).read_bytes(), kind)
         elif path in ("/FORMAT.md", "/index-runtime/README.md"):
             self.send(200, (HERE / path[1:]).read_bytes(), "text/plain; charset=utf-8")
@@ -406,6 +421,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path=="/api/packages":
             with shelf.LOCK:rows=shelf.entries(WORK/"packages")
             self.json({"packages":rows})
+        elif re.fullmatch(r"/packages/[a-f0-9]{64}/prompts",path):
+            try:self.json(shelf.prompts(WORK/"packages",path.split("/")[2]))
+            except (OSError,ValueError,KeyError,zipfile.BadZipFile):self.json({"error":"无法读取语音包的播报清单"},404)
         elif re.fullmatch(r"/packages/[a-f0-9]{64}/(preview|download)",path):
             _,_,key,action=path.split("/")
             try:

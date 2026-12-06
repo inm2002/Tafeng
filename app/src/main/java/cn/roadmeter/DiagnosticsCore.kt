@@ -13,17 +13,18 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 internal interface DiagnosticSink {
-    val captureRawPackets: Boolean get() = true
+    val captureDetails: Boolean get() = true
     fun event(category: String, action: String, fields: Map<String, Any?> = emptyMap())
 }
 internal object NoopDiagnosticSink : DiagnosticSink {
-    override val captureRawPackets get() = false
+    override val captureDetails get() = false
     override fun event(category: String, action: String, fields: Map<String, Any?>) = Unit
 }
 
 internal data class DiagnosticInfo(
     val session: String, val queued: Int, val written: Long, val dropped: Long,
-    val writeErrors: Long, val bytes: Long, val files: Int, val detailed: Boolean
+    val writeErrors: Long, val bytes: Long, val files: Int, val detailed: Boolean,
+    val rotationFiles:Int=8,val rotationFileBytes:Long=4L*1024*1024
 )
 internal data class DiagnosticSnapshot(val files: List<File>, val info: DiagnosticInfo)
 internal data class DiagnosticConfig(val queueCapacity: Int = 1024, val fileBytes: Long = 4L*1024*1024, val fileCount: Int = 8) {
@@ -43,12 +44,16 @@ internal class DiagnosticRecorder(
         set(value) = synchronized(producerLock) {
             if (field != value) {
                 emitSummary()
+                lastKeptHeightMs=null
                 field = value
             }
         }
-    override val captureRawPackets get() = detailed
+    override val captureDetails get() = detailed
     @Volatile private var session = UUID.randomUUID().toString()
     @Volatile private var ride: Long? = null
+    private var rideStart:Long?=null
+    @Volatile var appVersionCode:Long?=null
+    @Volatile var appVersionName:String?=null
     @Volatile private var storedBytes = 0L
     @Volatile private var storedFiles = 0
     @Volatile private var closed = false
@@ -65,6 +70,9 @@ internal class DiagnosticRecorder(
     private val counts = linkedMapOf<String, Long>()
     private var windowStart = 0L
     private var windowEnd = 0L
+    private var lastKeptHeightMs:Long?=null
+    private var lastHeightRejection:String?=null
+    private var summarizedAscentM=0.0
     private var flushDeadline = 0L
     private val worker = Thread({ work() }, "Ride-diagnostics").apply { isDaemon = true; start() }
 
@@ -73,10 +81,13 @@ internal class DiagnosticRecorder(
     private data class Task(val run: () -> Unit) : Command
     private object Stop : Command
 
-    fun setRide(id: Long?) = synchronized(producerLock) {
-        if (ride != id) { emitSummary(); ride = id }
+    fun setRide(id: Long?,startMs:Long?=null) = synchronized(producerLock) {
+        if (ride != id || rideStart!=startMs) {
+            emitSummary(); lastKeptHeightMs=null; lastHeightRejection=null; ride=id;rideStart=startMs.takeIf {id!=null}
+        }
     }
-    fun info() = DiagnosticInfo(session,queue.size,written.get(),dropped.get(),errors.get(),storedBytes,storedFiles,detailed)
+    fun info() = DiagnosticInfo(session,queue.size,written.get(),dropped.get(),errors.get(),storedBytes,storedFiles,detailed,
+        config.fileCount,config.fileBytes)
 
     override fun event(category: String, action: String, fields: Map<String, Any?>) {
         try {
@@ -89,13 +100,49 @@ internal class DiagnosticRecorder(
                     if (counts.isEmpty()) windowStart = now
                     windowEnd = now
                     counts[stream] = (counts[stream] ?: 0L) + 1
+                    if(stream=="location.fix_accepted" && fields["recording"]==true) {
+                        val gain=(fields["ascentDeltaM"] as? Number)?.toDouble()
+                        if(gain!=null && gain.isFinite() && gain>0.0) summarizedAscentM+=gain
+                    }
                     return
                 }
                 // VoiceTrace combines allowlisted device timings, candidate results and playback metrics here.
-                val fieldLimit=if(category=="voice" && (action=="first_audio" || action=="result")) 96 else 24
-                offer(category, action, freezeFields(fields, detailed, fieldLimit))
+                offer(category, action, freezeFields(fields, detailed, fieldLimit(category,action)))
             }
         } catch (_: Exception) { dropped.incrementAndGet() }
+    }
+
+    /** Audio callbacks may outlive the recording or arrive after the next ride starts. */
+    fun voiceRequestSink(): DiagnosticSink = synchronized(producerLock) {
+        val owner = ride
+        val start = rideStart
+        val sessionAtRequest = session
+        object : DiagnosticSink {
+            override val captureDetails get() = this@DiagnosticRecorder.detailed
+            override fun event(category: String, action: String, fields: Map<String, Any?>) {
+                require(category == "voice")
+                synchronized(producerLock) {
+                    if (closed || session != sessionAtRequest) return
+                    val data = freezeFields(fields, detailed, fieldLimit(category,action))
+                    offer(category, action, data, owner, start)
+                }
+            }
+        }
+    }
+
+    private fun fieldLimit(category:String,action:String) =
+        if(category=="voice" && (action=="first_audio" || action=="result")) 96 else 24
+
+    /** A background review belongs to its historical activity, even during another ride. */
+    fun eventForRide(id:Long,category:String,action:String,fields:Map<String,Any?>,startMs:Long?) {
+        try {
+            synchronized(producerLock) {
+                if(closed || !detailed)return
+                val safe=if(category=="segment" || category=="navigation")routeDiagnosticFields(fields) else fields
+                val record=envelope(category,action,freezeFields(safe,true,48),id,startMs ?: rideStart.takeIf {ride==id})
+                if(!queue.offer(Record(record)))dropped.incrementAndGet()
+            }
+        } catch (_:Exception) { dropped.incrementAndGet() }
     }
 
     // Only ordinary readings can be coalesced. Rejections, stale readings, retries and
@@ -108,27 +155,49 @@ internal class DiagnosticRecorder(
                 else -> "ble.$action"
             } else null
         "ride" -> if (action == "sample" || action == "live") "ride.$action" else null
-        "location" -> if (action == "satellites" || action == "fix_received" ||
-            (action == "fix_accepted" && fields["gap"] != true)) "location.$action" else null
+        "location" -> when(action) {
+            "satellites", "fix_received" -> "location.$action"
+            "fix_accepted" -> if(keepHeightFix(fields)) null else "location.fix_accepted"
+            else -> null
+        }
         "sensor" -> if (action == "pressure") "sensor.pressure" else null
         else -> null
+    }
+
+    // In normal mode retain the cause of a baseline break, changes in height validity, and a 30 s snapshot.
+    private fun keepHeightFix(fields:Map<String,Any?>):Boolean {
+        if(fields["recording"]!=true || !fields.containsKey("ascentDecision")) return fields["gap"]==true
+        val rejection=fields["heightRejection"] as? String
+        val now=elapsedClock()
+        val last=lastKeptHeightMs
+        val keep=fields["gap"]==true || fields["ascentResetReason"]!=null || rejection!=lastHeightRejection ||
+            last==null || now-last>=30_000L
+        lastHeightRejection=rejection
+        if(keep)lastKeptHeightMs=now
+        return keep
     }
 
     // Caller holds producerLock; one small immutable summary enters the queue per interval.
     private fun emitSummary() {
         if (counts.isEmpty()) return
-        offer("diagnostics", "sample_summary", mapOf(
-            "startElapsedMs" to windowStart, "endElapsedMs" to windowEnd, "counts" to counts.toMap()))
+        val summary=mutableMapOf<String,Any?>("startElapsedMs" to windowStart,
+            "endElapsedMs" to windowEnd, "counts" to counts.toMap())
+        if(summarizedAscentM>0.0) summary["summarizedAscentDeltaM"]=summarizedAscentM
+        offer("diagnostics", "sample_summary", summary)
         counts.clear()
+        summarizedAscentM=0.0
     }
 
-    private fun offer(category: String, action: String, fields: Map<String, Any?>) {
-        if (!queue.offer(Record(envelope(category, action, fields)))) dropped.incrementAndGet()
+    private fun offer(category: String, action: String, fields: Map<String, Any?>, owner:Long?=ride, start:Long?=rideStart) {
+        if (!queue.offer(Record(envelope(category, action, fields, owner, start)))) dropped.incrementAndGet()
     }
 
-    private fun envelope(category: String, action: String, fields: Map<String, Any?>): Map<String, Any?> = linkedMapOf(
+    private fun envelope(category: String, action: String, fields: Map<String, Any?>, owner:Long?=ride,
+                         startMs:Long?=rideStart): Map<String, Any?> = linkedMapOf(
         "wallMs" to wallClock(), "elapsedMs" to elapsedClock(), "seq" to sequence.incrementAndGet(),
-        "session" to session, "rideId" to ride, "category" to category.take(48), "action" to action.take(64), "fields" to fields)
+        "session" to session, "rideId" to owner, "rideStartMs" to startMs,"detailed" to detailed,
+        "build" to appVersionCode,"appVersion" to appVersionName,
+        "category" to category.take(48), "action" to action.take(64), "fields" to fields)
 
     /** Called only from an explicit IO operation, never from a riding notification. */
     fun flush(timeoutMs: Long = 15_000): Boolean = runCatching {
@@ -151,6 +220,7 @@ internal class DiagnosticRecorder(
             // Records queued during the clear operation predate the new session as well.
             queue.removeIf { it is Record }
             counts.clear()
+            summarizedAscentM=0.0;lastKeptHeightMs=null;lastHeightRejection=null
             session=UUID.randomUUID().toString(); sequence.set(0L); written.set(0L); dropped.set(0L); errors.set(0L)
             reportedDrops=0L
         }
@@ -260,6 +330,32 @@ internal class DiagnosticRecorder(
     override fun close() {
         synchronized(producerLock) { if(closed)return;emitSummary();closed=true }
         if(queue.offer(Stop,10,TimeUnit.SECONDS)) worker.join(10_000)
+    }
+}
+
+// Coordinates and user-supplied route, cue or landmark text belong only in explicitly shared geometry.
+private val routeDecisionNumbers=("accuracyM ageMs anchorGapM attemptStartMs blocks courseLengthM courseProgressM cueCount "+
+    "cueDistanceM decisionMs definitionCount deviationFixMs displayUntilElapsedMs elapsedMs endMs finishFraction fixAgeMs "+
+    "fixElapsedMs gateDistanceM gateToleranceM innerM interpolation lastFixMs lastReliableMs lateralM libraryCount lineOffsetM "+
+    "maxOuterProgressM observations odometerDeltaM offRouteM outerM outerMs outerProgressM outerSinceMs pausedMs pauseMs "+
+    "pressureDeltaHpa priorAccuracyM reachM remainingM restartAccuracyM resumeAlongM resumeMs ridingMs speedKmh stepM "+
+    "stopDurationMs stopMs stopSpeedKmh").split(' ').toSet()
+private val routeDecisionFlags=setOf("accuracyKnown","confirmed","confirmingRejoin","gateCrossed","priorPrecise",
+    "restartAccuracyKnown","resultsChanged","spoken","stopObserved","target")
+private val routeReference=Regex("[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}")
+private val decisionToken=Regex("[A-Za-z][A-Za-z0-9_]{0,63}")
+private val knownReasons=setOf("记录不连续","记录中断","骑行结束","暂停前定位不足","手动暂停","暂停记录不连续","未确认恢复位置",
+    "定位中断","恢复位置不符","定位跳变","偏离赛段或折返","停留时间较长")
+internal fun routeDiagnosticFields(fields:Map<String,Any?>)=fields.filter { (key,v) ->
+    when(key) {
+        in routeDecisionNumbers -> v==null || v is Number
+        in routeDecisionFlags -> v==null || v is Boolean
+        "reference","targetRef" -> v==null || v is String && routeReference.matches(v)
+        "revision" -> v is String && v.length<=80 && v.all { it in '0'..'9' || it==':' || it=='-' }
+        "cueId" -> v==null || v is String && Regex("(?:point|bend)-[0-9]{1,8}").matches(v)
+        "reason" -> v is String && (decisionToken.matches(v) || v in knownReasons)
+        "lastState","maneuver","previous","source","stage","state" -> v==null || v is String && decisionToken.matches(v)
+        else -> false
     }
 }
 

@@ -5,6 +5,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DashboardLayoutTest {
+    @Test fun previewAndLiveUseTheStoredPageOrderAndOnlyOverviewChangesSize() {
+        assertEquals(listOf("总览", "训练", "爬坡", "地图"), dashboardPageNames)
+        assertEquals(listOf(4, 6, 6, 6), DashboardPage.entries.map { it.readoutCount(4) })
+        assertEquals(listOf(6, 6, 6, 6), DashboardPage.entries.map { it.readoutCount(6) })
+        assertEquals(3, DashboardPage.Map.ordinal)
+    }
+
     @Test fun tallSixCellGridUsesWiderCellsWhenAThirdRowFits() {
         assertEquals(2, rideReadoutColumns(6,false,370.dp,410.dp,1f))
         assertEquals(3, rideReadoutColumns(6,false,370.dp,230.dp,1f))

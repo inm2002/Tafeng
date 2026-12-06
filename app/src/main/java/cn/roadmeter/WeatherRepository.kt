@@ -223,6 +223,18 @@ class WeatherRepository(context: Context) {
 }
 
 private class WeatherFetchException(val reason:String): IOException(reason)
+internal fun weatherUnavailableText(reason: String?, cached: Boolean): String {
+    val cause = when (reason) {
+        "dns", "connect", "io" -> "无法连接天气服务"
+        "connect_timeout", "response_timeout" -> "天气服务连接超时"
+        "http_429", "budget" -> "天气服务已达请求限额"
+        "tls" -> "天气服务连接验证失败"
+        "stale_forecast" -> "天气服务尚未提供新预报"
+        else -> "暂时无法更新天气"
+    }
+    return if (cached) "$cause · 显示上次预报" else cause
+}
+
 internal fun weatherFailureCode(error: Exception): String = when (error) {
     is WeatherBackupFailure -> error.backup
     is QWeatherException -> error.reason

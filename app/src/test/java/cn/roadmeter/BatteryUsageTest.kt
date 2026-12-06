@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BatteryUsageTest {
+    @Test fun inspectionShowsObservedLevelsAndPreservesGaps() {
+        val observations=listOf(point(0,90),point(1,null),point(5,86),point(6,85,session="recovered"))
+        assertEquals(90,batterySampleAt(observations,12_000)?.levelPercent)
+        assertEquals(observations[1],batterySampleAt(observations,58_000))
+        assertNull(batterySampleAt(observations,120_000))
+        assertNull(batterySampleAt(observations,325_000))
+        assertEquals(observations.last(),batterySampleAt(observations,360_000))
+        assertNull(batterySampleAt(observations,400_000))
+    }
     private fun point(minute: Int, percent: Int?, plugged: Boolean? = false, screen: Boolean = true,
                       session: String = "first", charging: Boolean? = plugged,
                       temperature: Double? = 32.0) = BatterySample(

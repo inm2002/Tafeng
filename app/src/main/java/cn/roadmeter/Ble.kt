@@ -53,6 +53,9 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
 
     private fun link(role: String) = when (role) { "power" -> meter; "hr" -> watch; else -> null }
     fun selectedAddress(role: String) = link(role)?.device?.address
+    internal var unexpectedDisconnect: ((String, String) -> Unit)? = null
+    internal fun stillDisconnected(role: String, address: String): Boolean =
+        link(role)?.let { it.device?.address == address && it.phase != Phase.STREAMING } == true
     fun batteryPercent(role: String) = link(role)?.batteryPercent
     fun batteryLabel(role: String) = link(role)?.let { it.batteryPercent?.let { n -> "$n%" } ?: it.batteryStatus } ?: "连接后读取"
     val powerName get() = meter.device?.name
@@ -103,6 +106,12 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
         try { diagnostics.event("ble",action,if(l==null)fields else mapOf("role" to l.profile.role,
             "address" to l.device?.address,"generation" to l.generation,"phase" to l.phase.name) + fields) }
         catch (_: Exception) { }
+    }
+
+    private inline fun logReading(action:String, link:Link, fields:()->Map<String,Any?>) {
+        if(diagnostics.captureDetails) log(action,link,fields())
+        else try { diagnostics.event("ble",action,mapOf("role" to link.profile.role)) }
+        catch (_:Exception) { /* Diagnostics must not interrupt measurement delivery. */ }
     }
 
     private val seen = linkedMapOf<Pair<String, String>, BleDevice>()
@@ -436,7 +445,13 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
             guard(l) { l.gatt!!.discover(); timeout(l, 12_000, "服务识别超时"); changed() }
         }
 
-        override fun disconnected() { if (current("disconnected")) fail(l, "连接中断") }
+        override fun disconnected() {
+            if (!current("disconnected")) return
+            if (riding && l.phase == Phase.STREAMING) {
+                l.device?.let { unexpectedDisconnect?.invoke(l.profile.role, it.address) }
+            }
+            fail(l, "连接中断")
+        }
 
         override fun services(ok: Boolean) {
             if (!current("services") || l.phase != Phase.DISCOVERING) return
@@ -520,14 +535,10 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
         override fun notification(bytes: ByteArray) { notificationAt(bytes,platform.now()) }
         override fun notificationAt(bytes: ByteArray, receivedAtMs: Long) {
             if (!current("notification")) return
-            log("notification",l,buildMap {
-                put("receivedElapsedMs", receivedAtMs)
-                put("length", bytes.size)
-                if (diagnostics.captureRawPackets) {
-                    put("rawHex", diagnosticHex(bytes))
-                    put("truncated", bytes.size > 512)
-                }
-            })
+            logReading("notification",l) {
+                mapOf("receivedElapsedMs" to receivedAtMs,"length" to bytes.size,
+                    "rawHex" to diagnosticHex(bytes),"truncated" to (bytes.size>512))
+            }
             when(l.phase) {
                 Phase.STREAMING -> receive(l, bytes,receivedAtMs)
                 Phase.SUBSCRIBING -> {
@@ -548,12 +559,13 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
                 lastCadence = cadenceTracker.onPacket(frame.revolutions, frame.crankTime, now)
                 crankAt = now
             }
-            log("measurement",l,mapOf("receivedElapsedMs" to now,"powerW" to frame.watts,"cadenceRpm" to cadence,
-                "cadenceUpdated" to (frame.revolutions!=null),"crankRevolutions" to frame.revolutions,"crankTime1024" to frame.crankTime))
+            logReading("measurement",l) { mapOf("receivedElapsedMs" to now,"powerW" to frame.watts,"cadenceRpm" to cadence,
+                "cadenceUpdated" to (frame.revolutions!=null),"crankRevolutions" to frame.revolutions,"crankTime1024" to frame.crankTime) }
         } else {
             val frame = BleMeasurements.heartFrame(raw) ?: run { log("invalid_packet",l,mapOf("length" to raw.size,"receivedElapsedMs" to now));return }
             lastHeart = frame.bpm
-            log("measurement",l,mapOf("receivedElapsedMs" to now,"heartBpm" to frame.bpm,"validHeart" to (frame.bpm!=null)))
+            if(frame.bpm==null) log("measurement",l,mapOf("receivedElapsedMs" to now,"validHeart" to false))
+            else logReading("measurement",l) { mapOf("receivedElapsedMs" to now,"heartBpm" to frame.bpm,"validHeart" to true) }
             if (lastHeart == null) {
                 l.staleTimer?.cancel();l.staleTimer=null
                 l.sampleAt = null

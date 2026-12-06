@@ -61,12 +61,50 @@ private fun readStamp(store:Store, id:Long):List<List<RoutePoint>> {
             try { readStamp(store,ride.id) } catch (_:SQLException) { emptyList() }
         }
     }
+    RouteStamp(paths,RoadIcon.Speed,modifier)
+}
+
+internal fun courseStampGeometry(parts: List<List<RoutePoint>>): List<List<RoutePoint>> {
+    val stride=(parts.sumOf { it.size } / 160).coerceAtLeast(1)
+    var previousLon:Double?=null
+    return parts.filter { it.size>=2 }.map { part ->
+        buildList {
+            part.forEachIndexed { i,point ->
+                val lon=point.gpsLongitude()
+                val x=lon+360*round(((previousLon ?: lon)-lon)/360)
+                previousLon=x
+                if(i==0 || i==part.lastIndex || i%stride==0)add(RoutePoint(point.lat,x))
+            }
+        }
+    }
+}
+
+internal class CourseStampCache:android.util.LruCache<String,List<List<RoutePoint>>>(160*64) {
+    override fun sizeOf(key:String,value:List<List<RoutePoint>>)=value.sumOf {it.size}.coerceAtLeast(16)
+}
+
+@Composable internal fun LibraryStamp(library: CourseLibrary,id:String,segment:Boolean,
+    cache:android.util.LruCache<String,List<List<RoutePoint>>>,modifier:Modifier) {
+    val paths=key(library,id) {
+        produceState(cache.get(id).orEmpty()) {
+            if(cache.get(id)==null) withContext(Dispatchers.IO) {
+                val data=try {library.load(id)?.let {courseStampGeometry(it.segments)}.orEmpty()}
+                    catch(_:java.io.IOException){emptyList()}
+                cache.put(id,data)
+                value=data
+            }
+        }.value
+    }
+    RouteStamp(paths,if(segment)RoadIcon.Flag else RoadIcon.Route,modifier)
+}
+
+@Composable private fun RouteStamp(paths:List<List<RoutePoint>>,fallback:RoadIcon,modifier:Modifier) {
     val points = remember(paths) { paths.flatten() }
     val land = if(rc.dark) Color(0xFF304138) else Color(0xFFE5EBDF)
     val grid = if(rc.dark) Color(0xFF405346) else Color(0xFFD1DCCC)
     val trace = if(rc.dark) Color(0xFFC1D6AA) else Color(0xFF3D5C49)
     Box(modifier.clip(RoundedCornerShape(8.dp)).background(land),contentAlignment=Alignment.Center) {
-        if(points.isEmpty()) RoadSymbol(RoadIcon.Speed,trace,Modifier.size(24.dp))
+        if(points.isEmpty()) RoadSymbol(fallback,trace,Modifier.size(24.dp))
         else Canvas(Modifier.fillMaxSize()) {
             val step=12.dp.toPx()
             var x=step/2
@@ -96,8 +134,8 @@ private fun readStamp(store:Store, id:Long):List<List<RoutePoint>> {
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             Text(rideDisplayTitle(ride),color=rc.ink,fontWeight=FontWeight.SemiBold,fontSize=16.sp,
                 maxLines=2,overflow=TextOverflow.Ellipsis)
-            val note = kcal?.takeIf { it >= 1.0 }?.let { "  ·  ${decimal(it,0)} kcal" }
-                ?: ride.avgPower?.let { "  ·  ${decimal(it,0)} W" }.orEmpty()
+            val note = kcal?.takeIf { it >= 1.0 }?.let { "  ·  踩踏热量估算 ${decimal(it,0)} kcal" }
+                ?: ride.avgPower?.let { "  ·  平均实测功率 ${decimal(it,0)} W" }.orEmpty()
             Text(dateText(ride.startMs,"M/d HH:mm")+note,color=rc.muted,fontSize=12.sp)
         }
         Column(horizontalAlignment=Alignment.End) {

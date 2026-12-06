@@ -19,13 +19,13 @@ internal class VoiceTrace internal constructor(
     private val base=mapOf("requestId" to requestId,"parentRequestId" to parentRequestId?.takeIf { VOICE_REQUEST_ID.matches(it) },"backend" to safeVoiceToken(backend),
         "source" to safeVoiceToken(source),"characterCount" to characterCount.coerceAtLeast(0),
         "modelId" to modelId?.let(::safeVoiceToken),"voiceHash" to voiceId?.let(::voiceIdentityHash))
-    private val initial=resources()
+    private val initial=if(sink.captureDetails) resources() else emptyMap()
     private var ended=false
     private var audioDurationMs:Double?=null
     init { sink.event("voice","request",base+mapOf("startedElapsedMs" to started)+initial) }
 
     @Synchronized fun stage(action:String, fields:Map<String,Any?> = emptyMap()) {
-        if(ended || action !in STAGES || action in stages)return
+        if(ended || !sink.captureDetails || action !in STAGES || action in stages)return
         val now=clock();stages[action]=now
         val safe=voiceMeasurementFields(fields)
         measurements.putAll(safe)
@@ -36,7 +36,15 @@ internal class VoiceTrace internal constructor(
     @Synchronized fun finish(outcome:String, reason:String?=null) {
         if(ended)return
         ended=true
-        val now=clock();val end=resources()
+        val now=clock()
+        val outcomeFields=mapOf("outcome" to (outcome.takeIf { it in OUTCOMES } ?: "failed"),
+            "reason" to reason?.let { if(it in REASONS) safeVoiceToken(it) else "other" },
+            "totalMs" to (now-started).coerceAtLeast(0))
+        if(!sink.captureDetails) {
+            sink.event("voice","result",base+outcomeFields)
+            return
+        }
+        val end=resources()
         fun duration(from:String,to:String)=stages[from]?.let { a -> stages[to]?.let { b -> (b-a).coerceAtLeast(0) } }
         // A compatibility probe may run CPU and NNAPI before selecting the final audio. The
         // child's final result describes that selection; the first stage pair may describe CPU.
@@ -45,10 +53,7 @@ internal class VoiceTrace internal constructor(
             ?: duration("synthesis_start","synthesis_end")
         val cpu0=initial["processCpuMs"] as? Long
         val cpu1=end["processCpuMs"] as? Long
-        val fields=linkedMapOf<String,Any?>(
-            "outcome" to outcome.takeIf { it in OUTCOMES }.orEmpty().ifEmpty { "failed" },
-            "reason" to reason?.takeIf { it in REASONS }?.let(::safeVoiceToken).let { if(reason!=null && it==null) "other" else it },
-            "totalMs" to (now-started).coerceAtLeast(0),
+        val fields=outcomeFields + mapOf<String,Any?>(
             "modelState" to when {childLoad!=null -> if(childLoad==0L) "reused" else "cold";
                 "model_reused" in stages -> "reused";"load_start" in stages -> "cold";else -> "unknown"},
             "loadMs" to (childLoad ?: if("model_reused" in stages) 0L else duration("load_start","load_end")),"synthesisMs" to synthesis,

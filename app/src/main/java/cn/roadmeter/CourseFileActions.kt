@@ -49,41 +49,47 @@ private fun shareableCourse(context: Context, course: BikeCourse): Uri {
     }
 }
 
-@Composable internal fun CourseFileMenu(title: String, save: (String) -> Unit, make: () -> BikeCourse) {
+@Composable internal fun rememberCourseShare(title: String, make: () -> BikeCourse): () -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var expanded by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
+    return {
+        if (!sharing) {
+            sharing = true
+            scope.launch {
+                try {
+                    val uri = withContext(Dispatchers.IO) { shareableCourse(context, make()) }
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/gpx+xml"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        clipData = ClipData.newRawUri(title, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(send, "分享 GPX 路书"))
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    Toast.makeText(context, "分享失败，请尝试导出 GPX 文件。", Toast.LENGTH_LONG).show()
+                } finally {
+                    sharing = false
+                }
+            }
+        }
+    }
+}
+
+@Composable internal fun CourseFileMenu(title: String, save: (String) -> Unit, make: () -> BikeCourse) {
+    var expanded by remember { mutableStateOf(false) }
+    val share = rememberCourseShare(title, make)
     Box {
-        TextButton(onClick = { expanded = true }, enabled = !sharing, modifier = Modifier.heightIn(min = 48.dp)) {
+        TextButton(onClick = { expanded = true }, modifier = Modifier.heightIn(min = 48.dp)) {
             RoadSymbol(RoadIcon.Share, rc.ink, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text(if (sharing) "正在准备…" else "导出路线", color = rc.ink)
+            Text("导出路线", color = rc.ink)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(text = { Text("保存 GPX 文件") }, onClick = { expanded = false; save(title) })
-            DropdownMenuItem(text = { Text("分享给骑友") }, onClick = {
-                expanded = false
-                sharing = true
-                scope.launch {
-                    try {
-                        val uri = withContext(Dispatchers.IO) { shareableCourse(context, make()) }
-                        val send = Intent(Intent.ACTION_SEND).apply {
-                            type = "application/gpx+xml"
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            clipData = ClipData.newRawUri(title, uri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        context.startActivity(Intent.createChooser(send, "分享 GPX 路书"))
-                    } catch (cancel: CancellationException) {
-                        throw cancel
-                    } catch (_: Exception) {
-                        Toast.makeText(context, "暂时无法分享，可选择保存 GPX 文件。", Toast.LENGTH_LONG).show()
-                    } finally {
-                        sharing = false
-                    }
-                }
-            })
+            DropdownMenuItem(text = { Text("导出 GPX 文件") }, onClick = { expanded = false; save(title) })
+            DropdownMenuItem(text = { Text("分享 GPX 路书") }, onClick = { expanded = false; share() })
         }
     }
 }
@@ -129,7 +135,7 @@ private fun shareableCourse(context: Context, course: BikeCourse): Uri {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 course?.let {
                     Text(courseDistanceLabel(it.distanceM) + " · " + it.segments.size + " 段路线")
-                    MapSurface("preview", it.segments, Modifier.fillMaxWidth().height(140.dp), interactive = false)
+                    MapSurface("full", it.segments, Modifier.fillMaxWidth().height(180.dp))
                 } ?: if (error == null) Text("正在读取路线…") else Unit
                 error?.let { Text(it, color = rc.warning) }
             }

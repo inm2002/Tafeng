@@ -6,6 +6,13 @@ import java.time.Instant
 import java.time.ZoneId
 
 class HomeDisplayTest {
+    @Test fun recordingGetsHalfSecondFixesAndPreviewKeepsItsOwnCadence() {
+        assertEquals(LocationCapturePolicy(500,true,5000),locationCapturePolicy(full=false,recording=true))
+        assertEquals(LocationCapturePolicy(500,true,5000),locationCapturePolicy(full=true,recording=true))
+        assertEquals(LocationCapturePolicy(1000,true,5000),locationCapturePolicy(full=true))
+        assertEquals(LocationCapturePolicy(10000,false,20000),locationCapturePolicy(full=false))
+    }
+
     private val zone=ZoneId.of("Asia/Shanghai")
     private val now=Instant.parse("2026-11-15T18:00:00Z").toEpochMilli()
     private fun key(live:Live,at:Long=now,powerStatus:String="接收中")=

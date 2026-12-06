@@ -17,14 +17,24 @@ internal class Diagnostics private constructor(context: Context) : DiagnosticSin
         }
     }
     private val prefs=context.getSharedPreferences("diagnostic_settings",Context.MODE_PRIVATE)
+    private val filesDir=context.filesDir
     private val recorder=DiagnosticRecorder(File(context.filesDir,"diagnostics"),System::currentTimeMillis,SystemClock::elapsedRealtime)
-    val performance by lazy {PerformanceMonitor(context.applicationContext,this)}
+    private val mode=androidx.compose.runtime.mutableStateOf(prefs.getBoolean("detailed",false))
+    val detailedMode:Boolean get()=mode.value
+    private val monitor=lazy {PerformanceMonitor(context.applicationContext,this)}
+    val performance:PerformanceMonitor? get()=if(detailedMode)monitor.value else null
     var enabled: Boolean
         get()=recorder.detailed
-        set(value) { recorder.detailed=value;prefs.edit().putBoolean("detailed",value).apply();event("diagnostics","detail",mapOf("enabled" to value)) }
-    override val captureRawPackets get() = recorder.detailed
+        set(value) {
+            if(value==recorder.detailed)return
+            recorder.detailed=value
+            mode.value=value
+            prefs.edit().putBoolean("detailed",value).apply()
+            event("diagnostics","detail",mapOf("enabled" to value))
+        }
+    override val captureDetails get() = recorder.detailed
     init {
-        recorder.detailed=prefs.getBoolean("detailed",false)
+        recorder.detailed=detailedMode
         val previous=Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread,error ->
             try { recorder.crash(thread.name,error) } finally {
@@ -36,21 +46,27 @@ internal class Diagnostics private constructor(context: Context) : DiagnosticSin
         // sessions recorded before and after an APK upgrade (including showcase).
         @Suppress("DEPRECATION")
         val packageInfo=runCatching {context.packageManager.getPackageInfo(context.packageName,0)}.getOrNull()
-        event("diagnostics","session_start",mapOf("detailed" to enabled,"schema" to 1,
+        recorder.appVersionCode=packageInfo?.let(PackageInfoCompat::getLongVersionCode)
+        recorder.appVersionName=packageInfo?.versionName
+        event("diagnostics","session_start",mapOf("detailed" to enabled,"schema" to 2,
             "packageName" to context.packageName,"versionName" to packageInfo?.versionName,
             "versionCode" to packageInfo?.let(PackageInfoCompat::getLongVersionCode),"sdk" to Build.VERSION.SDK_INT))
     }
     override fun event(category: String, action: String, fields: Map<String, Any?>) = recorder.event(category,action,fields)
-    fun setRide(id: Long?) { recorder.setRide(id) }
+    fun setRide(id: Long?,startMs:Long?=null) { recorder.setRide(id,startMs) }
+    fun voiceRequestSink() = recorder.voiceRequestSink()
+    fun eventForRide(rideId:Long,category:String,action:String,fields:Map<String,Any?> = emptyMap(),rideStartMs:Long?=null) =
+        recorder.eventForRide(rideId,category,action,fields,rideStartMs)
     fun info(): DiagnosticInfo = recorder.info()
     suspend fun flush(): Boolean = withContext(Dispatchers.IO) { recorder.flush() }
     suspend fun snapshot(destination: File): DiagnosticSnapshot = withContext(Dispatchers.IO) {
-        performance.flushForExport()
+        if(monitor.isInitialized())monitor.value.flushForExport()
         recorder.snapshot(destination)
     }
     suspend fun clear() = withContext(Dispatchers.IO) {
         // End the in-memory performance interval before deleting its persisted events.
-        performance.flushForExport()
+        if(monitor.isInitialized())monitor.value.flushForExport()
         recorder.clear()
+        RouteDiagnosticGeometry.clear(filesDir)
     }
 }

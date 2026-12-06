@@ -93,6 +93,7 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
 @Composable fun RoadApp(activity:MainActivity) {
     ObserveUiComposition("road_app")
     val e=remember { Engine.get(activity) }
+    val updates=remember(activity){androidx.lifecycle.ViewModelProvider(activity)[ProjectUpdateModel::class.java]}
     val prefs=remember { activity.getSharedPreferences("settings",0) }
     var theme by remember { mutableStateOf(prefs.getString("theme","system") ?: "system") }
     var rev by remember { mutableIntStateOf(0) }
@@ -128,8 +129,27 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
     }
     val palette=remember(colors) { colors.materialScheme() }
     val live=remember(rev) { e.live }
-    var tab by rememberSaveable { mutableIntStateOf(0) }
-    var panel by rememberSaveable { mutableStateOf<String?>(null) }
+    val debugEnabled=e.diagnostics.detailedMode
+    val monitor=e.diagnostics.performance
+    ObserveActivityPerformance(activity,monitor)
+    val tabs=rememberSaveable(saver=MainTabNavigation.Saver){MainTabNavigation()}
+    val tab=tabs.selected
+    val panels=rememberSaveable(saver=MainPanels.Saver){MainPanels()}
+    val panel=panels.current
+    val panelStates=rememberSaveableStateHolder()
+    fun openPanel(next:String) {
+        val old=panels.path
+        panels.open(next)
+        for(closed in old-panels.path.toSet()) panelStates.removeState(closed)
+    }
+    fun popPanel() {
+        panels.current?.let(panelStates::removeState)
+        panels.back()
+    }
+    fun clearPanels() {
+        panels.path.forEach(panelStates::removeState)
+        panels.clear()
+    }
     var detail by rememberSaveable { mutableStateOf<Long?>(null) }
     var refresh by rememberSaveable { mutableIntStateOf(0) }
     var prevId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -143,31 +163,29 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
     val openDemo:()->Unit={
         if(!creatingDemo) {
             creatingDemo=true
+            val fromDebug=panels.current=="diagnostics"
             scope.launch {
                 try {
                     val id=withContext(Dispatchers.IO) {DemoRides.create(e.store)}
                     e.diagnostics.event("user","demo_opened",mapOf("demoRideId" to id))
-                    refresh++;detail=id
+                    refresh++
+                    if(fromDebug) {
+                        if(panels.current=="diagnostics")openPanel("debugDemo:$id")
+                    } else detail=id
                 } catch(error:Exception) {demoError=error.localizedMessage ?: "暂时无法打开示例，请重试"}
                 finally {creatingDemo=false}
             }
         }
     }
     val pageStates=rememberSaveableStateHolder()
-    var tabVisit by rememberSaveable { mutableIntStateOf(0) }
-    val tabKey=if(tab in 2..3) "tab:$tab:$tabVisit" else "tab:$tab"
-    fun openTab(next:Int) {
-        if(tab in 2..3) {
-            pageStates.removeState(tabKey)
-            tabVisit++
-        }
-        tab=next
-    }
+    val tabKey="tab:$tab"
+    fun openTab(next:Int) { tabs.select(next) }
+    val rootDialogOpen=editProfile || activity.incomingCourse!=null || creatingDemo || demoError!=null
     SideEffect {
         observeHome=live.state=="idle" && panel==null && detail==null && tab==0
-        observeRealtime=live.state!="idle" || panel in setOf("prepare","prepareDevices","gnss","weather","diagnostics") ||
+        observeRealtime=live.state!="idle" || panel in setOf("prepare","prepareDevices","gnss","weather") ||
             panel==null && detail==null && tab in 0..1
-        activity.performanceScreen(when {
+        monitor?.screen(when {
             panel!=null -> panel!!
             live.state!="idle" -> "riding"
             detail!=null -> "history_detail"
@@ -186,8 +204,8 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
         if(panel=="prepare")activity.prepareRide()
     }
     LaunchedEffect(live.state,live.rideId) {
-        if(live.state!="idle") { prevId=live.rideId; detail=null;if(panel=="prepare")panel=null }
-        else if(prevId!=null) { detail=prevId;prevId=null;tab=2;refresh++ }
+        if(live.state!="idle") { prevId=live.rideId; detail=null;if(panel=="prepare")clearPanels() }
+        else if(prevId!=null) { clearPanels();detail=prevId;prevId=null;openTab(2);refresh++ }
     }
     var history by remember { mutableStateOf(emptyList<Ride>()) }
     var historyLoaded by remember { mutableStateOf(false) }
@@ -198,13 +216,18 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
         }
     }
     MaterialTheme(colorScheme=palette,shapes=RoadShape.material) {
-        CompositionLocalProvider(LocalRoadColors provides colors, LocalContentColor provides colors.ink) {
+        CompositionLocalProvider(LocalProjectUpdate provides updates,LocalRoadColors provides colors, LocalContentColor provides colors.ink) {
+            val updateHome=live.state=="idle" && panel==null && tab==0 && detail==null && !rootDialogOpen
+            LaunchedEffect(updateHome) { if(updateHome) updates.check(manual=false) }
+            if(live.state=="idle" && !rootDialogOpen && panel==null && (updateHome || tabs.settingsArea==SettingsArea.About)) ProjectUpdateDialog(updates)
             val baseSemantics=if(panel==null)Modifier else Modifier.clearAndSetSemantics {}
             Column(Modifier.fillMaxSize().then(baseSemantics).background(colors.bg).safeDrawingPadding()) {
                 if(live.state!="idle") {
-                    RideScreen(e,live,prefs,onGnss={panel="gnss"},onEnvironment={panel="weather"},onDiagnostics={panel="diagnostics"},mapActive=panel==null,onCourses={panel="courses"})
+                    RideScreen(e,live,prefs,onGnss={openPanel("gnss")},onEnvironment={openPanel("weather")},mapActive=panel==null,
+                        onCourses={openPanel("courses")},onOpenDebug={openPanel("diagnostics")})
                 } else {
-                    BackHandler(enabled=detail!=null) { detail=null }
+                    BackHandler(enabled=tab!=0 && tabs.showBar(detail,panel,rootDialogOpen)) { openTab(0) }
+                    BackHandler(enabled=detail!=null && panel==null && !rootDialogOpen) { detail=null }
                     Box(Modifier.weight(1f).pageEntrance(detail ?: tab, if (detail == null) 0 else 1)) {
                         val visibleId=detail
                         if(visibleId!=null) key(visibleId) {
@@ -213,15 +236,15 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
                                 summary=remember(history,visibleId) {history.firstOrNull { it.id==visibleId }})
                         } else pageStates.SaveableStateProvider(tabKey) {
                             when(tab) {
-                                0 -> CyclingHome(e.ble.powerName,e.ble.powerStatus,e.ble.hrName,e.ble.hrStatus,live,history,{openTab(1)}, {panel="prepare"}, {detail=it},{panel="gnss"},{panel="weather"},onConnectSaved=activity::connectSavedSensors,energyStore=e.store,allHistory={openTab(2)},
-                                    lowBatteryThreshold=prefs.getInt("peripheralBatteryLimit",20))
-                                1 -> DeviceScreen(e.ble,rev,{activity.requestSensors()},{openTab(0)},activity::connectSavedSensors)
+                                0 -> CyclingHome(e.ble.powerName,e.ble.powerStatus,e.ble.hrName,e.ble.hrStatus,live,history,{openTab(1);tabs.devices.requestScan()}, {openPanel("prepare")}, {detail=it},{openPanel("gnss")},{openPanel("weather")},onConnectSaved=activity::connectSavedSensors,energyStore=e.store,allHistory={openTab(2)},
+                                    onDevice={openTab(1);tabs.devices.openDevice(it)},lowBatteryThreshold=prefs.getInt("peripheralBatteryLimit",20))
+                                1 -> DeviceScreen(e.ble,rev,{activity.requestSensors()},{openTab(0)},activity::connectSavedSensors,navigation=tabs.devices)
                                 2 -> HistoryScreen(history,{detail=it},onDemo=openDemo,loaded=historyLoaded,store=e.store)
-                                else -> Settings(prefs,onGnss={panel="gnss"},onMaps={panel="maps"},onProfile={editProfile=true},onWeather={panel="weather"},onDiagnostics={panel="diagnostics"},onDemo=openDemo,onBattery={panel="battery"},onCapabilities={panel="capabilities"},onFocus={panel="focus"},onCourses={panel="courses"})
+                                else -> Settings(prefs,tabs.settingsArea,{tabs.settingsArea=it},onMaps={openPanel("maps")},onCourses={openPanel("courses")},onProfile={editProfile=true},onDiagnostics={openPanel("diagnostics")},debugEnabled=debugEnabled,onBattery={openPanel("battery")},onCapabilities={openPanel("capabilities")},onFocus={openPanel("focus")})
                             }
                         }
                     }
-                    if(detail==null) {
+                    if(tabs.showBar(detail,panel,rootDialogOpen)) {
                         HorizontalDivider(color=colors.line)
                         Row(Modifier.fillMaxWidth().background(rc.bg).selectableGroup(),horizontalArrangement=Arrangement.SpaceEvenly) {
                             listOf("骑行","设备","历史","设置").forEachIndexed { i,t ->
@@ -235,34 +258,42 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
                     }
                 }
             }
-            val panelMotion = Modifier.pageEntrance(panel, when (panel) {
-                null -> 0
-                "prepareDevices", "prepareCourses" -> 2
-                else -> 1
-            })
+            val panelMotion = Modifier.pageEntrance(panel,panels.path.size)
             panel?.let {visiblePanel -> key(visiblePanel) {
               val closePanel:()->Unit={
                 if(visiblePanel=="prepare")activity.cancelRidePreparation()
-                panel=if(visiblePanel in setOf("prepareDevices","prepareCourses")) "prepare" else null
+                popPanel()
               }
               ActivityFullscreenLayer(activity,onDismiss=closePanel,screenName=visiblePanel,immersive=false) {
+                panelStates.SaveableStateProvider(visiblePanel) {
                 Box(Modifier.fillMaxSize().background(colors.bg).then(panelMotion).safeDrawingPadding().imePadding()) {
                     if(visiblePanel=="prepare") RidePreparationScreen(e,live,rev,activity::startRide,
                         activity::retryPreparationSensors,activity::requestPrecision,activity::openLocationSettings,
-                        onDevices={panel="prepareDevices"},onBack=closePanel,canRecord=activity.canStartRide(),onCourses={panel="prepareCourses"})
-                    else if(visiblePanel in setOf("courses","prepareCourses")) CoursesScreen(e.course,live.rideId!=null,closePanel)
+                        onDevices={openPanel("prepareDevices")},onBack=closePanel,canRecord=activity.canStartRide(),onCourses={openPanel("prepareCourses")})
+                    else if(visiblePanel in setOf("courses","prepareCourses")) CoursesScreen(
+                        e.course, riding=live.rideId!=null, pickingForRide=visiblePanel=="prepareCourses" || live.rideId!=null,
+                        onBack=closePanel,
+                        onPrepareRide={openPanel("prepare")}
+                    )
                     else if(visiblePanel=="prepareDevices") DeviceScreen(e.ble,rev,activity::requestSensors,closePanel,
                         activity::connectSavedSensors,onFinishPreparation=closePanel)
                     else if(visiblePanel=="gnss") GnssScreen(e,rev,activity::requestPrecision,closePanel)
                     else if(visiblePanel=="capabilities") DeviceCapabilitiesScreen(closePanel)
                     else if(visiblePanel=="focus") RideFocusScreen(closePanel)
-                    else if(panel=="weather") EnvironmentScreen(live,remember(profileRevision,live.rideId){e.physicsProfile()},
-                        refresh={e.refreshWeather()},editProfile={editProfile=true},close={panel=null})
-                    else if(panel=="battery") BatteryAnalysisScreen(e.store,closePanel)
-                    else if(panel=="diagnostics") DiagnosticsScreen(e,live,activity.diagnosticExportBusy,activity.diagnosticExportStatus,
-                        onExport=activity::exportDiagnostics,close={panel=null})
-                    else OfflineMapManager { panel=null }
+                    else if(visiblePanel=="weather") EnvironmentScreen(live,remember(profileRevision,live.rideId){e.physicsProfile()},
+                        refresh={e.refreshWeather()},editProfile={editProfile=true},close=closePanel)
+                    else if(visiblePanel=="battery") BatteryAnalysisScreen(e.store,closePanel)
+                    else if(visiblePanel=="diagnostics") DiagnosticsScreen(e,live,activity.diagnosticExportBusy,activity.diagnosticExportStatus,
+                        debugEnabled=debugEnabled, onDebugMode=e::setDebugMode,
+                        onExport=activity::exportDiagnostics,onDemo=openDemo,close=closePanel)
+                    else if(visiblePanel.startsWith("debugDemo:")) {
+                        val id=visiblePanel.substringAfter(':').toLong()
+                        HistoryDetail(e.store,id,prefs.getInt("ftp",0),onBack=closePanel,
+                            onExport={activity.exportFit(id)},onDelete={closePanel();refresh++},onChanged={refresh++})
+                    }
+                    else OfflineMapManager(closePanel)
                 }
+              }
               }
             }}
             activity.incomingCourse?.let { uri -> key(uri) {

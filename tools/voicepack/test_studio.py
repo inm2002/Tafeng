@@ -55,6 +55,24 @@ class StudioTests(unittest.TestCase):
         studio.atomic_json(p/"state.json",{"status":status,"kind":kind,"completed":3,"total":10,"canResume":False})
         studio.atomic_json(p/"trial-items.json",[{"id":"n.12","text":"十二"}])
         return p
+    def test_refresh_navigation_preserves_authored_lines_and_upgrades_old_defaults(self):
+        project=self.project()
+        studio.atomic_json(project/"items.json",[
+            {"id":"event.nav.bend_right","text":"路线向右弯"},
+            {"id":"event.nav.bend_left","text":"前面是左弯哦"},
+        ])
+        studio.refresh_recipe(project,"zh-CN")
+        items=json.loads((project/"items.json").read_text("utf-8"))
+        lines={item["id"]:item["text"] for item in items}
+        self.assertEqual(len(lines),len(items))
+        self.assertEqual("沿路向右转弯",lines["event.nav.bend_right"])
+        self.assertEqual("前面是左弯哦",lines["event.nav.bend_left"])
+        self.assertEqual("前方一百米",lines["phrase.nav.ahead.100"])
+        self.assertEqual("前方五十米，前面是左弯哦。",lines["phrase.nav.bend_left.50"])
+        self.assertEqual("岔路口靠左",lines["event.nav.fork_left"])
+        self.assertEqual("进入环岛，从第三个出口驶出",lines["event.nav.roundabout_3"])
+        self.assertEqual("进入环岛，从第三十个出口驶出",lines["event.nav.roundabout_30"])
+
     def test_relaunch_recovers_interrupted_and_ready_trial(self):
         p=self.project()
         studio.restore()

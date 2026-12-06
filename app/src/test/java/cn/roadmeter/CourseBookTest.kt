@@ -108,4 +108,63 @@ class CourseBookTest {
         assertEquals(course, library.load(oldId))
         assertNotEquals(oldId, library.save(course.copy(name = "另一份路书")).id)
     }
+
+    @Test fun renameAndCategoryPersistAcrossReimportAndExportWithoutChangingIdentity() {
+        val files = temporary.newFolder("organized")
+        val library = CourseLibrary(files)
+        val segments = CourseLibrary(files.resolve("personal-segments"))
+        val course = parse("<gpx>$track</gpx>").copy(cues = listOf(CourseCue(RoutePoint(0.0, 0.001), "到达")))
+        val original = library.save(course)
+        val otherLibrary = segments.save(course)
+        assertEquals("", original.category)
+        val updated = library.updateDetails(original.id, "  龙井路  ", "  周末  ")
+        assertEquals(original.copy(name="龙井路",category="周末"), updated)
+        val reopened = CourseLibrary(files)
+        assertEquals(listOf(updated), reopened.list())
+        assertEquals(updated, reopened.save(course))
+        val renamed = reopened.load(updated.id)!!
+        assertEquals(course.copy(name="龙井路"), renamed)
+        assertEquals(updated, reopened.save(CourseGpx.read(encode(renamed).inputStream(),"untitled")))
+        assertEquals(otherLibrary, segments.get(updated.id))
+        assertThrows(IllegalArgumentException::class.java) {reopened.updateDetails(updated.id, " ", "分类")}
+        assertThrows(IllegalArgumentException::class.java) {reopened.updateDetails(updated.id, "有效名称", "长".repeat(41))}
+        assertEquals(updated, reopened.get(updated.id))
+        assertEquals("", reopened.updateDetails(updated.id, updated.name, " ").category)
+        assertTrue(reopened.remove(updated.id))
+        assertThrows(IOException::class.java) {reopened.updateDetails(updated.id, "旧条目", "分类")}
+    }
+
+    @Test fun historicalResultsFollowTheirSegmentIdAndKeepRecordedNamesAfterRemoval() {
+        val library = CourseLibrary(temporary.newFolder("result-titles"))
+        val entry = library.save(parse("<gpx>$track</gpx>"))
+        val previous = SegmentResult(entry.id, entry.name, 1_000, 4_000)
+        val other = previous.copy(id = java.util.UUID.randomUUID().toString())
+        val attempts = listOf(previous, other, previous.copy(start = 8_000, end = 11_000))
+        library.updateDetails(entry.id, "北坡", "爬坡")
+        val current = library.withCurrentNames(attempts)
+        assertEquals(listOf("北坡", other.name, "北坡"), current.map { it.name })
+        assertEquals(attempts.map { Triple(it.id, it.start, it.end) }, current.map { Triple(it.id, it.start, it.end) })
+        library.remove(entry.id)
+        assertEquals(attempts, library.withCurrentNames(attempts))
+    }
+
+    @Test fun concurrentReimportDoesNotRecreateOrRevertAnEditedLegacyRecord() {
+        val files=temporary.newFolder("edited-legacy")
+        val library=CourseLibrary(files)
+        val course=parse("<gpx>$track</gpx>")
+        val original=library.save(course)
+        val directory=files.resolve("course-library-v1")
+        val legacyId=java.util.UUID.randomUUID().toString()
+        java.nio.file.Files.move(directory.resolve("${original.id}.course").toPath(),directory.resolve("$legacyId.course").toPath())
+        val pool=Executors.newFixedThreadPool(2)
+        val edits=try {
+            pool.invokeAll(listOf(Callable {library.updateDetails(legacyId,"赛前热身","训练")},
+                Callable {CourseLibrary(files).save(course)})).map {it.get()}
+        } finally {pool.shutdown()}
+        assertTrue(edits.all {it.id==legacyId})
+        val stored=edits.first()
+        assertEquals(listOf(stored),library.list())
+        assertEquals(stored,library.save(course))
+        assertEquals(stored,library.save(course.copy(name=stored.name)))
+    }
 }

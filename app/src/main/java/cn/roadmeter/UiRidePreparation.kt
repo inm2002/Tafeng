@@ -14,6 +14,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /** All actions are scrollable, including the start button on short or large-text displays. */
@@ -34,8 +36,42 @@ import kotlin.math.roundToInt
         LazyColumn(Modifier.fillMaxWidth().weight(1f),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         if(onCourses!=null)item("course") {
             val active by engine.course.selected.collectAsState()
+            val manager=engine.course.segments
+            val targetId by manager.selectedChallenge.collectAsState()
+            val target by produceState<CourseEntry?>(null,targetId) {
+                value=null
+                val id=targetId ?: return@produceState
+                value=withContext(Dispatchers.IO){ manager.library.list().firstOrNull {it.id==id} }
+                if(value==null && manager.pendingChallenge==id)manager.pendingChallenge=null
+            }
             Surface(shape=RoadShape.card,color=rc.surface) {
-                SettingLink("骑行路线",active?.entry?.name ?: "自由骑行 · 选择路书",onCourses,RoadIcon.Route)
+                Column {
+                    val course = active
+                    if (course == null) {
+                        SettingLink("路线库", "自由骑行 · 选择路书或赛段", onCourses, RoadIcon.Route)
+                    } else Row(Modifier.fillMaxWidth().padding(end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            SettingLink(course.entry.name, "已选路书 · 点此更换", onCourses, RoadIcon.Route)
+                        }
+                        OutlinedButton(onClick = engine.course::clear, shape = RoadShape.control,
+                            contentPadding = PaddingValues(horizontal = 12.dp), modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text("取消路书")
+                        }
+                    }
+                    target?.let { segment ->
+                        HorizontalDivider(Modifier.padding(horizontal=16.dp),color=rc.line)
+                        Row(Modifier.fillMaxWidth().padding(start=16.dp,end=6.dp,top=8.dp,bottom=8.dp),
+                            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                            Box(Modifier.size(40.dp),contentAlignment=Alignment.Center) {RoadSymbol(RoadIcon.Flag,rc.green)}
+                            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                                Text(segment.name,color=rc.ink,fontSize=16.sp,fontWeight=FontWeight.SemiBold)
+                                Label("目标赛段 · 完成后单独统计赛前热身")
+                            }
+                            IconButton(onClick={manager.pendingChallenge=null}) {RoadSymbol(RoadIcon.Close,rc.muted,Modifier.size(20.dp),"取消目标赛段")}
+                        }
+                    }
+                }
             }
         }
         item("gps") {
@@ -100,12 +136,13 @@ import kotlin.math.roundToInt
         }
         item("startHint") {
             engine.preparationError?.let {Text(it,color=rc.warning,fontSize=13.sp,lineHeight=20.sp)}
-            Text(when {
+            val hint=when {
                 !canRecord -> "户外记录需要精确位置权限。也可以在设备管理中连接传感器。"
                 !readiness.gpsReady -> "可以先开始计时。定位成功后开始记录路线。"
                 readiness.pendingSensors -> "现在可以出发，传感器连接后会开始记录对应数据。"
-                else -> "点开始后计时。"
-            },color=rc.muted,fontSize=13.sp,lineHeight=20.sp)
+                else -> null
+            }
+            if(hint!=null)Text(hint,color=rc.muted,fontSize=13.sp,lineHeight=20.sp)
         }
         }
         HorizontalDivider(color=rc.line)

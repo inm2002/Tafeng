@@ -53,12 +53,16 @@ internal fun ComponentActivity.setFullscreenReadyContent(content:@Composable ()-
     val originalBehavior=rememberSaveable {controller.systemBarsBehavior}
     val originalCutout=rememberSaveable {if(Build.VERSION.SDK_INT>=28)window.attributes.layoutInDisplayCutoutMode else 0}
     val overlayId=rememberSaveable {View.generateViewId()}
+    val monitor=Diagnostics.get(activity.applicationContext).performance
+    DisposableEffect(monitor,screenName) {
+        val release=monitor?.pushScreenOverride(screenName)
+        onDispose {release?.invoke()}
+    }
     DisposableEffect(activity,parentComposition,overlayId,screenName,immersive) {
         val host=checkNotNull(activity.findViewById<ViewGroup>(android.R.id.content))
         val siblings=(0 until host.childCount).map {host.getChildAt(it)}
         val accessibility=siblings.associateWith {it.importantForAccessibility}
         val previousFocus=activity.currentFocus
-        val releaseScreen=Diagnostics.get(activity.applicationContext).performance.pushScreenOverride(screenName)
         var disposed=false
         fun enterImmersive() {
             if(disposed || activity.isFinishing || !immersive)return
@@ -126,7 +130,6 @@ internal fun ComponentActivity.setFullscreenReadyContent(content:@Composable ()-
             overlay.viewTreeObserver.takeIf {it.isAlive}?.removeOnGlobalLayoutListener(layoutListener)
             host.removeView(overlay)
             overlay.disposeComposition()
-            releaseScreen()
             accessibility.forEach {(view,importance)->view.importantForAccessibility=importance}
             if(!activity.isChangingConfigurations) {
                 // Non-immersive panels do not own the bars. In particular, a panel

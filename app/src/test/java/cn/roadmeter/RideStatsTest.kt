@@ -72,4 +72,23 @@ class RideStatsTest {
         assertEquals((61..120).toList(),trends.powerSeries)
         assertEquals((61..120).map(Int::toDouble),trends.speedSeries)
     }
+    @Test fun modelTrendIsSeparateAndRetainsGapsAndZeroes() {
+        val trends=RideTrends()
+        trends.record(1,140,18.0,128.0)
+        trends.record(2,null,21.0,0.0)
+        trends.record(3,100,20.0,80.0)
+        trends.pauseAt(3)
+        assertEquals(listOf(128.0,0.0,null),trends.estimateSeries.takeLast(3))
+        assertEquals(listOf(140,null,null),trends.powerSeries.takeLast(3))
+        trends.advance(65)
+        assertTrue(trends.estimateSeries.all { it==null })
+    }
+    @Test fun estimatedTotalsResumeWithoutMixingMeterSamples() {
+        val totals=RideTotals(estimateSum=150.0,estimateCount=2,estimateMax=150.0)
+        totals.add(220,null,16.0,0.0)
+        totals.add(null,null,19.0)
+        assertEquals(220.0,totals.avgPower!!,0.0)
+        assertEquals(50.0,totals.avgEstimate!!,0.0)
+        assertEquals(150.0,totals.peakEstimate!!,0.0)
+    }
 }

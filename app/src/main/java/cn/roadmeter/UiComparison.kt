@@ -2,8 +2,6 @@ package cn.roadmeter
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -23,7 +21,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,12 +31,18 @@ import kotlin.math.roundToLong
 
 @Composable internal fun comparisonColor(metric:TrainingMetric)=trainingChartColor(metric,rc.dark)
 
+internal fun comparisonReadout(metrics:List<TrainingMetric>,sample:Sample?):List<String> =
+    metrics.map { metric ->
+        val value = sample?.let(metric::measurement)
+        if(value==null) "${metric.label}  缺测" else "${metric.label}  ${decimal(value,metric.decimals)} ${metric.unit}"
+    }
+
 /** Shared elapsed-time cursor. Units stay explicit; normalized visual ranges are never called absolute values. */
 @OptIn(ExperimentalLayoutApi::class,ExperimentalMaterial3Api::class)
 @Composable internal fun ComparisonCanvas(data:TrainingReview,samples:List<Sample>,start:Long,end:Long,
     cache:ReportTraceCache,selectedNames:List<String>,selectMetrics:(List<String>)->Unit,onRange:((Long,Long)->Unit)?=null) {
     val selected=remember(selectedNames,data.metrics) {selectedNames.distinct().mapNotNull {n->data.metrics.find {it.name==n}}.take(4)}
-    var cursor by rememberSaveable(data.ride.id,start,end) {mutableStateOf<Long?>(null)}
+    var cursor by remember(data.ride.id,start,end,selectedNames) {mutableStateOf<Long?>(null)}
     var sameUnits by rememberSaveable {mutableStateOf(true)}
     var choosingMetrics by rememberSaveable {mutableStateOf(false)}
     var expanded by rememberSaveable(data.ride.id,start,end) {mutableStateOf(false)}
@@ -69,6 +72,7 @@ import kotlin.math.roundToLong
                 Label("同步查看趋势")
             }
             IconButton(onClick={
+                cursor=null
                 if(openFullscreen==null)expanded=true
                 else {
                     val first=samples.firstOrNull()?.let(data.samples::indexOf)?.coerceAtLeast(0) ?: 0
@@ -81,30 +85,31 @@ import kotlin.math.roundToLong
             TextButton(onClick={choosingMetrics=true},shape=RoadShape.control,modifier=Modifier.semantics {contentDescription="选择对比指标"}) {Text("指标")}
         }
         val span=(end-start).coerceAtLeast(1)
-        fun select(x:Float,width:Int) {cursor=(start+x.coerceIn(0f,width.toFloat())/width.coerceAtLeast(1)*span).roundToLong().coerceIn(start,end)}
+        val readings = cursor?.let { comparisonReadout(selected,current) }
         Box(Modifier.fillMaxWidth().height(224.dp).clip(RoadShape.inset).padding(vertical=8.dp)
             .semantics {
-                contentDescription="多指标对比曲线";stateDescription=cursor?.let(::clockText) ?: "横拖查看同一时刻"
+                contentDescription="多指标对比曲线"
+                stateDescription=cursor?.let {clockText(it)+"，"+readings.orEmpty().joinToString("，")} ?: "按住查看读数"
                 progressBarRangeInfo=ProgressBarRangeInfo((cursor ?: start).toFloat(),start.toFloat()..end.toFloat())
                 setProgress {cursor=it.roundToLong().coerceIn(start,end);true}
+                if(cursor!=null) customActions=listOf(CustomAccessibilityAction("结束查看读数") {cursor=null;true})
             }
-            .pointerInput(start,end) {detectTapGestures {select(it.x,size.width)}}
-            .pointerInput(start,end) {detectHorizontalDragGestures(onDragStart={select(it.x,size.width)}) {change,_->
-                change.consume();select(change.position.x,size.width)
-            }}) {
+            .chartInspection(Triple(start,end,selectedNames)) {fraction ->
+                cursor=fraction?.let {(start+it.toDouble()*span).roundToLong().coerceIn(start,end)}
+            }) {
             ComparisonPlot(traces,bounds,start.toDouble(),end.toDouble(),cursor,current,emphasized,Modifier.fillMaxSize())
             if(prepared==null) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {Label("正在整理曲线…")}
+            cursor?.let {second->ChartReadout((second-start).toFloat()/span,clockText(second),readings.orEmpty(),Modifier.fillMaxSize())}
         }
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
             Caption(clockText(start),11,rc.muted)
-            if(cursor!=null) TextButton(onClick={cursor=null},shape=RoadShape.control) {Text(clockText(cursor!!)+" · 清除",fontSize=12.sp)}
-            else Caption("横拖查看读数",12,rc.muted)
+            Caption("按住查看读数",12,rc.muted)
             Caption(clockText(end),11,rc.muted)
         }
         selected.chunked(2).forEach {row->
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         row.forEach {metric->
-            val trace=traces[metric];val scale=bounds[metric];val value=if(cursor!=null)current?.let(metric::measurement) else trace?.takeIf {it.count>0}?.average
+            val trace=traces[metric];val scale=bounds[metric];val value=trace?.takeIf {it.count>0}?.average
             val tint=comparisonColor(metric)
             Column(Modifier.weight(1f).clip(RoadShape.control)
                 .background(if(metric==emphasized)tint.copy(alpha=.055f) else Color.Transparent)
@@ -113,17 +118,16 @@ import kotlin.math.roundToLong
                 .padding(horizontal=10.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
                     Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(tint))
-                    Text(metric.label+" · "+metric.unit,fontSize=12.sp,lineHeight=16.sp,color=rc.ink,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Text(metric.legendLabel+" · "+metric.unit,fontSize=12.sp,lineHeight=16.sp,color=rc.ink,maxLines=2,overflow=TextOverflow.Ellipsis)
                 }
                 Text(decimal(value,metric.decimals),fontSize=24.sp,lineHeight=28.sp,fontWeight=FontWeight.SemiBold,color=rc.ink,maxLines=1)
-                Caption(if(trace==null) "读取中" else if(scale==null) "没有记录" else "${decimal(scale.floor,metric.decimals)}–${decimal(scale.ceiling,metric.decimals)}"+
-                    (if(metric.isForecast)" · 模式" else if(metric.isEstimate)" · 估算" else ""),10,rc.muted)
+                Caption(if(trace==null) "读取中" else if(scale==null) "暂无数据" else "${decimal(scale.floor,metric.decimals)}–${decimal(scale.ceiling,metric.decimals)}",10,rc.muted)
             }
         }
         if(row.size==1)Spacer(Modifier.weight(1f))
         }
         }
-        Caption((if(shared)"统一刻度" else "独立刻度")+" · "+(if(cursor==null)"样本均值" else "游标读数"),11,rc.muted)
+        Caption((if(shared)"统一刻度" else "独立刻度")+" · 样本均值",11,rc.muted)
         if(onRange!=null && end>start) {
             TextButton(onClick={choosingRange=!choosingRange},shape=RoadShape.control,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
                 Text(if(choosingRange) "收起区间选择" else "分析某段骑行")
@@ -169,6 +173,7 @@ import kotlin.math.roundToLong
     viewport:State<ComparisonViewport>?=null,stats:ComparisonRenderStats?=null,
     detailedTraces:Map<TrainingMetric,TrainingTrace>?=null,detailedCoverage:ComparisonViewport?=null) {
     val dark=rc.dark;val grid=rc.line;val surface=rc.surface
+    val cursorInk=rc.muted
     val highlightedState=rememberUpdatedState(highlighted)
     val fallbackView=rememberUpdatedState(ComparisonViewport(from,to))
     val renderViewport=viewport ?: fallbackView
@@ -255,7 +260,7 @@ import kotlin.math.roundToLong
             if(sec.toDouble() in view.start..view.end) {
                 val x=size.width*((sec-view.start)/view.span.coerceAtLeast(1.0)).toFloat()
                 clipRect {
-                    drawLine(grid,Offset(x,0f),Offset(x,size.height),1.dp.toPx())
+                    drawLine(cursorInk,Offset(x,0f),Offset(x,size.height),1.5.dp.toPx())
                     traces.keys.forEach {metric->
                         val value=sample?.let(metric::measurement);val scale=bounds[metric]
                         if(value!=null && scale!=null) {

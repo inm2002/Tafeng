@@ -26,10 +26,10 @@ class VoiceDistanceTest {
     }
     @Test fun fractionalMilestonesRemainExactAndKeepZeroPower() {
         val cues=DistanceAnnouncementsV2()
-        val live=Live(rideId=1,state="recording",distanceM=0.0,power3s=0,hr=132)
+        val live=Live(rideId=1,state="recording",distanceM=0.0,rideAvgSpeedKmh=25.6,power3s=0,hr=132)
         assertNull(cues.next(live,100))
         assertNull(cues.next(live.copy(distanceM=99.99),100))
-        assertEquals("已骑行0.1公里。功率0瓦。心率132。",cues.next(live.copy(distanceM=100.0),100))
+        assertEquals("已骑行0.1公里。平均时速26公里。功率0瓦。心率每分钟132次。",cues.next(live.copy(distanceM=100.0),100))
         assertNull(cues.next(live.copy(distanceM=150.0),100))
         assertTrue(cues.next(live.copy(distanceM=300.0),100)!!.startsWith("已骑行0.3公里。"))
     }
@@ -45,6 +45,16 @@ class VoiceDistanceTest {
         assertNull(cues.next(live.copy(rideId=3,distanceM=5000.0),100))
         assertNull(cues.next(live.copy(rideId=3,distanceM=5100.0),0))
         assertNull(cues.next(live.copy(rideId=3,distanceM=5200.0),99))
+    }
+    @Test fun milestoneReadoutsUseAvailableCadenceAndExcludePausedTime() {
+        val cues=DistanceAnnouncementsV2()
+        val live=Live(rideId=7,state="recording",cadence=0,elapsedSec=4500,movingSec=3660)
+        cues.next(live,100,true,true)
+        assertEquals("已骑行0.1公里。踏频每分钟0转。骑行时间1小时1分钟。",
+            cues.next(live.copy(distanceM=100.0),100,true,true))
+        assertEquals("已骑行0.2公里。骑行时间18秒。",
+            cues.next(live.copy(distanceM=200.0,cadence=null,movingSec=18),100,true,true))
+        assertEquals("已骑行0.3公里。",cues.next(live.copy(distanceM=300.0),100,false,false))
     }
     @Test fun invalidGpsDistanceDoesNotProduceSpeechOrOverflow() {
         val cues=DistanceAnnouncementsV2()

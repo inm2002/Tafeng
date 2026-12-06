@@ -16,8 +16,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Samples only request boundaries. No timers, wake locks, audio content or reference transcript. */
 internal class VoiceTelemetry(context:Context) {
     private val app=context.applicationContext
-    fun begin(backend:String,source:String,characterCount:Int,modelId:String?=null,voiceId:String?=null,parentRequestId:String?=null):VoiceTrace =
-        VoiceTrace(Diagnostics.get(app),SystemClock::elapsedRealtime,::resources,backend,source,characterCount,modelId,voiceId,parentRequestId)
+    fun begin(backend:String,source:String,characterCount:Int,modelId:String?=null,voiceId:String?=null,parentRequestId:String?=null,
+              sink:DiagnosticSink=Diagnostics.get(app).voiceRequestSink()):VoiceTrace =
+        VoiceTrace(sink,SystemClock::elapsedRealtime,::resources,backend,source,characterCount,modelId,voiceId,parentRequestId)
 
     /** Expensive / Binder resource reads never run on a Compose or audio callback thread. */
     private fun resources():Map<String,Any?> = buildMap {

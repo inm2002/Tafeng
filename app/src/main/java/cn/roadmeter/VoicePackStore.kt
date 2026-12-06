@@ -16,7 +16,7 @@ import java.util.UUID
 internal data class VoicePackInfo(val id:String,val name:String,val description:String,val source:String,
     val coverage:String,val clipCount:Int,val audioBytes:Long,val createdAt:Long,val packageId:String,
     val locale:String,val numberScheme:String,val previewKind:String,val revisionFolder:String="",
-    val updateFor:String?=null,val previousRevision:String="")
+    val updateFor:String?=null,val previousRevision:String="",val revision:Int=0)
 internal enum class VoicePackImportPhase { Reading, Validating, Installing }
 internal data class VoicePackImportProgress(val phase:VoicePackImportPhase,val bytesRead:Long,val totalBytes:Long?=null)
 internal data class VoicePackRender(val packId:String,val frames:Long,val clipCount:Int,val packBytes:Long)
@@ -30,6 +30,7 @@ internal object VoicePackJson {
         val a=JSONObject(previous.readText(Charsets.UTF_8))
         val b=JSONObject(incoming.readText(Charsets.UTF_8))
         a.remove("createdAt");b.remove("createdAt")
+        a.remove("revision");b.remove("revision")
         fun equivalent(left:Any,right:Any):Boolean=when {
             left is JSONObject && right is JSONObject -> left.length()==right.length() &&
                 left.keys().asSequence().all {key ->right.has(key) && equivalent(left.get(key),right.get(key))}
@@ -58,13 +59,10 @@ internal object VoicePackJson {
             val coverage=j.getJSONObject("coverage")
             val max=exactInt(coverage,"numberMax");val decimals=exactInt(coverage,"decimalPlaces")
             require(max in 0..9999 && decimals in 0..1)
-            fun strings(array:JSONArray):Set<String> {
-                require(array.length()<=32)
-                return (0 until array.length()).map { array.getString(it).also {s ->require(clipId.matches(s))} }.toSet()
-            }
-            val metrics=strings(coverage.getJSONArray("metrics"))
+            fun strings(array:JSONArray,maxItems:Int):Set<String> = coverageKeys(array.length(),maxItems,array::getString)
+            val metrics=strings(coverage.getJSONArray("metrics"),32)
             require(metrics.all {it in setOf("distance","speed","power","heart_rate","cadence","duration")})
-            val events=strings(coverage.getJSONArray("events"))
+            val events=strings(coverage.getJSONArray("events"),256)
             val array=j.getJSONArray("clips");require(array.length() in 1..6000)
             val clips=LinkedHashMap<String,VoicePackClip>();val paths=HashSet<String>();var frames=0L
             for(index in 0 until array.length()) {
@@ -82,9 +80,14 @@ internal object VoicePackJson {
             val clausePause=rhythm?.let { exactInt(it,"clausePauseMs").also {n ->require(n in 0..1200)} } ?: 200
             return VoicePackManifest(id,plain(j.getString("name"),40),plain(j.optString("description",""),240,true),
                 plain(j.optString("author","本地制作"),80,true),max,decimals,metrics,events,clips,preview,
-                parsedLocale.toLanguageTag(),scheme,previewKind,labelPause,clausePause)
+                parsedLocale.toLanguageTag(),scheme,previewKind,labelPause,clausePause,
+                if(j.has("revision")) exactInt(j,"revision").also { require(it>0) } else 0)
         } catch(e:VoicePackException) {throw e}
         catch(e:Exception) {throw VoicePackException("pack_invalid","语音包清单不完整或版本不受支持，请重新制作")}
+    }
+    internal fun coverageKeys(count:Int,limit:Int,read:(Int)->String):Set<String> {
+        require(count in 0..limit)
+        return (0 until count).mapTo(mutableSetOf()) { read(it).also {key->require(clipId.matches(key))} }
     }
     private fun exactInt(j:JSONObject,key:String):Int {
         val value=j.get(key)
@@ -113,6 +116,10 @@ internal class VoicePackStore(context:Context) {
     }
 
     suspend fun list():List<VoicePackInfo> = withContext(Dispatchers.IO) {lock.withLock {listLocked()}}
+    suspend fun installedManifest(packId:String):VoicePackManifest = withContext(Dispatchers.IO) {lock.withLock {
+        val pack=listLocked().firstOrNull {it.id==packId} ?: missing()
+        readManifest(contentFolder(pack))
+    }}
     suspend fun selected():VoicePackInfo? = withContext(Dispatchers.IO) {lock.withLock {
         val (backend,id)=RideVoiceSelection.active(prefs)
         if(backend=="pack")listLocked().firstOrNull {it.id==id} else null
@@ -134,7 +141,7 @@ internal class VoicePackStore(context:Context) {
     }}
 
     /** Progress is conflated and delivered on Main; cancellation propagates into every copy loop. */
-    suspend fun importPack(uri:Uri,onProgress:(VoicePackImportProgress)->Unit={}):VoicePackInfo = coroutineScope {
+    suspend fun importPack(uri:Uri,expectedId:String?=null,onProgress:(VoicePackImportProgress)->Unit={}):VoicePackInfo = coroutineScope {
         if(!importLock.tryLock())throw VoicePackException("pack_busy","已有语音包正在导入，请稍候")
         val updates=Channel<VoicePackImportProgress>(Channel.CONFLATED)
         val observer=launch(Dispatchers.Main.immediate) {for(update in updates)onProgress(update)}
@@ -174,18 +181,25 @@ internal class VoicePackStore(context:Context) {
                     val info=lock.withLock {
                         val existing=listLocked()
                         val previous=existing.firstOrNull {it.packageId==manifest.packageId}
+                        if(expectedId!=null && previous?.id!=expectedId)
+                            throw VoicePackException("pack_mismatch","请选择同一个声音的更新包。")
+                        if(previous!=null && manifest.revision<previous.revision)
+                            throw VoicePackException("pack_older","所选文件比已安装的语音包更早。")
                         if(previous==null && existing.size>=10)throw VoicePackException("pack_invalid","最多保存 10 个语音包，请先删除不再使用的语音包")
                         if(previous!=null && VoicePackJson.sameRevision(File(contentFolder(previous),"manifest.json"),File(payload,"manifest.json")))
                             throw VoicePackException("pack_duplicate","这个版本已在声音库中")
-                        val labels=mapOf("distance" to "距离","speed" to "均速","power" to "功率","heart_rate" to "心率","cadence" to "踏频","duration" to "时间")
+                        if(previous!=null && previous.revision>0 && previous.revision==manifest.revision)
+                            throw VoicePackException("pack_conflict","两个不同的包使用了相同修订号，请在工作室制作新版。")
+                        val labels=mapOf("distance" to "距离","speed" to "平均时速","power" to "功率","heart_rate" to "心率","cadence" to "踏频","duration" to "时间")
                         val coverage=manifest.metrics.mapNotNull {labels[it]}.joinToString("、").ifBlank {"固定提示"}+
                             (if(manifest.events.isNotEmpty())" · 骑行提示" else "")+
+                            (if(manifest.events.contains("nav.offroute"))" · 路书导航" else "")+
                             (if(manifest.numberScheme=="whole-number-v1" && manifest.metrics.isNotEmpty())" · 整段数值" else "")
                         val info=VoicePackInfo(UUID.randomUUID().toString(),manifest.name,manifest.description,
                             manifest.author.ifBlank {"本地制作"},coverage,manifest.clips.size,
                             manifest.clips.values.sumOf {File(payload,it.path).length()},System.currentTimeMillis(),manifest.packageId,
                             manifest.locale,manifest.numberScheme,manifest.previewKind,
-                            updateFor=previous?.id,previousRevision=previous?.revisionFolder.orEmpty())
+                            updateFor=previous?.id,previousRevision=previous?.revisionFolder.orEmpty(),revision=manifest.revision)
                         writeInfo(payload,info);check()
                         val destination=if(previous!=null)pendingFolder(info.id) else folder(info.id)
                         if(!payload.renameTo(destination))throw VoicePackException("pack_invalid","保存语音包失败，请重试")
@@ -296,7 +310,7 @@ internal class VoicePackStore(context:Context) {
             require(j.getString("id")==root.name)
             VoicePackInfo(root.name,j.getString("name"),j.getString("description"),j.getString("source"),
                 j.getString("coverage"),j.getInt("clipCount"),j.getLong("audioBytes"),j.getLong("createdAt"),j.getString("packageId"),
-                j.getString("locale"),j.getString("numberScheme"),j.getString("previewKind"),j.optString("revisionFolder")).also {
+                j.getString("locale"),j.getString("numberScheme"),j.getString("previewKind"),j.optString("revisionFolder"),revision=j.optInt("revision",0)).also {
                 require(File(contentFolder(it),"manifest.json").isFile)
             }
         }.getOrNull()}.sortedByDescending {it.createdAt}
@@ -319,7 +333,7 @@ internal class VoicePackStore(context:Context) {
             put("createdAt",info.createdAt);put("packageId",info.packageId)
             put("locale",info.locale);put("numberScheme",info.numberScheme)
             put("previewKind",info.previewKind)
-            put("revisionFolder",info.revisionFolder)
+            put("revisionFolder",info.revisionFolder);put("revision",info.revision)
         }
         val atomic=AtomicFile(File(root,"installed.json"));val out=atomic.startWrite()
         try {out.write(j.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(out)}

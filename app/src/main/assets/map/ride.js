@@ -1,6 +1,8 @@
 (function () {
     "use strict";
-    var query = new URLSearchParams(location.search), mode = query.get("mode"), live = mode === "live", preview = mode === "preview", replay = mode === "replay";
+    var query = new URLSearchParams(location.search), mode = query.get("mode"), live = mode === "live", trim = mode === "trim", preview = mode === "preview", replay = mode === "replay";
+    var terrainLibrary=mode==="terrain-library";
+    if(terrainLibrary)mode="terrain";
     document.body.className = mode + (query.get("theme") === "dark" ? " dark" : "");
     // Draw a symmetric layers mark instead of skewing a bordered box: old WebViews
     // clip the box-shadow at fractional densities and make that icon look broken.
@@ -21,16 +23,40 @@
     var reducedMotion=window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     var map = L.map("map", {preferCanvas:true, zoomControl:false, minZoom:0, maxZoom:21, zoomSnap:.25,
         fadeAnimation:!reducedMotion,zoomAnimation:!reducedMotion,markerZoomAnimation:!reducedMotion,
-        dragging:!preview, touchZoom:!preview, doubleClickZoom:!preview, scrollWheelZoom:false, keyboard:!preview});
+        dragging:!preview, touchZoom:!preview, doubleClickZoom:!preview, scrollWheelZoom:!preview, keyboard:!preview});
     map.setView([30,110],4,{animate:false});
     map.attributionControl.setPrefix(false);
-    if (!preview) L.control.zoom({position:"bottomright",zoomInTitle:"放大",zoomOutTitle:"缩小"}).addTo(map);
+    window.adjustMapZoom=function(delta) {
+        if(browsing===false || preview || !hostActive || delta!==1 && delta!==-1)return false;
+        map.setZoom(map.getZoom()+delta,{animate:false});return true;
+    };
+    id("accessIn").onclick=function(){window.adjustMapZoom(1);};
+    id("accessOut").onclick=function(){window.adjustMapZoom(-1);};
+    id("mapAccess").hidden=preview;
     L.control.scale({imperial:false, maxWidth:65}).addTo(map);
-    var id = function (key) { return document.getElementById(key); };
+    function id(key) { return document.getElementById(key); }
+    if(mode==="terrain-select") {
+        var selectionFrame=document.createElement("div");
+        selectionFrame.className="terrain-select-frame";
+        selectionFrame.setAttribute("aria-hidden","true");
+        map.getContainer().appendChild(selectionFrame);
+        window.selectedTerrainBounds=function(){
+            var panel=map.getContainer().getBoundingClientRect(),frame=selectionFrame.getBoundingClientRect();
+            if(frame.width<=0 || frame.height<=0)return null;
+            var nw=map.containerPointToLatLng([frame.left-panel.left,frame.top-panel.top]);
+            var se=map.containerPointToLatLng([frame.right-panel.left,frame.bottom-panel.top]);
+            if(se.lng-nw.lng>=360)return [-180,se.lat,180,nw.lat];
+            return [nw.wrap().lng,se.lat,se.wrap().lng,nw.lat];
+        };
+        if(query.has("lat") && query.has("lon"))map.setView([+query.get("lat"),+query.get("lon")],11,{animate:false});
+    }
     var selector = id("roads"), source = id("source"), bounds = L.latLngBounds([]), first, last, startPin, endPin;
-    var preference=query.get("source") || "vector";
+    var oldSource=query.get("source") || "vector",oldPack=oldSource.indexOf("pack-")===0;
+    var preference=["vector","street","cycle"].indexOf(oldSource)>=0 ? oldSource : "vector";
+    var policy,priority=query.get("priority") || (oldSource==="offline" || oldPack?"offline":"online");
+    var region=query.get("region") || (oldPack?oldSource.slice(5):"");
     var layers = {}, packs = [], selected = "", slow, failure = "", follow = live, initialized = false;
-    var packsReady=false, packReadError=false, packRequest=0, catalogKey="", layerRevision=0, browsing=null, messageKey="", action="", unsupported=false, sparsePack=false;
+    var packsReady=false, packReadError=false, packRequest=0, catalogKey="", browsing=null, messageKey="", action="", unsupported=false, sparsePack=false;
     var osm = "© OpenStreetMap contributors", credit = "", active, routeError = "", routeRetry=null, coverage = "";
     var obscuredFraction=window.RoadViewport.fraction(query.get("obscured")), viewport, viewportKey="";
     var pendingInitialFit=!live, userMoved=false, pendingFocus=null;
@@ -66,13 +92,15 @@
         // Only a previously hidden, never manipulated initial view may fit now.
         // Settling or dragging a sheet does not refit an already displayed map.
         initialFit();
+        if(packsReady && (policy || selector.value==="offline")){setLayer(false);checkCoverage();}
     };
     updateViewport();
     function showMessage() {
-        var text = routeRetry ? routeError : coverage || failure || routeError;
+        var text = routeRetry || terrainLibrary && routeError ? routeError : coverage || failure || routeError;
         action="";
         if(!preview){
             if(routeRetry)action="route";
+            else if(terrainLibrary && routeError)action="";
             else if(coverage)action="coverage";
             else if(failure){
                 if(selected==="offline" && packReadError)action="packs";
@@ -93,7 +121,7 @@
     function register(key, url, options, title, attribution) {
         var layer = L.tileLayer(url, Object.assign({updateWhenIdle:true, keepBuffer:0, maxZoom:21,
             attribution:'<a href="#credits" class="credit">' + escapeHtml(attribution) + '</a>'}, options));
-        layers[key] = {layer:layer,title:title,credit:attribution};
+        layers[key] = {layer:layer,title:title,credit:attribution,shortCredit:attribution};
         var failed = false, loaded=false, offline=key.indexOf("pack-")===0;
         layer.on("loading", function () {
             if (active !== layer) return;
@@ -124,17 +152,18 @@
             else if(this._container && this._container.parentNode)this._container.parentNode.removeChild(this._container);
         };
         vector.getAttribution=function(){return '<a href="#credits" class="credit">OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors</a>';};
-        layers.vector={layer:vector,title:"标准地图",credit:"OpenFreeMap · OpenMapTiles · © OpenStreetMap contributors · ODbL 1.0 · openfreemap.org · openstreetmap.org/copyright。Positron / Dark 样式源自 CartoDB Basemaps（Stamen、Paul Norman），CC BY 3.0；OpenMapTiles 样式设计 CC BY 4.0。本应用调整了配色与中文标注。"};
+        layers.vector={layer:vector,title:"标准地图",shortCredit:"OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors",credit:"OpenFreeMap · OpenMapTiles · © OpenStreetMap contributors · ODbL 1.0 · openfreemap.org · openstreetmap.org/copyright。Positron / Dark 样式源自 CartoDB Basemaps（Stamen、Paul Norman），CC BY 3.0；OpenMapTiles 样式设计 CC BY 4.0。本应用调整了配色与中文标注。"};
     }
     document.addEventListener("click", function (e) {
         if (e.target.closest && e.target.closest(".credit")) {
             e.preventDefault();
             var details = credit;
-            if (selected === "cycle") details += " · 瓦片托管：OpenStreetMap France";
-            if (selected === "cycle" || selected === "street") details += " · 数据许可 ODbL 1.0";
-            if (selected === "pack-f8583ab82fe9b888bb92fb991a3d9d3f02b96dc175e5386418f1d4eb8d0a8c43")
+            if (!policy && selected === "cycle") details += " · 瓦片托管：OpenStreetMap France";
+            if (!policy && (selected === "cycle" || selected === "street")) details += " · 数据许可 ODbL 1.0";
+            if (!policy && selected === "pack-f8583ab82fe9b888bb92fb991a3d9d3f02b96dc175e5386418f1d4eb8d0a8c43")
                 details += " · 西湖地图由踏风团队制图，图像许可 CC BY 4.0，源数据许可 ODbL 1.0。";
             id("creditText").textContent = details;
+            id("terrainCredit").hidden=!terrainShade || !map.hasLayer(terrainShade);
             id("osmCredit").hidden = !/OpenStreetMap/i.test(credit);
             id("vectorCredit").hidden = !/OpenFreeMap/i.test(credit);
             var dialog = id("credits"); if (dialog.showModal) dialog.showModal(); else dialog.setAttribute("open","");
@@ -150,6 +179,24 @@
         };
         xhr.onerror = xhr.ontimeout = fail; xhr.send();
     }
+    var tilePixels=Number(query.get("pixels")) || 256;
+    function packTileUrl(p) {
+        var path="tiles/"+p.id+"/{z}/{x}/{y}";
+        return p.mapsforge ? path+"?pixels="+tilePixels+(query.get("theme")==="dark"?"&theme=dark":"") : path;
+    }
+    window.setOfflineTilePixels=function(pixels) {
+        if([256,384,512,768].indexOf(pixels)<0 || pixels===tilePixels)return;
+        tilePixels=pixels;
+        if(policy && packsReady){policy.refreshLocal();return;}
+        packs.forEach(function(p){
+            var entry=layers["pack-"+p.id];
+            if(!p.mapsforge || !entry)return;
+            // GridLayer.redraw() uses the fractional camera zoom literally. Reattaching
+            // the layer lets Leaflet select its integer tile grid while preserving the camera.
+            entry.layer.setUrl(packTileUrl(p),true);
+            if(active===entry.layer){map.removeLayer(active);active.addTo(map);}
+        });
+    };
     function loadPacks(next) {
         var request=++packRequest;
         requestJson("packs.json", function (data) {
@@ -158,15 +205,13 @@
             packReadError=false;
             if(!changed){next(false);return;}
             catalogKey=JSON.stringify(data);
-            Array.from(selector.options).forEach(function(option){if(option.value.indexOf("pack-")===0)selector.removeChild(option);});
             packs = data;
-            data.forEach(function (p) {
-                var key="pack-" + p.id, option = document.createElement("option");
-                var options={minZoom:Math.max(0,p.min-2),minNativeZoom:p.min, maxNativeZoom:p.max};
+            if(mode==="area")data.forEach(function (p) {
+                var key="pack-" + p.id;
+                var options={minZoom:Math.max(0,p.min-2),minNativeZoom:p.min, maxNativeZoom:p.mapsforge?21:p.max};
+                if(p.mapsforge) options.className="offline-vector-tiles";
                 if(p.bounds[0]<=p.bounds[2]) options.bounds=[[p.bounds[1],p.bounds[0]],[p.bounds[3],p.bounds[2]]];
-                var themeQuery = p.mapsforge && query.get("theme") === "dark" ? "?theme=dark" : "";
-                if(!layers[key])register(key,"tiles/"+p.id+"/{z}/{x}/{y}"+themeQuery,options,p.name,p.credit || ("离线地图 · "+p.name));
-                option.value=key; option.textContent=p.name; selector.appendChild(option);
+                if(!layers[key])register(key,packTileUrl(p),options,p.name,p.credit || ("离线地图 · "+p.name));
             });
             next(true);
         }, function(){if(request===packRequest){var changed=!packReadError;packReadError=true;next(changed);}});
@@ -181,31 +226,36 @@
         var shift=360*Math.round((near-(b[0]+east)/2)/360);
         return L.latLngBounds([b[1],b[0]+shift],[b[3],east+shift]);
     }
-    function autoPack() {
-        var center=map.getCenter(), point=live && follow && last ? last : [center.lat,center.lng];
-        var current=packForKey(selected);
-        if(current && contains(current,point[0],point[1]))return current;
-        return packs.find(function(p){return contains(p,point[0],point[1]);}) || current || packs[0];
+    function visibleBounds() {
+        var size=map.getSize(),height=viewport.visible || size.y;
+        return L.latLngBounds(map.containerPointToLatLng([0,0]),map.containerPointToLatLng([size.x,height]));
+    }
+    function offlineFocus() {
+        var size=map.getSize(),center=map.containerPointToLatLng([size.x/2,(viewport.visible || size.y)/2]);
+        return live && follow && last ? last : [center.lat,center.lng];
     }
     function checkCoverage() {
+        if(policy)return;
         coverage="";
         var p=packForKey(selected);
         if(p) {
-            var view=map.getBounds(), extent=packBounds(p,view.getCenter().lng);
-            if(!view.intersects(extent))coverage=selector.value==="offline"?"这里暂无离线地图":"已超出这个地区的覆盖范围";
+            var view=visibleBounds(), extent=packBounds(p,view.getCenter().lng), point=offlineFocus();
+            var atPoint=contains(p,point[0],point[1]);
+            source.textContent=mode==="area" || atPoint ? p.name : "离线底图";
+            if(!view.intersects(extent))coverage="已超出这个地区的覆盖范围";
             else if(map.getZoom()<Math.max(0,p.min-2))coverage="放大后可查看此离线地图";
+            else if(mode!=="area" && !atPoint)coverage="仅部分视野有离线地图";
         }
         showMessage();
     }
     map.on("moveend",function(){
-        if(packsReady && selector.value==="offline")setLayer(false);
+        if(packsReady && (policy || selector.value==="offline"))setLayer(false);
         checkCoverage();
     });
     function setLayer(force) {
-        var key=selector.value;
-        if(key==="offline"){var p=autoPack();key=p?"pack-"+p.id:"offline";}
+        if(policy){policy.apply(priority,preference,region,force);return;}
+        var p=packForKey("pack-"+query.get("pack")),key=p?"pack-"+p.id:"offline";
         if(key===selected && !force)return;
-        var revision=++layerRevision;
         clearTimeout(slow);
         unsupported=false;sparsePack=false;
         if(active)map.removeLayer(active);
@@ -213,78 +263,188 @@
         document.body.classList.toggle("vector-map",key==="vector");
         var entry=layers[key];
         if(!entry) {
-            source.textContent=key==="vector" ? "标准地图" : "离线 · 未安装";
+            source.textContent=key==="vector" ? "标准地图" : "离线底图";
             unsupported=true;credit="";
-            failure=key==="vector" ? "此设备无法显示标准地图" : packReadError?"离线地区列表未能载入":"手机中还没有离线地区";
+            failure=key==="vector" ? "此设备无法显示标准地图" : packReadError?"离线地区列表未能载入":
+                packs.length?"这里暂无已下载的离线地图":"手机中还没有离线地区";
             showMessage();return;
         }
         active=entry.layer;credit=entry.credit;map.setMinZoom(0);
         source.textContent=entry.title;failure="";showMessage();
         try { active.addTo(map);checkCoverage(); }
         catch(e) {unsupported=true;failure=key==="vector"?"此设备无法显示标准地图":"此图层暂不可用";showMessage();return;}
-        if(key==="vector") {
-            var gl=active.getMaplibreMap();
-            var vectorFailed=false;
-            slow=setTimeout(function(){if(revision===layerRevision){failure="在线地图加载较慢";showMessage();}},10000);
-            gl.on("error",function(){if(revision===layerRevision){vectorFailed=true;clearTimeout(slow);failure="在线地图暂时不可用";showMessage();}});
-            gl.on("sourcedata",function(e){if(e.sourceDataType==="content" && e.tile && e.tile.state==="loaded")vectorFailed=false;});
-            gl.on("idle",function(){if(revision===layerRevision && !vectorFailed && gl.areTilesLoaded()){clearTimeout(slow);failure="";showMessage();}});
-        }
     }
     function chooseSource(key) {
-        if(key===preference)return;
-        preference=key;selector.value=key;setLayer(false);
-        if(mode!=="area")location.href="https://appassets.androidplatform.net/map/select-source?source="+encodeURIComponent(key);
+        if(!policy || key==="offline" || key===preference)return;
+        preference=key;
+        applyPreference();setLayer(false);
+        if(androidAssets)location.href="/map/select-source?source="+encodeURIComponent(key);
     }
     function applyPreference() {
-        var key=preference;
-        if(key.indexOf("pack-")===0 && !packForKey(key))key="offline";
-        selector.value=key;
-        if(!selector.value)selector.value="vector";
+        selector.value=mode==="area"?"offline":preference;
     }
     window.setPreferredMapSource=function(key) {
-        if(mode==="area" || typeof key!=="string" || key===preference)return;
-        preference=key;
-        if(!packsReady)return;
-        if(key==="offline" || (key.indexOf("pack-")===0 && !packForKey(key))) {
-            loadPacks(function(){applyPreference();setLayer(false);});
-        } else {applyPreference();setLayer(false);}
+        if(mode==="area" || typeof key!=="string")return;
+        window.setMapPolicy(key==="offline" || key.indexOf("pack-")===0 ? preference:key,
+            key==="offline" || key.indexOf("pack-")===0?"offline":priority,key.indexOf("pack-")===0?key.slice(5):region);
     };
     selector.onchange=function(){chooseSource(selector.value);};
     function closeLayers() {
         if(id("layerSheet").hidden)return;
         id("layerSheet").hidden=true; id("layers").setAttribute("aria-expanded","false"); id("layers").focus();
     }
-    function renderLayers() {
-        var list=id("layerList"); list.textContent="";
-        function group(title,kind) {
-            var section=document.createElement("section"), heading=document.createElement("h2");
-            section.className=kind+"-group";heading.textContent=title;section.appendChild(heading);list.appendChild(section);
-            return section;
+    var androidAssets=location.hostname==="appassets.androidplatform.net", localShadePreference=null;
+    if(priority && mode!=="area"){
+        policy=new window.RoadMapPolicy(map,{packs:function(){return packs;},layers:layers,packBounds:packBounds,
+            contains:contains,visibleBounds:visibleBounds,focus:offlineFocus,tileUrl:packTileUrl,escape:escapeHtml,
+            report:function(title,status,credits,actual){
+                source.textContent=title;failure=status;coverage="";credit=credits;selected=actual || "";
+                document.body.classList.toggle("vector-map",actual==="vector");showMessage();
+            }});
+    }
+    window.setMapPolicy=function(style,order,pack){
+        if(!policy || ["vector","cycle","street"].indexOf(style)<0 || ["offline","online"].indexOf(order)<0)return;
+        preference=style;priority=order;region=pack || "";applyPreference();if(packsReady)setLayer(false);
+        refreshLayerPicker();
+    };
+    window.refreshMapCatalog=function(){
+        if(!packsReady)return;
+        loadPacks(function(changed){if(changed){if(policy)policy.refreshLocal();else setLayer(true);}});
+    };
+    var terrainAvailable=false, terrainEnabled=false, terrainShade=null, terrainVersion=0, terrainRevision=0, coverageFrame=null, boundaryVersion=0;
+    function paintTerrain() {
+        if(!terrainAvailable || !terrainEnabled) {
+            if(terrainShade && map.hasLayer(terrainShade))map.removeLayer(terrainShade);
+            return;
         }
-        var online=group("在线地图","online"), offline=group("离线地图","offline");
-        var hints={vector:"道路与中文地名",cycle:"骑行线路与地形",street:"街道与建筑",offline:"使用覆盖当前位置的离线地图"};
+        if(!terrainShade) {
+            var pane=map.createPane("terrainShade");pane.style.zIndex=370;pane.style.pointerEvents="none";
+            terrainShade=L.tileLayer("terrain/{z}/{x}/{y}.png?r="+terrainRevision,{pane:"terrainShade",minZoom:11,maxZoom:21,
+                minNativeZoom:12,maxNativeZoom:12,opacity:.8,
+                attribution:'<a href="#credits" class="credit">地形 · Mapzen</a>'});
+        }
+        if(!map.hasLayer(terrainShade))terrainShade.addTo(map);
+    }
+    // At route overview scale, distinguish cached and missing cells even on level ground.
+    function loadTerrainCoverage() {
+        if(mode!=="terrain" && mode!=="terrain-select")return;
+        var request=++boundaryVersion;
+        requestJson("terrain-coverage.json",function(cells){
+            if(request!==boundaryVersion)return;
+            if(coverageFrame && map.hasLayer(coverageFrame))map.removeLayer(coverageFrame);
+            coverageFrame=null;
+            if(terrainLibrary)bounds=L.latLngBounds([]);
+            if(!Array.isArray(cells) || !cells.length){
+                if(terrainLibrary){routeError="手机中还没有沿线高程";updateFitAvailable();showMessage();}
+                return;
+            }
+            var frame=L.layerGroup();coverageFrame=frame;
+            var near=first?first[1]:null;
+            cells.forEach(function(cell){
+                var x=cell[0], y=cell[1], cached=cell[2];
+                var nw=map.unproject([x*256,y*256],12), se=map.unproject([(x+1)*256,(y+1)*256],12);
+                if(near===null)near=nw.lng;
+                var shift=360*Math.round((near-(nw.lng+se.lng)/2)/360);
+                var region=L.latLngBounds([nw.lat,nw.lng+shift],[se.lat,se.lng+shift]);
+                if(terrainLibrary)bounds.extend(region);
+                L.rectangle(region,{interactive:false,
+                    weight:1.3,color:cached?"#507b5d":"#676763",dashArray:cached?null:"5 4",
+                    fillOpacity:cached ? 0.055 : 0.02}).addTo(frame);
+            });
+            showCoverageFrame();
+            if(terrainLibrary){routeError="";routeRetry=null;updateFitAvailable();initialFit();setLayer(false);showMessage();}
+        },function(){if(terrainLibrary){routeRetry=loadTerrainCoverage;routeError="高程覆盖暂时无法读取";showMessage();}});
+    }
+    function showCoverageFrame(){
+        if(!coverageFrame)return;
+        if(map.getZoom()<14 && !map.hasLayer(coverageFrame))coverageFrame.addTo(map);
+        else if(map.getZoom()>=14 && map.hasLayer(coverageFrame))map.removeLayer(coverageFrame);
+    }
+    if(mode==="terrain" || mode==="terrain-select")map.on("zoomend",showCoverageFrame);
+    window.refreshTerrainData=function(){loadTerrain();loadTerrainCoverage();};
+    function loadTerrain() {
+        var request=++terrainVersion;
+        requestJson("terrain.json",function(info){
+            if(request!==terrainVersion)return;
+            var next=Number(info.revision) || 0;
+            if(next!==terrainRevision){
+                terrainRevision=next;
+                if(terrainShade)terrainShade.setUrl("terrain/{z}/{x}/{y}.png?r="+next);
+            }
+            terrainAvailable=!!info.available;
+            terrainEnabled=mode==="terrain" || (localShadePreference===null ? !!info.enabled : localShadePreference);
+            paintTerrain();
+            refreshLayerPicker();
+        },function(){});
+    }
+    // Android presents these choices above the entire page. The standalone map uses the same model.
+    var useNativePicker=query.get("layerPicker")==="native";
+    function layerGroups() {
+        var base={title:"底图",kind:"base",rows:[]};
+        var groups=[base], hints={vector:"道路与中文地名",cycle:"骑行路线与地形",street:"街道与建筑",offline:"按位置使用已下载的地图"};
         Array.from(selector.options).forEach(function(option) {
-            var key=option.value, pack=packForKey(key), chosen=selector.value===key;
-            if(key==="offline" && !packs.length && !chosen)return;
-            var button=document.createElement("button");
-            button.className="layer-row"+(chosen?" chosen":"");
-            button.setAttribute("aria-pressed",String(chosen));
-            var hint=hints[key] || "";
-            if(key==="offline" && chosen && active && !coverage && packForKey(selected))hint="当前地区 · "+packForKey(selected).name;
-            var swatch=pack?"pack":key;
-            button.innerHTML='<span class="swatch '+swatch+'" aria-hidden="true"></span><span class="details">'+escapeHtml(option.textContent)+(hint?'<small>'+escapeHtml(hint)+'</small>':'')+'</span><span class="check" aria-hidden="true">'+(chosen?'✓':'')+'</span>';
-            button.onclick=function(){chooseSource(key);closeLayers();};(pack || key==="offline"?offline:online).appendChild(button);
+            var key=option.value;
+            if(policy && key==="offline")return;
+            base.rows.push({key:key,title:option.textContent,hint:hints[key],chosen:selector.value===key,swatch:key});
         });
-        if(!packs.length){var empty=document.createElement("p");empty.textContent=packReadError?"离线地区列表未能载入。":"暂无离线地区，可在设置的离线地图中导入。";offline.appendChild(empty);}
+        groups.push({title:"叠加图层",kind:"overlays",rows:[{key:"terrainShade",title:"地形阴影",swatch:"terrain",
+            hint:mode==="terrain"?"沿线地形预览中始终显示":terrainAvailable?"显示已下载区域的地形起伏":"下载沿线高程后可用",
+            chosen:mode==="terrain" || terrainAvailable && terrainEnabled,disabled:mode==="terrain" || !terrainAvailable}]});
+        return groups;
+    }
+    window.chooseMapLayer=function(key) {
+        if(mode==="area")return;
+        if(key==="terrainShade" && terrainAvailable && mode!=="terrain"){
+            terrainVersion++;terrainEnabled=!terrainEnabled;paintTerrain();
+            if(androidAssets)location.href="/map/terrain-preference?enabled="+terrainEnabled;
+            else localShadePreference=terrainEnabled;
+        } else if(Array.from(selector.options).some(function(o){return o.value===key;}))chooseSource(key);
+        refreshLayerPicker();
+    };
+    window.closeNativeMapLayers=function(){id("layers").setAttribute("aria-expanded","false");};
+    function refreshLayerPicker() {
+        if(!id("layerSheet").hidden)renderLayers();
+    }
+    function renderLayers() {
+        var list=id("layerList"),focusKey=document.activeElement && document.activeElement.getAttribute("data-layer-key"),scroll=list.scrollTop;
+        list.textContent="";
+        layerGroups().forEach(function(group) {
+            var section=document.createElement("section"),heading=document.createElement("h2");
+            section.className=group.kind+"-group";heading.textContent=group.title;section.appendChild(heading);
+            group.rows.forEach(function(row) {
+                var button=document.createElement("button");button.className="layer-row"+(row.chosen?" chosen":"");
+                button.dataset.layerKey=row.key;
+                button.disabled=!!row.disabled;
+                var switchRow=row.key==="terrainShade";
+                if(switchRow)button.setAttribute("role","switch");
+                button.setAttribute(switchRow?"aria-checked":"aria-pressed",String(row.chosen));
+                button.innerHTML='<span class="swatch '+row.swatch+'" aria-hidden="true"></span><span class="details">'+escapeHtml(row.title)+(row.hint?'<small>'+escapeHtml(row.hint)+'</small>':'')+'</span>'+
+                    (switchRow?'<span class="layer-switch" aria-hidden="true"></span>':'<span class="check" aria-hidden="true">'+(row.chosen?'✓':'')+'</span>');
+                button.onclick=function(){window.chooseMapLayer(row.key);};
+                section.appendChild(button);
+            });
+            list.appendChild(section);
+        });
+        var prior=focusKey && list.querySelector('[data-layer-key="'+focusKey+'"]');
+        if(prior && !prior.disabled)prior.focus({preventScroll:true});
+        list.scrollTop=scroll;
     }
     function openLayers() {
-        renderLayers();id("layerSheet").hidden=false;id("layers").setAttribute("aria-expanded","true");id("closeLayers").focus();
-        // Imports and deletions can happen in the native settings while this WebView survives.
+        if(mode==="area")return;
+        id("layers").setAttribute("aria-expanded","true");
+        if(useNativePicker){
+            policy.inspect(function(s){
+                var params=new URLSearchParams({actual:s.actual || "",mixed:String(!!s.mixed)});
+                if(s.known && packsReady && !packReadError)params.set("covered",s.pack || "");
+                location.href="https://appassets.androidplatform.net/map/open-layers?"+params;
+            });
+        } else {
+            renderLayers();id("layerSheet").hidden=false;id("closeLayers").focus();
+        }
+        loadTerrain();
         if(packsReady)loadPacks(function(changed){
             if(!changed)return;
-            applyPreference();setLayer(selected==="offline");
-            if(!id("layerSheet").hidden)renderLayers();
+            applyPreference();policy.refreshLocal();refreshLayerPicker();
         });
     }
     id("layers").onclick=openLayers;
@@ -294,7 +454,7 @@
         if(id("layerSheet").hidden)return;
         if(e.key==="Escape"){e.preventDefault();closeLayers();}
         if(e.key==="Tab"){
-            var buttons=id("layerSheet").querySelectorAll("button"), edge=e.shiftKey?buttons[0]:buttons[buttons.length-1];
+            var buttons=id("layerSheet").querySelectorAll("button:not(:disabled)"), edge=e.shiftKey?buttons[0]:buttons[buttons.length-1];
             if(document.activeElement===edge){e.preventDefault();(e.shiftKey?buttons[buttons.length-1]:buttons[0]).focus();}
         }
     });
@@ -317,9 +477,23 @@
         map.invalidateSize({animate:false,pan:false});
         updateViewport();
         var extent=L.latLngBounds([]);
-        if(bounds.isValid())extent.extend(bounds);
-        if(courseBounds && courseBounds.isValid())extent.extend(courseBounds);
-        if(!extent.isValid() || viewport.hidden || !hostActive)return false;
+        if(trim && trimBounds)extent.extend(trimBounds);
+        else if(bounds.isValid())extent.extend(bounds);
+        if(courseBounds && courseBounds.isValid()) {
+            if(mode==="area" && bounds.isValid() && bounds.intersects(courseBounds)) {
+                // A route preview starts on its relevant portion of a provincial pack.
+                extent=L.latLngBounds([Math.max(bounds.getSouth(),courseBounds.getSouth()),
+                    Math.max(bounds.getWest(),courseBounds.getWest())],
+                    [Math.min(bounds.getNorth(),courseBounds.getNorth()),Math.min(bounds.getEast(),courseBounds.getEast())]);
+            } else extent.extend(courseBounds);
+        }
+        if(viewport.hidden || !hostActive)return false;
+        if(!extent.isValid()) {
+            if(!drawOrigin)return false;
+            centerVisible(drawOrigin.point,drawOrigin.zoom);
+            pendingInitialFit=false;
+            return true;
+        }
         map.fitBounds(extent,{paddingTopLeft:viewport.topLeft,paddingBottomRight:viewport.bottomRight,maxZoom:17,animate:false});
         pendingInitialFit=false;
         return true;
@@ -334,28 +508,38 @@
         if(!pendingRideCenter)centerVisible(last,zoom);
     }
     window.setMapBrowsing=function(enabled) {
-        var wasBrowsing=browsing;browsing=!!enabled;
+        var wasBrowsing=browsing;browsing=!!enabled && !preview;
+        id("mapAccess").hidden=!browsing;
         document.body.classList.toggle("instrument-map",!browsing);
+        [map.dragging,map.touchZoom,map.doubleClickZoom,map.scrollWheelZoom,map.keyboard].forEach(function(handler){
+            if(handler)handler[browsing?"enable":"disable"]();
+        });
         if(live && wasBrowsing===true && !browsing){
             closeLayers();followState(true);
             centerRider(Math.max(15,map.getZoom()));
         }
     };
+    var zooming=false, fitAfterZoom=false;
     id("fit").onclick=function(){
-        if(!bounds.isValid() && !(courseBounds && courseBounds.isValid()))return;
-        userMoved=true;followState(false);fit();
+        userMoved=true;followState(false);
+        if(zooming)fitAfterZoom=true;else fit();
     };
-    if(mode==="area"){id("fit").title="查看覆盖范围";id("fit").setAttribute("aria-label","查看覆盖范围");}
+    if(mode==="area" || terrainLibrary){id("fit").title="查看覆盖范围";id("fit").setAttribute("aria-label","查看覆盖范围");}
     id("follow").hidden=!live && !replay;
     followState(live);
     var replayPoint=null;
     id("follow").onclick=function(){ followState(!follow); var point=replay?replayPoint:last; if(follow && point) centerVisible(point,Math.max(15,map.getZoom())); };
-    map.on("dragstart", function(){userMoved=true;if(live || replay)followState(false);});
+    function takeCamera(){userMoved=true;trimFitRequested=false;fitAfterZoom=false;}
+    map.on("dragstart", function(){takeCamera();if(live || replay)followState(false);});
     // A pinch or explicit zoom before delayed route data arrives also owns the view.
-    id("map").addEventListener("touchstart",function(){userMoved=true;},{passive:true});
-    id("map").addEventListener("pointerdown",function(){userMoved=true;},{passive:true});
-    id("map").addEventListener("keydown",function(){userMoved=true;});
-    map.on("zoomstart",function(){if(!pendingInitialFit)userMoved=true;});
+    id("map").addEventListener("touchstart",takeCamera,{passive:true});
+    id("map").addEventListener("pointerdown",takeCamera,{passive:true});
+    id("map").addEventListener("keydown",takeCamera);
+    map.on("zoomstart",function(){zooming=true;if(!pendingInitialFit)userMoved=true;});
+    map.on("zoomend",function(){
+        zooming=false;
+        if(fitAfterZoom){fitAfterZoom=false;requestAnimationFrame(fit);}
+    });
     window.addEventListener("resize",function(){ map.invalidateSize({animate:false,pan:false});updateViewport();initialFit();drawLayerIcon(); });
     function marker(point,end) {
         return L.marker(point,{interactive:false,keyboard:false,title:end?"终点":"起点",
@@ -367,9 +551,12 @@
         return [L.polyline(points,{color:dark?"#18211f":"#fff",weight:7,opacity:.94,interactive:false,smoothFactor:1}).addTo(map),
             L.polyline(points,{color:replay?"#8a978b":dark?"#b6d0a9":"#3d6049",weight:4,opacity:1,interactive:false,smoothFactor:1}).addTo(map)];
     }
-    var courseBounds=null, courseStrokes=[], courseRenderer=null, courseData=null;
+    var courseBounds=null, courseStrokes=[], courseRenderer=null, courseData=null, drawOrigin=null;
     function updateFitAvailable(){
-        id("fit").disabled=!(bounds.isValid() || (courseBounds && courseBounds.isValid()));
+        var button=id("fit");
+        button.disabled=!(drawOrigin || bounds.isValid() || (courseBounds && courseBounds.isValid()));
+        var title=trim?"查看所选赛段":mode==="draw"?(courseBounds?"查看绘制路线":"回到绘制起始位置"):null;
+        if(title){button.title=title;button.setAttribute("aria-label",title);}
     }
     updateFitAvailable();
     // Select adjacent world copies across the date line, including between disconnected segments.
@@ -414,23 +601,156 @@
             L.polyline(paths,Object.assign({},options,{color:dark?"#c3b1ff":"#664fa4",weight:4,dashArray:"8 6",opacity:1})).addTo(map)
         ];
     }
+    var guideMarker=null;
+    window.setGuidePoint=function(point) {
+        if(guideMarker){ map.removeLayer(guideMarker); guideMarker=null; }
+        if(point)guideMarker=L.circleMarker(point,{radius:9,color:"#ffffff",weight:3,
+            fillColor:"#cb682d",fillOpacity:1,interactive:false}).addTo(map);
+    };
+    if(mode==="draw") window.drawingCenter=function(){
+        var center=map.getCenter().wrap();
+        return [center.lat,center.lng];
+    };
+    function drawSketch(segments) {
+        var paths=displayPaths(segments,map.getCenter().lng), path=paths[0] || [];
+        courseStrokes.forEach(function(line){map.removeLayer(line);});
+        courseStrokes=[];
+        if(startPin){map.removeLayer(startPin);startPin=null;}
+        if(endPin){map.removeLayer(endPin);endPin=null;}
+        courseBounds=path.length?L.latLngBounds(path):null;
+        if(path.length)startPin=marker(path[0],false);
+        if(path.length>1){
+            courseStrokes=newLine(path);
+            endPin=marker(path[path.length-1],true);
+        }
+        updateFitAvailable();
+    }
     window.setCourseOverlay=function(segments) {
         courseData=Array.isArray(segments)?segments:null;
-        drawCourse(courseData,last?last[1]:map.getCenter().lng);
-        updateFitAvailable();
+        if(mode==="draw") drawSketch(courseData);
+        else {
+            drawCourse(courseData,last?last[1]:map.getCenter().lng);
+            updateFitAvailable();
+            if(mode==="area" && bounds.isValid() && courseBounds && !userMoved)fit();
+        }
     };
+    // During a drag only two indices cross the WebView boundary. The full track stays in this map.
+    var trimRuns=[], trimCount=0, trimLine, trimHalo, trimRange, trimFrame, trimBounds, trimFitRequested=false;
+    function trimPoint(path,index) {
+        var i=Math.floor(index), a=path[i], b=path[Math.min(i+1,path.length-1)], f=index-i;
+        return [a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f];
+    }
+    function paintTrim() {
+        trimFrame=null;
+        if(!trimCount || !trimRange || !hostActive)return;
+        var max=trimCount-1, lo=Math.min(max,Math.max(0,trimRange[0])), hi=Math.min(max,Math.max(lo,trimRange[1]));
+        var selected=[], a, b;
+        trimBounds=L.latLngBounds([]);
+        trimRuns.forEach(function(run){
+            var start=Math.max(0,lo-run.offset), end=Math.min(run.path.length-1,hi-run.offset);
+            if(end<start)return;
+            var from=trimPoint(run.path,start), to=trimPoint(run.path,end);
+            if(!a)a=from;
+            b=to;
+            var path=[from].concat(run.path.slice(Math.floor(start)+1,Math.ceil(end)),[to]);
+            trimBounds.extend(L.latLngBounds(path));selected.push(path);
+        });
+        if(!a)return;
+        trimHalo.setLatLngs(selected);trimLine.setLatLngs(selected);
+        if(!startPin){startPin=marker(a,false);endPin=marker(b,true);}
+        startPin.setLatLng(a);endPin.setLatLng(b);
+        if(trimFitRequested && fit()) trimFitRequested=false;
+    }
+    window.setTrimRange=function(from,to,fitSelection) {
+        trimFitRequested=!!fitSelection && (!!trimRange || !userMoved);
+        trimRange=[from,to];
+        if(!trimFrame)trimFrame=requestAnimationFrame(paintTrim);
+    };
+    var hillPaths=[],hillRanges=[],hillBase=[],selectedHill=-1,hillOverlay=null;
+    function paintHills(){
+        if(hillOverlay){map.removeLayer(hillOverlay);hillOverlay=null;}
+        var dark=query.get("theme")==="dark";
+        hillBase.forEach(function(line){line.setStyle({color:dark?"#b6d0a9":"#3d6049"});});
+        if(!hillRanges.length || !hillPaths.length)return;
+        hillOverlay=L.layerGroup().addTo(map);
+        var groups=hillRanges.map(function(){return [];});
+        var distance=0,k=0;
+        hillPaths.forEach(function(line){
+            var local=[];
+            for(var i=1;i<line.length && k<hillRanges.length;i++){
+                var a=line[i-1],b=line[i],step=map.distance(a,b);
+                if(step<=0)continue;
+                var end=distance+step;
+                while(k<hillRanges.length && hillRanges[k][1]<=distance)k++;
+                for(var j=k;j<hillRanges.length && hillRanges[j][0]<end;j++){
+                    var lo=Math.max(distance,hillRanges[j][0]),hi=Math.min(end,hillRanges[j][1]);
+                    if(hi<=lo)continue;
+                    function p(m){var f=(m-distance)/step;return [a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f];}
+                    if(!local[j]){local[j]=[p(lo)];groups[j].push(local[j]);}
+                    local[j].push(p(hi));
+                }
+                distance=end;
+            }
+        });
+        groups.forEach(function(lines,index){
+            if(!lines.length)return;
+            var spec=hillRanges[index],on=index===selectedHill,paint=spec[2];
+            var line=L.polyline(lines,{color:paint,opacity:on || selectedHill<0?1:.55,weight:on?7:5,interactive:false}).addTo(hillOverlay);
+            var main=lines.reduce(function(a,b){return a.length>b.length?a:b;});
+            var mid=main[Math.floor((main.length-1)/2)];
+            L.marker(mid,{interactive:false,keyboard:false,icon:L.divIcon({className:"hill-number",
+                html:'<span style="background:'+paint+'">'+(index+1)+'</span>',iconSize:[22,22],iconAnchor:[11,11]})}).addTo(hillOverlay);
+            if(on){
+                [lines[0][0],lines[lines.length-1][lines[lines.length-1].length-1]].forEach(function(point){
+                    L.circleMarker(point,{radius:4,weight:2,color:"white",fillColor:paint,fillOpacity:1,interactive:false}).addTo(hillOverlay);
+                });
+                map.fitBounds(line.getBounds(),{paddingTopLeft:viewport.topLeft,paddingBottomRight:viewport.bottomRight,maxZoom:17,animate:false});
+            }
+        });
+    }
+    window.setTerrainClimbs=function(ranges,index){
+        var was=selectedHill;
+        hillRanges=Array.isArray(ranges)?ranges.filter(function(r){return Array.isArray(r) && isFinite(r[0]) && r[1]>r[0] && /^#[a-f0-9]{6}$/i.test(r[2]);}):[];
+        selectedHill=index>=0 && index<hillRanges.length?index:-1;
+        paintHills();
+        if(was>=0 && selectedHill<0)fit();
+    };
+    var recordedOverview=false;
+    function fitRecorded(){
+        if(!recordedOverview || !initialized || !bounds.isValid() || viewport.hidden || !hostActive)return;
+        followState(false);userMoved=true;
+        map.fitBounds(bounds,{paddingTopLeft:viewport.topLeft,paddingBottomRight:viewport.bottomRight,maxZoom:17,animate:false});
+        recordedOverview=false;
+    }
+    window.showRecordedOverview=function(){if(live){recordedOverview=true;fitRecorded();}};
     function staticRoute(runs) {
         var points=0;
-        displayPaths(runs,null).forEach(function(run) {
+        var paths=displayPaths(runs,null);
+        if(mode==="full")hillPaths=paths;
+        paths.forEach(function(run) {
             points+=run.length;
             run.forEach(function(p){bounds.extend(p);});
             if(!first) first=run[0]; last=run[run.length-1];
-            if(run.length===1) L.circleMarker(run[0],{radius:3,color:"white",weight:2,fillColor:"#3d6049",fillOpacity:1}).addTo(map);
-            else newLine(run);
+            if(trim) {
+                if(trimRuns.length) {
+                    var previous=trimRuns[trimRuns.length-1].path;
+                    L.polyline([previous[previous.length-1],run[0]],{color:"#788681",weight:3,dashArray:"3 6",interactive:false}).addTo(map);
+                }
+                trimRuns.push({path:run,offset:trimCount});trimCount+=run.length;
+                L.polyline(run,{color:query.get("theme")==="dark"?"#9ca6a1":"#687672",opacity:.5,weight:3,interactive:false}).addTo(map);
+            } else if(run.length===1) L.circleMarker(run[0],{radius:3,color:"white",weight:2,fillColor:"#3d6049",fillOpacity:1}).addTo(map);
+            else {
+                var strokes=newLine(run);
+                if(mode==="full")hillBase.push(strokes[1]);
+            }
         });
         if(!last) { setLayer(false); routeError="这次骑行没有定位点"; showMessage(); return; }
+        if(trim) {
+            trimHalo=L.polyline([],{color:"#ffffff",weight:8,interactive:false}).addTo(map);
+            trimLine=L.polyline([],{color:"#306b50",weight:5,interactive:false}).addTo(map);
+        }
         updateFitAvailable();
-        startPin=marker(first,false); if(points>1)endPin=marker(last,true);
+        if(!trim){startPin=marker(first,false); if(points>1)endPin=marker(last,true);}
         if (query.has("lat") && query.has("lon")) {
             var p=[Number(query.get("lat")),Number(query.get("lon"))];
             if(isFinite(p[0]) && isFinite(p[1])) {
@@ -441,6 +761,8 @@
             }
         }
         initialFit();
+        if(hillRanges.length)paintHills();
+        if(trim)paintTrim();
         setLayer(false);
         if(query.get("pauseLinks")==="true") requestJson("pause-links.json",function(links){
             displayPaths(links,bounds.getCenter().lng).forEach(function(pair){
@@ -449,7 +771,7 @@
             });
         },function(){});
         if(replay) loadReplay();
-        else if(preview)requestJson("replay.json",function(rows){if(rows.length)window.RoadReplay(map,rows,function(){},true)(Infinity,"speed");},function(){});
+        else if(preview && !trim)requestJson("replay.json",function(rows){if(rows.length)window.RoadReplay(map,rows,function(){},true)(Infinity,"speed");},function(){});
     }
     var replayUpdate=null, pendingReplay=[Number(query.get("second")),query.get("metric")||"route",query.get("follow")==="true"], desiredFollow=false;
     window.setReplay=function(second,metric,wanted,paused) {
@@ -477,9 +799,11 @@
     var time=0, row=0, priorTime=0, segment=null, strokes, tail=[], fetching=false, timer, lastUpdate=0, hostActive=true, liveReady=false;
     window.setHostActive=function(value) {
         hostActive=!!value;
+        if(policy)policy.active(hostActive);
         if(!hostActive) clearTimeout(timer);
         else {
             initialFit();
+            if(trim)paintTrim();
             if(live && pendingRideCenter && follow)centerRider(Math.max(15,map.getZoom()));
             if(live && liveReady)refresh();
         }
@@ -530,12 +854,13 @@
                     startPin=marker(first,false);
                     endPin=L.marker(last,{interactive:false,icon:L.divIcon({className:"rider-dot",html:"<span></span>",iconSize:[34,34],iconAnchor:[17,17]})}).addTo(map);
                     initialized=true;
+                    fitRecorded();
                 } else if(batch.length) {
                     endPin.setLatLng(last);
                     var position=map.latLngToContainerPoint(last), size=map.getSize();
                     if(follow && (position.x<size.x*.34 || position.x>size.x*.66 || position.y<viewport.visible*.34 || position.y>viewport.visible*.66))centerVisible(last,map.getZoom());
                 }
-                var fresh=time-priorTime<=5000 && Date.now()-lastUpdate<=5500;
+            var fresh=time-priorTime<=5000 && Date.now()-lastUpdate<=5500;
                 var dot=endPin.getElement();if(dot)dot.classList.toggle("stale",!fresh);
                 setLayer(false);
                 if(!fresh)routeError="显示最近一次定位";
@@ -544,6 +869,8 @@
             if(hostActive && !document.hidden)timer=setTimeout(refresh,1800);
         },function(){fetching=false;routeError="暂时无法读取轨迹，正在重试";showMessage();if(hostActive && !document.hidden)timer=setTimeout(refresh,3500);});
     }
+    loadTerrain();
+    loadTerrainCoverage();
     loadPacks(function() {
         applyPreference();packsReady=true;
         if(mode==="area") {
@@ -553,15 +880,28 @@
             bounds.extend([b[1],b[0]]);bounds.extend([b[3],b[2]<b[0]?b[2]+360:b[2]]);
             updateFitAvailable();
             last=[b[1],b[0]];
-            selector.value="pack-"+p.id;selector.hidden=true;fit();setLayer(false);
+            fit();setLayer(false);
             map.setMaxBounds(bounds.pad(.18));
-            map.setZoom(Math.min(p.max,map.getZoom()+.75),{animate:false});
+            if(query.get("coursePreview")!=="true")
+                map.setZoom(Math.min(p.max,map.getZoom()+.75),{animate:false});
+        } else if(mode==="draw") {
+            var startPack=packForKey(policy?"pack-"+region:preference) || packs[0];
+            if(query.has("lat") && query.has("lon"))
+                drawOrigin={point:[Number(query.get("lat")),Number(query.get("lon"))],zoom:16};
+            else if(startPack)
+                drawOrigin={point:packBounds(startPack,map.getCenter().lng).getCenter(),zoom:Math.min(15,startPack.max)};
+            else drawOrigin={point:[30,110],zoom:4};
+            if(!userMoved)centerVisible(drawOrigin.point,drawOrigin.zoom);
+            updateFitAvailable();
+            pendingInitialFit=false;
+            setLayer(false);
         } else if(live) {
-            var initialPack=selector.value==="offline"?autoPack():packForKey(selector.value);
+            var initialPack=priority==="offline" && packForKey("pack-"+region);
             if(initialPack && !userMoved)map.setView(packBounds(initialPack,map.getCenter().lng).getCenter(),
                 Math.max(initialPack.min,Math.min(13,initialPack.max)),{animate:false});
             setLayer(false);liveReady=true;refresh();
             document.addEventListener("visibilitychange",function(){if(!document.hidden && hostActive) refresh(); else clearTimeout(timer);});
-        } else loadRoute();
+        } else if(terrainLibrary || mode==="terrain-select")setLayer(false);
+        else loadRoute();
     });
 })();

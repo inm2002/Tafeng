@@ -9,6 +9,7 @@ internal fun replayPauses(ride:Ride,events:List<RideEvent>):List<ReplayPause> = 
             stop?.let { if(event.timeMs>it.timeMs) add(ReplayPause(it.timeMs,event.timeMs,it.reason=="auto")) }
             stop=null
         } else if(stop==null && event.timeMs>=ride.startMs && event.reason!="interrupted" && event.reason!="finish") stop=event
+        else if(stop?.reason=="auto" && event.reason in setOf("manual","interrupted")) stop=stop.copy(reason=event.reason)
     }
     stop?.let {add(ReplayPause(it.timeMs,null,it.reason=="auto"))}
 }
