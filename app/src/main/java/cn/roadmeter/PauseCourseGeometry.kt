@@ -29,46 +29,48 @@ internal fun derivedStoredCourse(context: Context, course: BikeCourse): BikeCour
 internal fun deriveRecordedGeometry(
     name: String, samples: List<Sample>, pauses: List<ReplayPause>,
     roads: PauseRoadLookup = { _, _, _ -> PauseRoadMatch.Unavailable }
+): BikeCourse = courseFromRuns(name, recordedRuns(samples), pauses, roads)
+
+/** The 1.1.1 exporter attempted only automatic stops, without the near-restart shortcut. */
+internal fun courseFromRuns(
+    name: String, runs: List<RecordedRun>, pauses: List<ReplayPause>, roads: PauseRoadLookup,
+    legacyExport: Boolean = false
 ): BikeCourse {
-    val runs = recordedRuns(samples)
-    val joins = recordedAutoPauseJoins(runs, pauses).filterKeys { i ->
-        plausibleStop(runs[i-1].last, runs[i].first)
+    val nearby = mutableSetOf<Int>()
+    val joins = recordedPauseJoins(runs, pauses) { i, pause ->
+        val left = runs[i-1]
+        val right = runs[i]
+        val gap = pauseDistance(left.points.last(), right.points.first())
+        if (!plausibleStop(left.last, right.first, gap)) return@recordedPauseJoins false
+        if (!legacyExport && nearRestart(pause, left.last, right.first, gap)) nearby.add(i)
+        // Only automatic pauses can use the longer road-matching fallback.
+        pause.automatic || i in nearby
     }
-    val accuracy = joins.keys.associateWith { i ->
-        listOfNotNull(runs[i - 1].last.horizontalAccuracyM, runs[i].first.horizontalAccuracyM)
-            .filter { it.isFinite() && it > 0 }.maxOrNull()
-    }
-    return joinCoursePauses(BikeCourse(name, runs.map { it.points }), joins, accuracy, roads)
+    val accuracy = joins.keys.associateWith { pauseAccuracy(runs, it) }
+    return joinCoursePauses(BikeCourse(name, runs.map { it.points }), joins, accuracy, roads, nearby)
 }
 
-private fun plausibleStop(left: Sample, right: Sample): Boolean {
-    fun reliable(sample: Sample): Boolean {
-        val age = sample.fixObservedMs?.let { sample.timeMs - it }
-        val accuracy = sample.horizontalAccuracyM
-        return (age == null || age in -1000L..5000L) &&
-            (accuracy == null || accuracy.isFinite() && accuracy > 0 && accuracy <= 35)
+private fun pauseAccuracy(runs: List<RecordedRun>, i: Int) =
+    listOfNotNull(runs[i - 1].last.horizontalAccuracyM, runs[i].first.horizontalAccuracyM)
+        .filter { it.isFinite() && it > 0 }.maxOrNull()
+
+/** Only called after an exact GPX comparison. Keep every previously exported road vertex.
+ * Automatic joins may have reduced the number of boundaries, but cannot reorder them. */
+internal fun repairManualStops(course: BikeCourse, runs: List<RecordedRun>, pauses: List<ReplayPause>,
+                               roads: PauseRoadLookup): BikeCourse? {
+    val manual = recordedPauseJoins(runs, pauses) { i, pause ->
+        pause.reason == "manual" && shouldLinkPause(runs[i - 1].last, runs[i].first, pauses)
     }
-    if (!reliable(left) || !reliable(right)) return false
-    val interval = ((right.fixObservedMs ?: right.timeMs) - (left.fixObservedMs ?: left.timeMs)) / 1000.0
-    if (interval <= 0) return false
-    // recordedRuns only supplies valid coordinate pairs here.
-    val gap = pauseDistance(RoutePoint(left.lat!!,left.lon!!), RoutePoint(right.lat!!,right.lon!!))
-    val error = maxOf(left.horizontalAccuracyM ?: 8.0, right.horizontalAccuracyM ?: 8.0).coerceAtMost(16.0)
-    if (gap > 12.0 * interval + error || interval > 600 && gap > minOf(16.0, error + 4)) return false
-    val odometer = right.distanceM - left.distanceM
-    if (!odometer.isFinite() || odometer < -3 || odometer > gap * 1.9 + 15) return false
-    // Across short stops pressure provides an independent veto for a lift or a change of deck.
-    val p = left.pressureHpa
-    val q = right.pressureHpa
-    if (interval < 600 && p != null && q != null && p in 300.0..1100.0 && q in 300.0..1100.0) {
-        val rise = abs(8434.5 * ln(p/q))
-        if (rise > maxOf(12.0, gap * .45 + 6) + interval / 60) return false
-    }
-    return true
+    if (manual.size != course.segments.size - 1) return null
+    val indices = manual.keys.sorted()
+    val joins = (1 until course.segments.size).associateWith { manual.getValue(indices[it - 1]) }
+    val accuracy = joins.keys.associateWith { pauseAccuracy(runs, indices[it - 1]) }
+    return joinCoursePauses(course, joins, accuracy, roads, joins.keys).takeIf { it.segments.size == 1 }
 }
 
 private fun joinCoursePauses(
-    course: BikeCourse, joins: Map<Int, Long>, accuracy: Map<Int, Double?>, roads: PauseRoadLookup
+    course: BikeCourse, joins: Map<Int, Long>, accuracy: Map<Int, Double?>, roads: PauseRoadLookup,
+    nearby: Set<Int> = emptySet()
 ): BikeCourse {
     if (joins.isEmpty()) return course.copy(pauseJoins = emptyMap())
     val visits by lazy { PauseVisitIndex(course.segments) }
@@ -77,12 +79,12 @@ private fun joinCoursePauses(
     for ((index, line) in course.segments.withIndex()) {
         val duration = joins[index]
         val previous = course.segments.getOrNull(index - 1)
-        val bridge = if (index in stationary) emptyList() else if (duration != null && duration in 1..3_600_000 && previous != null &&
+        val bridge = if (index in stationary) emptyList() else if (duration != null && (duration in 1..3_600_000 || index in nearby) && previous != null &&
             previous.size >= 2 && line.size >= 2 && (accuracy[index] ?: 0.0) <= 35) {
             val approach = pauseContext(previous.asReversed()).asReversed()
             val departure = pauseContext(line)
             val gap = PauseGap(approach, departure)
-            gap.bridge(accuracy[index], roads) { visits.find(index, gap) }
+            gap.bridge(accuracy[index], roads, index in nearby) { visits.find(index, gap) }
         } else null
         if (bridge == null) {
             sections.add(line.toMutableList())
@@ -177,7 +179,7 @@ internal class PauseGap(val before: List<RoutePoint>, val after: List<RoutePoint
     val approach by lazy { direction(before.asReversed(), true) }
     val departure by lazy { direction(after, false) }
 
-    fun bridge(accuracy: Double?, roads: PauseRoadLookup, otherVisit: () -> PauseRoadMatch): List<RoutePoint>? {
+    fun bridge(accuracy: Double?, roads: PauseRoadLookup, nearby: Boolean, otherVisit: () -> PauseRoadMatch): List<RoutePoint>? {
         if (distance > 120 || abs(lonScale) < 1.0) return null
         val radius = ((accuracy ?: 9.0) + 7).coerceIn(8.0, 30.0)
         val road = roads(before, after, radius)
@@ -186,6 +188,9 @@ internal class PauseGap(val before: List<RoutePoint>, val after: List<RoutePoint
             if (middle == null || roads !is PauseBridgeValidator) return middle
             return middle.takeIf { roads.permitsBridge(listOf(start) + it + end, recordedPass) }
         }
+        // A restart within GNSS error does not need an inferred detour or a minimum
+        // length of approach. Keep explicit barrier and disconnected-road vetoes.
+        if (nearby && distance <= sameStopRadiusM && road !== PauseRoadMatch.NeedsRecordedPass) return checked(emptyList())
         if (road is PauseRoadMatch.Found) {
             // On a longer gap a second, incompatible route between the same approaches
             // is evidence that even a geometrically good map match is not unique.

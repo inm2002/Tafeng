@@ -29,8 +29,12 @@ internal data class BikeCourse(val name: String, val segments: List<List<RoutePo
     } }
 }
 
-internal data class CourseEntry(val id: String, val name: String, val distanceM: Double, val category: String = "",
-                               val legacyGeometry:Boolean=false)
+internal data class CourseEntry @JvmOverloads constructor(
+    val id: String, val name: String, val distanceM: Double, val category: String = "",
+    val legacyGeometry: Boolean = false, val mayUseRecordedSource: Boolean = legacyGeometry
+)
+
+internal data class CourseListing(val entries: List<CourseEntry>, val incomplete: Boolean)
 
 private const val maxCourseBytes = 16 * 1024 * 1024
 private const val maxCoursePoints = 100_000
@@ -283,17 +287,29 @@ internal class CourseLibrary(appFilesDir: File, private val terrainDir:File?) {
     constructor(appFilesDir:File):this(appFilesDir,null)
     constructor(context: Context) : this(context.applicationContext.filesDir,TerrainElevationStore.directory(context))
     private val directory = File(appFilesDir, "course-library-v1")
-    private data class Opened(val id:String,val revision:Long,val segment:Boolean,val course:BikeCourse)
+    private data class Opened(val entry:CourseEntry,val revision:Long,val segment:Boolean,val course:BikeCourse)
+    private data class Stored(val format: Int, val originalName: String, val course: BikeCourse)
     @Volatile private var opened:Opened?=null
     private val lengths=java.util.concurrent.ConcurrentHashMap<Pair<String,Boolean>,Pair<Long,Double>>()
     internal fun <T> withStableEntries(action: () -> T): T = synchronized(publishLock, action)
 
-    fun list(): List<CourseEntry> = directory.listFiles()?.mapNotNull { file ->
-        if (!file.isFile || file.extension != "course" || !validId.matches(file.nameWithoutExtension)) return@mapNotNull null
-        try {
-            DataInputStream(file.inputStream()).use { readHeader(it, file.nameWithoutExtension) }
-        } catch (_: IOException) { null }
-    }?.sortedWith(compareBy<CourseEntry> { it.name }.thenBy { it.id }).orEmpty()
+    fun list(): List<CourseEntry> = listing().entries
+
+    /** An uninitialized library is empty. A broken entry must not hide other readable courses. */
+    fun listing(): CourseListing {
+        val files = directory.listFiles() ?: return CourseListing(emptyList(), directory.exists())
+        var incomplete = false
+        val entries = files.mapNotNull { file ->
+            if (!file.isFile || file.extension != "course" || !validId.matches(file.nameWithoutExtension)) return@mapNotNull null
+            try {
+                DataInputStream(file.inputStream()).use { readHeader(it, file.nameWithoutExtension) }
+            } catch (_: IOException) {
+                incomplete = true
+                null
+            }
+        }.sortedWith(compareBy<CourseEntry> { it.name }.thenBy { it.id })
+        return CourseListing(entries, incomplete)
+    }
 
     fun get(id: String): CourseEntry? {
         if (!validId.matches(id)) return null
@@ -302,24 +318,39 @@ internal class CourseLibrary(appFilesDir: File, private val terrainDir:File?) {
         } catch (_: FileNotFoundException) { null }
     }
 
-    fun load(id: String): BikeCourse? = readCourse(id)?.second
+    fun load(id: String): BikeCourse? = readCourse(id)?.course
 
     /** Resolve older routes on demand; library thumbnails and saved race results keep their original geometry. */
-    fun loadForNavigation(context:Context,id:String,segment:Boolean=false):BikeCourse? {
+    fun loadForNavigation(context:Context,id:String,segment:Boolean=false):BikeCourse? =
+        resolveForNavigation(id, segment, OfflineMaps.get(context).catalogRevision.value,
+            derive = { derivedStoredCourse(context, it) },
+            lookup = { course, original -> legacyCourseGeometry(context, course, original) })
+
+    internal fun resolveForNavigation(id: String, segment: Boolean, revision: Long,
+                                     derive: (BikeCourse) -> BikeCourse,
+                                     lookup: (BikeCourse, String?) -> BikeCourse): BikeCourse? {
         val entry=get(id) ?: return null
-        val revision=OfflineMaps.get(context).catalogRevision.value
-        opened?.takeIf {it.id==id && it.segment==segment && it.revision==revision && it.course.name==entry.name}?.let {return it.course}
-        val (format,raw)=readCourse(id) ?: return null
+        opened?.takeIf {it.entry==entry && it.segment==segment && it.revision==revision}?.let {return it.course}
+        val (format, originalName, raw)=readCourse(id) ?: return null
+        // TFC3 also contains imported GPX and personal segments. Never reinterpret a timed
+        // segment or an explicitly marked route using manual breaks from a saved activity.
+        val needsSource = !segment && when (format) {
+            originalHeader, editableHeader -> raw.segments.size > 1 && raw.cues.isEmpty()
+            historyHeader -> raw.canRecoverManualStops()
+            else -> false
+        }
         val course=when {
             raw.segments.size<2->raw
-            segment && format!=currentHeader->legacySegmentGeometry(raw) {derivedStoredCourse(context,it)}
+            segment && entry.legacyGeometry -> legacySegmentGeometry(raw, derive)
             segment->raw
-            format!=currentHeader->legacyCourseGeometry(context,raw)
-            else->derivedStoredCourse(context,raw)
+            needsSource -> lookup(raw, originalName.takeIf { format == historyHeader })
+            else->derive(raw)
         }
-        val distance=course.distanceM
-        if(entry.legacyGeometry)lengths[entry.id to segment]=revision to distance
-        opened=Opened(id,revision,segment,course)
+        // A source ride may be removed or a second exact match added independently of map updates.
+        if (!needsSource) {
+            if(entry.legacyGeometry)lengths[entry.id to segment]=revision to course.distanceM
+            opened=Opened(entry,revision,segment,course)
+        }
         return course
     }
 
@@ -330,19 +361,34 @@ internal class CourseLibrary(appFilesDir: File, private val terrainDir:File?) {
             ?: loadForNavigation(context,entry.id,segment)?.distanceM
     }
 
-    private fun readCourse(id: String): Pair<Int,BikeCourse>? {
+    private fun readCourse(id: String): Stored? {
         if (!validId.matches(id)) return null
         return try {
             DataInputStream(File(directory, "$id.course").inputStream().buffered()).use {
                 val format=it.readInt()
                 val entry = readHeader(it, id,format)
-                format to CourseGpx.read(it, entry.name).copy(name = entry.name)
+                val gpx = CourseGpx.read(it, entry.name)
+                Stored(format, gpx.name, gpx.copy(name = entry.name))
             }
         } catch (_: FileNotFoundException) { null }
     }
 
-    fun save(course: BikeCourse): CourseEntry {
+    fun save(course: BikeCourse): CourseEntry = save(course, "", false)
+
+    fun saveReversed(source: CourseEntry, course: BikeCourse, name: String, category: String): CourseEntry {
+        val title = name.trim()
+        val label = category.trim()
+        validateDetails(title, label)
+        require(title != source.name) { "请为反向路书起一个不同的名字。" }
+        return save(course.reversedRoute(title), label, true)
+    }
+
+    private fun save(course: BikeCourse, category: String, newCopy: Boolean): CourseEntry {
         require(course.name.isNotBlank() && course.name.length <= maxNameLength) { "请使用 1 至 256 个字符为路书命名。" }
+        fun duplicate(entry: CourseEntry): CourseEntry {
+            require(!newCopy) { "这份路书已存在，请换个名称。" }
+            return entry
+        }
         val distance = course.distanceM
         require(distance.isFinite() && distance > 0) { "路线长度无效，请检查是否包含两个不同的位置。" }
         if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) throw IOException("暂时无法打开路书库。")
@@ -354,24 +400,25 @@ internal class CourseLibrary(appFilesDir: File, private val terrainDir:File?) {
                 out.writeInt(currentHeader)
                 out.writeUTF(course.name)
                 out.writeDouble(distance)
-                out.writeUTF("")
+                out.writeUTF(category)
                 CourseGpx.write(course, DigestOutputStream(out, digest))
                 out.flush()
                 file.fd.sync()
             }
             val hash = digest.digest()
             val id = contentId(hash)
-            val entry = CourseEntry(id, course.name, distance)
+            val entry = CourseEntry(id, course.name, distance, category)
             val destination = File(directory, "$id.course")
             synchronized(publishLock) {
-                get(id)?.let { return it }
+                get(id)?.let { return duplicate(it) }
                 for (candidate in list()) {
+                    if (newCopy && candidate.name == course.name && candidate.category == category) return duplicate(candidate)
                     if (candidate.distanceM != distance) continue
                     try {
                         // Older random IDs cannot be looked up by the original content hash.
-                        if (candidate.id[14] == '4' && originalDigestMatches(candidate.id, hash)) return candidate
+                        if (candidate.id[14] == '4' && originalDigestMatches(candidate.id, hash)) return duplicate(candidate)
                         // A rider can export the renamed copy and later import it again.
-                        if (candidate.name == course.name && load(candidate.id) == course) return candidate
+                        if (candidate.name == course.name && load(candidate.id) == course) return duplicate(candidate)
                     } catch (_: IOException) {
                         // An unreadable entry must not prevent importing another route.
                     }
@@ -394,15 +441,19 @@ internal class CourseLibrary(appFilesDir: File, private val terrainDir:File?) {
             MessageDigest.isEqual(hash, prior.digest())
         }
 
-    fun updateDetails(id: String, name: String, category: String): CourseEntry = synchronized(publishLock) {
-        val title = name.trim()
-        val label = category.trim()
+    private fun validateDetails(title: String, label: String) {
         require(title.length in 1..maxNameLength) { "名称须为 1 至 256 个字符。" }
         require(label.length <= 40) { "分类名称最多 40 个字符。" }
         require(listOf(title, label).all { text -> text.codePoints().allMatch {
             !Character.isISOControl(it) && it != 0x2028 && it != 0x2029 &&
                 (it in 0x20..0xd7ff || it in 0xe000..0xfffd || it in 0x10000..0x10ffff)
         } }) { "名称和分类须为单行文字。" }
+    }
+
+    fun updateDetails(id: String, name: String, category: String): CourseEntry = synchronized(publishLock) {
+        val title = name.trim()
+        val label = category.trim()
+        validateDetails(title, label)
         val old = get(id) ?: throw IOException("这条路线已移除。")
         val entry = old.copy(name = title, category = label)
         if (old == entry) return@synchronized old
@@ -414,7 +465,7 @@ internal class CourseLibrary(appFilesDir: File, private val terrainDir:File?) {
                 readHeader(input, id,format)
                 FileOutputStream(pending).use { file ->
                     val out = DataOutputStream(file.buffered())
-                    out.writeInt(if(format==currentHeader)currentHeader else editableHeader)
+                    out.writeInt(if(format==originalHeader)editableHeader else format)
                     out.writeUTF(entry.name)
                     out.writeDouble(entry.distanceM)
                     out.writeUTF(entry.category)
@@ -436,19 +487,20 @@ internal class CourseLibrary(appFilesDir: File, private val terrainDir:File?) {
     }
 
     private fun readHeader(input: DataInputStream, id: String,format:Int=input.readInt()): CourseEntry {
-        if (format != originalHeader && format != editableHeader && format != currentHeader) throw IOException("此路书记录无法读取。")
+        if (format !in originalHeader..currentHeader) throw IOException("此路书记录无法读取。")
         val name = input.readUTF()
         val distance = input.readDouble()
         if (name.isBlank() || !distance.isFinite() || distance <= 0) throw IOException("此路书记录无法读取。")
         val category = if (format != originalHeader) input.readUTF() else ""
-        return CourseEntry(id, name, distance, category,format!=currentHeader)
+        return CourseEntry(id, name, distance, category, format < historyHeader, format < currentHeader)
     }
 
     companion object {
         private val publishLock = Any()
         private const val originalHeader = 0x54464331 // TFC1
         private const val editableHeader = 0x54464332 // TFC2
-        private const val currentHeader = 0x54464333 // TFC3: newly saved geometry, no legacy source lookup
+        private const val historyHeader = 0x54464333 // TFC3: 1.1.1 omitted manual pauses from saved GPX
+        private const val currentHeader = 0x54464334 // TFC4: stored breaks are authoritative
         private val validId = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
         private fun contentId(digest: ByteArray): String {
             val bytes = digest.copyOf(16)

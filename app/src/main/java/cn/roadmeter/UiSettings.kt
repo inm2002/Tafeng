@@ -10,6 +10,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -17,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -26,10 +30,21 @@ import androidx.compose.ui.unit.sp
 internal enum class SettingsArea(val title:String) {
     Layout("码表布局"),
     Ftp("功能阈值功率"),
-    Ride("屏幕与显示"),
+    Ride("显示主题"),
+    Library("声音库"),
+    Weather("天气数据源"),
     Voice("语音播报"),
     Navigation("导航与赛段弹窗"),
     About("关于踏风")
+}
+
+internal val SettingsArea.isDialog get() = this == SettingsArea.Ride
+
+// On hardware keyboards, clearing focus on key-down can send the key-up to the Back button.
+internal fun Modifier.onSettingsEnter(action:()->Unit) = onPreviewKeyEvent { event ->
+    if(event.key!=Key.Enter && event.key!=Key.NumPadEnter) return@onPreviewKeyEvent false
+    if(event.type==KeyEventType.KeyUp) action()
+    true
 }
 
 @Composable internal fun Settings(p:SharedPreferences,current:SettingsArea?,changeArea:(SettingsArea?)->Unit,onMaps:()->Unit,onCourses:()->Unit,onProfile:()->Unit,
@@ -38,26 +53,28 @@ internal enum class SettingsArea(val title:String) {
     BackHandler(enabled = current != null) { changeArea(null) }
     Box(Modifier.fillMaxSize().pageEntrance(current, if (current == null) 0 else 1)) {
         when {
-            current == null || current == SettingsArea.Ftp -> pageStates.SaveableStateProvider("index") {
+            current == null || current.isDialog -> pageStates.SaveableStateProvider("index") {
                 SettingsIndex(p, onProfile, onMaps, onCourses, onDiagnostics,
-                    onBattery, onCapabilities, debugEnabled) { changeArea(it) }
+                    onBattery, onCapabilities, onFocus, debugEnabled) { changeArea(it) }
             }
+            current == SettingsArea.Ftp -> FtpEditor(p,fromPreparation=false) {changeArea(null)}
+            current == SettingsArea.Library -> VoiceSettings(p,libraryOnlyBack={changeArea(null)})
+            current == SettingsArea.Weather -> WeatherSettingsScreen {changeArea(null)}
             current == SettingsArea.Layout -> DashboardLayoutEditor(p,onSaved={changeArea(null)},close={changeArea(null)})
             current == SettingsArea.About -> AboutScreen { changeArea(null) }
             else -> key(current) {
                 SettingsFrame(current.title, { changeArea(null) }) {
                     Page {
                         when(current) {
-                            SettingsArea.Ride -> RideDisplaySettings(p,onFocus)
                             SettingsArea.Voice -> VoiceSettings(p)
                             SettingsArea.Navigation -> NavigationDisplaySettings(p)
-                            SettingsArea.Layout, SettingsArea.Ftp, SettingsArea.About -> Unit
+                            else -> Unit
                         }
                     }
                 }
             }
         }
-        if (current==SettingsArea.Ftp) FtpEditor(p) { changeArea(null) }
+        if (current==SettingsArea.Ride) ThemePicker(p) {changeArea(null)}
     }
 }
 
@@ -96,29 +113,31 @@ internal enum class SettingsArea(val title:String) {
     Row(Modifier.fillMaxWidth().background(rc.surface).heightIn(min=56.dp)
         .padding(start=4.dp,end=16.dp),verticalAlignment=Alignment.CenterVertically) {
         IconButton(onClick=back) {RoadSymbol(RoadIcon.ChevronLeft,contentDescription="返回")}
-        Text(title,Modifier.weight(1f),color=rc.ink,fontSize=21.sp,fontWeight=FontWeight.SemiBold)
+        Text(title,Modifier.weight(1f),color=rc.ink,fontSize=21.sp,fontWeight=FontWeight.SemiBold,
+            maxLines=2,overflow=TextOverflow.Ellipsis)
         action?.invoke()
     }
     HorizontalDivider(color=rc.line)
 }
 
-@Composable private fun RideDisplaySettings(p:SharedPreferences,onFocus:()->Unit) {
-    var keep by remember {mutableStateOf(p.getBoolean("keepScreen",true))}
-    var theme by remember {mutableStateOf(p.getString("theme","system"))}
-    Panel {
-        Text("显示主题",color=rc.ink,fontWeight=FontWeight.SemiBold)
-        val keys=listOf("system","light","dark")
-        Choices(listOf("跟随系统","日间","夜间"),keys.indexOf(theme),{
-            theme=keys[it];p.edit().putString("theme",theme).apply()
-        })
-    }
-    Panel {
-        Toggle("屏幕常亮","骑行时保持亮屏，手动锁屏后继续记录",keep) {
-            keep=it;p.edit().putBoolean("keepScreen",it).apply()
+internal val themeNames=linkedMapOf("system" to "跟随系统","light" to "日间","dark" to "夜间")
+
+@Composable private fun ThemePicker(p:SharedPreferences,close:()->Unit) {
+    val selected=p.getString("theme","system")
+    AlertDialog(onDismissRequest=close, title={Text("显示主题")}, text={
+        Column(Modifier.selectableGroup()) {
+            themeNames.forEach { (key,label) ->
+                val active=selected==key
+                Row(Modifier.fillMaxWidth().heightIn(min=52.dp).selectable(selected=active,role=Role.RadioButton) {
+                    if(!active)p.edit().putString("theme",key).apply()
+                    close()
+                },verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                    RadioButton(selected=active,onClick=null)
+                    Text(label,color=rc.ink,fontSize=16.sp)
+                }
+            }
         }
-        HorizontalDivider(color=rc.line)
-        SettingLink("骑行免打扰","查看码表时减少通知打扰",onFocus)
-    }
+    },confirmButton={TextButton(onClick=close){Text("取消")}})
 }
 
 @Composable internal fun SettingLink(title:String,summary:String,open:()->Unit,icon:RoadIcon?=null,compact:Boolean=false) {
@@ -141,7 +160,7 @@ internal enum class SettingsArea(val title:String) {
         verticalAlignment=Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end=12.dp)) {
             Text(title,color=rc.ink,fontWeight=FontWeight.SemiBold,fontSize=16.sp)
-            Label(desc)
+            if (desc.isNotBlank()) Label(desc)
         }
         RoadSwitch(checked=on,onCheckedChange=null)
     }

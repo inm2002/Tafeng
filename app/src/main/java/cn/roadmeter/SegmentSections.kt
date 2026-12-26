@@ -19,25 +19,23 @@ internal fun recordedSegmentCourse(name: String, samples: List<Sample>, pauses: 
     return marked.copy(pauseJoins = marked.pauseJoins.filterKeys { marked.validPauseJoin(it) != null })
 }
 
-internal fun recordedAutoPauseJoins(runs: List<RecordedRun>, pauses: List<ReplayPause>): Map<Int, Long> {
-    val joins = mutableMapOf<Int, Long>()
-    for (i in 1 until runs.size) {
-        val left = runs[i - 1].last
-        val right = runs[i].first
-        if (!runs[i].cleanStart || left.segment == right.segment || left.timeMs >= right.timeMs) continue
-        if (left.speedKmh?.let { it !in 0.0..5.0 } == true) continue
-        val at = pauses.binarySearchBy(left.timeMs) { it.startMs }
-        val index = if (at >= 0) at else -at - 1
-        val pause = pauses.getOrNull(index) ?: continue
-        val resumed = pause.resumeMs ?: continue
-        if (!pause.automatic || pause.startMs - left.timeMs !in 0L..5000L || right.timeMs - resumed !in 0L..5000L) continue
-        if (pauses.getOrNull(index + 1)?.startMs?.let { it <= right.timeMs } == true) continue
-        joins[i] = resumed - pause.startMs
-    }
-    return joins
+private fun recordedAutoPauseJoins(runs: List<RecordedRun>, pauses: List<ReplayPause>) =
+    recordedPauseJoins(runs, pauses) { _, pause -> pause.automatic }
+
+internal fun BikeCourse.segmentSections(): List<BikeCourse> = sections(null)
+
+/** Assign cues against the original course. Looking up a cue on each nearby section
+ * separately would copy it onto parallel roads. Ordinary segment checks need no cue index. */
+internal fun BikeCourse.trimSections(): List<BikeCourse> {
+    if (cues.isEmpty()) return segmentSections()
+    val owners = IntArray(segments.size) { -1 }
+    val groups = sections(owners)
+    if (groups.size <= 1) return groups.map { it.copy(cues = cues) }
+    val assigned = placedCourseCues(this).groupBy({ owners[it.segment] }, { it.cue })
+    return groups.mapIndexed { i, group -> group.copy(cues = assigned[i].orEmpty()) }
 }
 
-internal fun BikeCourse.segmentSections(): List<BikeCourse> {
+private fun BikeCourse.sections(owners: IntArray?): List<BikeCourse> {
     val result = mutableListOf<BikeCourse>()
     var start = 0
     while (start < segments.size) {
@@ -49,13 +47,33 @@ internal fun BikeCourse.segmentSections(): List<BikeCourse> {
             joins[end - start] = duration
             end++
         }
+        owners?.fill(result.size, start, end)
         result.add(BikeCourse(name, segments.subList(start, end), pauseJoins = joins))
         start = end
     }
     return result
 }
 
-/** Slider coordinates are fractional indices, so sparse GPX edges can be clipped precisely. */
+/** Count only measured edges. Raw tracks break at every gap, validated pause joins stay together. */
+internal fun reachesSegmentMinimum(route: List<List<RoutePoint>>, joined: Boolean = false): Boolean {
+    var meters = 0.0
+    for (line in route) {
+        if (!joined) meters = 0.0
+        for (i in 1 until line.size) {
+            val a = line[i - 1]
+            val b = line[i]
+            meters += 1000 * weatherDistanceKm(a.lat, a.gpsLongitude(), b.lat, b.gpsLongitude())
+            if (reachesMinimumSegmentDistance(meters)) return true
+        }
+    }
+    return false
+}
+
+internal fun initialSegmentSection(lines:List<BikeCourse>)=lines.indexOfFirst {
+    reachesSegmentMinimum(it.segments, joined=true)
+}.coerceAtLeast(0)
+
+/** Map coordinates are fractional indices. A pause has two indices at one measured distance. */
 internal class SegmentSlice(private val points: List<RoutePoint>, boundaries: Set<Int> = emptySet()) {
     private val meters = DoubleArray(points.size)
     init {
@@ -67,19 +85,34 @@ internal class SegmentSlice(private val points: List<RoutePoint>, boundaries: Se
         }
     }
     val length get() = meters.lastOrNull() ?: 0.0
-    fun position(fraction: Float, end: Boolean = false): Double {
-        if (points.size < 2 || fraction <= 0f) return 0.0
-        if (fraction >= 1f) return points.lastIndex.toDouble()
-        val target = length * fraction
+    fun metersAt(position: Double): Double {
+        if (points.size < 2 || position.isNaN() || position <= 0.0) return 0.0
+        if (position >= points.lastIndex) return length
+        val i = position.toInt()
+        return meters[i] + (position - i) * (meters[i + 1] - meters[i])
+    }
+
+    fun position(fraction: Float, end: Boolean = false): Double = positionAt(length * fraction, end)
+
+    fun positionAt(meters: Double, end: Boolean = false): Double {
+        if (points.size < 2 || meters.isNaN() || meters <= 0.0) return 0.0
+        if (meters >= length) return points.lastIndex.toDouble()
+        return locate(meters, end)
+    }
+
+    private fun locate(target: Double, end: Boolean): Double {
         val at = meters.binarySearch(target)
-        if (at >= 0) {
-            var i = at
-            if (end) while (i > 0 && meters[i-1] == target) i--
-            else while (i < meters.lastIndex && meters[i+1] == target) i++
-            return i.toDouble()
-        }
         val hi = -at - 1
-        return hi - 1 + (target - meters[hi - 1]) / (meters[hi] - meters[hi - 1])
+        // Avoid a microscopic stub when a typed metre value differs from a pause gate by rounding.
+        var i = when {
+            at >= 0 -> at
+            target - meters[hi - 1] < 1e-6 -> hi - 1
+            meters[hi] - target < 1e-6 -> hi
+            else -> return hi - 1 + (target - meters[hi - 1]) / (meters[hi] - meters[hi - 1])
+        }
+        if (end) while (i > 0 && meters[i-1] == meters[i]) i--
+        else while (i < meters.lastIndex && meters[i+1] == meters[i]) i++
+        return i.toDouble()
     }
     private fun point(index: Double): RoutePoint {
         val i = index.toInt()
@@ -113,5 +146,22 @@ internal class SegmentSelection(private val group: BikeCourse) {
             }
         }
         return BikeCourse(name, lines, pauseJoins = pauses)
+    }
+
+    fun selectedCourse(name: String, from: Double, to: Double): BikeCourse {
+        val result = selected(name, from, to)
+        if (result.segments.isEmpty() || group.cues.isEmpty()) return result
+        val startM = slice.metersAt(from)
+        val endM = slice.metersAt(to)
+        val cues = placedCourseCues(group).mapNotNull { match ->
+            val line = match.segment
+            // The two pause endpoints share a distance. Also require a selected edge on this line.
+            // Use navigation's 2 cm matching tolerance for projections at the cut itself.
+            match.cue.takeIf {
+                offsets[line] < to && offsets[line+1] - 1 > from &&
+                    match.distanceM >= startM - .02 && match.distanceM <= endM + .02
+            }
+        }
+        return result.copy(cues = cues)
     }
 }

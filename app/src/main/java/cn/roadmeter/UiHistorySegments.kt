@@ -185,61 +185,12 @@ internal data class HistorySegments(val attempts: List<SegmentResult>, val phase
 /** A matched attempt owns its timestamps, including the finish sample. Charts start at the attempt origin. */
 internal fun segmentReview(parent: TrainingReview, result: SegmentResult,
     distances: HistoryDistanceTrace = HistoryDistanceTrace(parent.samples, parent.pauses)): TrainingReview {
-    val span = (result.end - result.start).coerceAtLeast(0)
-    val samples = parent.samples
-    val startHit = samples.binarySearchBy(result.start) { it.timeMs }
-    val startIndex = if (startHit >= 0) startHit else -startHit - 1
-    val endHit = samples.binarySearchBy(result.end) { it.timeMs }
-    val after = if (endHit >= 0) endHit + 1 else -endHit - 1
-    val points = samples.subList(startIndex, after.coerceAtLeast(startIndex))
-    val baseDistance = distances.metersAt(result.start)
-    val first = points.firstOrNull()
-    val clockOffset = first?.let { it.elapsedSec - (it.timeMs - result.start) / 1000 } ?: 0L
-    val scoped = points.mapIndexed { index, sample ->
-        sample.copy(distanceM = (distances.metersAtIndex(startIndex + index) - baseDistance).coerceAtLeast(0.0),
-            elapsedSec = sample.elapsedSec - clockOffset)
-    }
-    val pauses = parent.pauses.mapNotNull { pause ->
-        val start = maxOf(result.start, pause.startMs)
-        val end = minOf(result.end, pause.resumeMs ?: result.end)
-        if (end > start) ReplayPause(start, end, pause.automatic) else null
-    }
-    val activeMs = minOf(result.ridingMs,(span - pauses.sumOf { (it.resumeMs ?: result.end) - it.startMs })).coerceIn(0,span)
-    val power = scoped.mapNotNull { it.power }
-    val heart = scoped.mapNotNull { it.hr?.takeIf { value -> value > 0 } }
-    val ascent = segmentRecordedAscent(scoped)
-    val ride = Ride(parent.ride.id, result.start, result.end, span / 1000, activeMs / 1000,
-        distances.between(result.start,result.end) ?: 0.0, ascent ?: 0.0,
-        power.average().takeIf { it.isFinite() }, power.maxOrNull(),
-        heart.average().takeIf { it.isFinite() }, heart.maxOrNull(), scoped.mapNotNull { it.speedKmh }.maxOrNull(), parent.ride.status,
-        exactActiveMs = activeMs, isSimulated = parent.ride.isSimulated, title = result.name, ftpAtStart = parent.ride.ftpAtStart, hasClimbData = ascent != null)
-    return trainingReview(ride, scoped, emptyList(), parent.ftp, parent.physicsProfile).copy(pauses = pauses)
+    val window = passWindow(parent.ride, parent.samples, parent.pauses, result, distances)
+    return trainingReview(window.ride, window.samples, emptyList(), parent.ftp, parent.physicsProfile).copy(pauses = window.pauses)
 }
 
-/** Only differences within a continuous recorder segment are attributable to this attempt. */
-private fun segmentRecordedAscent(samples: List<Sample>): Double? {
-    var known = false
-    var sum = 0.0
-    var segment: Int? = null
-    var previous: Double? = null
-    for (sample in samples) {
-        if (segment != sample.segment) {
-            segment = sample.segment
-            previous = null
-        }
-        val current = sample.cumulativeAscentM?.takeIf { it.isFinite() && it >= 0 } ?: continue
-        previous?.let { last ->
-            if (current >= last) {
-                sum += current - last
-                known = true
-            }
-        }
-        previous = current
-    }
-    return sum.takeIf { known }
-}
 
-internal data class HistoryAttempt(val result: SegmentResult, val pass: Int?, val distanceKm: Double?) {
+internal data class HistoryAttempt(val result: SegmentResult, val pass: Int?, val distanceKm: Double?, val route:Boolean=false) {
     val title get() = if (pass == null) result.name else "${result.name} · 第 ${pass} 趟"
     val key get() = "${result.start}/${result.id}"
 }
@@ -271,9 +222,21 @@ internal data class HistoryAttemptSelection(val entries: List<HistoryAttempt>, v
         }
 }
 
-@Composable internal fun SegmentHistory(data: TrainingReview, history: HistorySegments?, header: @Composable () -> Unit) {
+internal enum class SegmentAvailability { Checking, Available, TooShort, ReadFailed }
+
+/** Ordinary tracks qualify in the first few points. Resolve pause joins only for ambiguous short runs. */
+internal fun canExtractHistorySegment(route: List<List<RoutePoint>>, pauses: List<ReplayPause>,
+                                      prepared: () -> BikeCourse): Boolean {
+    if (reachesSegmentMinimum(route)) return true
+    return route.size > 1 && pauses.any { it.recordedStop && it.resumeMs != null } &&
+        prepared().segmentSections().any { reachesSegmentMinimum(it.segments, joined=true) }
+}
+
+@Composable internal fun SegmentHistory(data: TrainingReview, history: HistorySegments?, header: @Composable () -> Unit,
+                                        availability: SegmentAvailability, startSegment: () -> Unit) {
     val entries = remember(history) { history?.let(::historyAttempts).orEmpty() }
     var choice by rememberSaveable(data.ride.id) { mutableStateOf<String?>(null) }
+    var scoresFor by rememberSaveable(data.ride.id) { mutableStateOf<String?>(null) }
     val selected = entries.firstOrNull { it.key == choice } ?: entries.firstOrNull { it.result.eligible } ?: entries.firstOrNull()
     val states = rememberSaveableStateHolder()
     val report = key(data, history?.distances, selected) {
@@ -285,8 +248,12 @@ internal data class HistoryAttemptSelection(val entries: List<HistoryAttempt>, v
     }
     if (report != null && selected != null) {
         val attempts = remember(entries, selected) { HistoryAttemptSelection(entries, selected) }
-        states.SaveableStateProvider(selected.key) {
-            HistoryReport(report, header, attempts, selectAttempt = { choice = it.key })
+        val canShowScores = !data.ride.isSimulated && !selected.route
+        if (canShowScores && scoresFor == selected.key) {
+            CourseScorePage(CourseEntry(selected.result.id, selected.result.name, 0.0), segment = true) { scoresFor = null }
+        } else states.SaveableStateProvider(selected.key) {
+            HistoryReport(report, header, attempts, selectAttempt = { choice = it.key },
+                onScores = if (canShowScores) ({ scoresFor = selected.key }) else null)
         }
     } else Column(Modifier.fillMaxSize()) {
         header()
@@ -295,7 +262,12 @@ internal data class HistoryAttemptSelection(val entries: List<HistoryAttempt>, v
             else Panel {
                 RoadSymbol(RoadIcon.Flag, rc.green, Modifier.size(24.dp))
                 Section("没有匹配的赛段")
-                if (data.route.any { it.size > 1 }) Label("点右上角的加号，可以从这条轨迹截取赛段。")
+                when (availability) {
+                    SegmentAvailability.Checking -> Label("正在检查轨迹…")
+                    SegmentAvailability.Available -> Action("截取赛段", startSegment, Modifier.fillMaxWidth())
+                    SegmentAvailability.TooShort -> Label("截取赛段需要至少 60 米的连续轨迹。")
+                    SegmentAvailability.ReadFailed -> Label("暂时无法读取轨迹，请重新打开这次骑行。")
+                }
             }
         }
     }
@@ -321,7 +293,7 @@ internal fun LazyListScope.historyAttemptRows(attempts: HistoryAttemptSelection,
                     Caption(attemptTime(entry.result), 12, rc.muted)
                     entry.result.interruption?.let {Caption("未完成 · "+it,12,rc.warning)}
                 }
-                Caption(clockText((entry.result.end - entry.result.start) / 1000), 14, rc.ink)
+                Caption(scoreTime(entry.result.end - entry.result.start), 14, rc.ink)
                 if (selected) RoadSymbol(RoadIcon.Check, rc.green, Modifier.size(18.dp))
                 else Spacer(Modifier.width(18.dp))
             }

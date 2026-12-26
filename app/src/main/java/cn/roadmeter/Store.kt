@@ -2,6 +2,7 @@ package cn.roadmeter
 
 import android.content.Context
 import android.database.Cursor
+import android.database.SQLException
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
@@ -43,6 +44,18 @@ internal data class Checkpoint(
 private fun Cursor.doubleOrNull(index: Int) = if (isNull(index)) null else getDouble(index)
 private fun Cursor.intOrNull(index: Int) = if (isNull(index)) null else getInt(index)
 private fun Cursor.longOrNull(index:Int) = if(isNull(index)) null else getLong(index)
+
+/** Minimal projection shared by incremental maps and route thumbnails. */
+internal const val routeSampleColumns =
+    "time,segment,lat,lon,rowid,elapsed,distance,speed,pressure,fixObservedMs,horizontalAccuracy,heading"
+
+internal fun Cursor.routeSample() = Sample(
+    timeMs = getLong(0), elapsedSec = getLong(5), distanceM = getDouble(6), speedKmh = doubleOrNull(7),
+    grade = null, altitudeM = null, power = null, cadence = null, hr = null,
+    lat = doubleOrNull(2), lon = doubleOrNull(3), segment = getInt(1),
+    pressureHpa = doubleOrNull(8), fixObservedMs = longOrNull(9),
+    horizontalAccuracyM = doubleOrNull(10), headingDeg = doubleOrNull(11)
+)
 
 internal const val rideDatabaseVersion = 12
 private const val sampleInsert = """INSERT INTO samples(ride,time,elapsed,distance,speed,grade,alt,power,cadence,hr,lat,lon,segment,
@@ -106,7 +119,7 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
         db.execSQL("CREATE INDEX sampleOrder ON samples(ride,time)")
         db.execSQL("""CREATE TABLE laps(
             ride INTEGER NOT NULL REFERENCES rides(id) ON DELETE CASCADE,number INTEGER,start INTEGER,
-            end INTEGER,distance REAL,elapsed INTEGER,active INTEGER,PRIMARY KEY(ride,number))""")
+            `end` INTEGER,distance REAL,elapsed INTEGER,active INTEGER,PRIMARY KEY(ride,number))""")
         db.execSQL("""CREATE TABLE events(ride INTEGER NOT NULL REFERENCES rides(id) ON DELETE CASCADE,time INTEGER,running INTEGER)""")
         db.execSQL("CREATE INDEX eventOrder ON events(ride,time)")
         addEnvironmentColumns(db)
@@ -128,7 +141,7 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
     private fun addSegmentTiming(db:SQLiteDatabase) {
         db.execSQL("ALTER TABLE segment_results ADD COLUMN ridingMs INTEGER")
         db.execSQL("ALTER TABLE segment_results ADD COLUMN interruption TEXT")
-        db.execSQL("UPDATE segment_results SET ridingMs=end-start")
+        db.execSQL("UPDATE segment_results SET ridingMs=`end`-start")
         for(column in listOf("fixObservedMs INTEGER","cadenceReceivedMs INTEGER","powerReceivedMs INTEGER","horizontalAccuracy REAL"))
             db.execSQL("ALTER TABLE samples ADD COLUMN $column")
     }
@@ -149,7 +162,7 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
         db.execSQL("ALTER TABLE rides ADD COLUMN challenge TEXT")
         db.execSQL("ALTER TABLE rides ADD COLUMN warmupEnd INTEGER")
         db.execSQL("ALTER TABLE rides ADD COLUMN estimateFactor REAL")
-        db.execSQL("CREATE TABLE segment_results(ride INTEGER REFERENCES rides(id) ON DELETE CASCADE, course TEXT, name TEXT, start INTEGER, end INTEGER, PRIMARY KEY(ride,course,start))")
+        db.execSQL("CREATE TABLE segment_results(ride INTEGER REFERENCES rides(id) ON DELETE CASCADE, course TEXT, name TEXT, start INTEGER, `end` INTEGER, PRIMARY KEY(ride,course,start))")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if(oldVersion !in 1 until rideDatabaseVersion || newVersion!=rideDatabaseVersion) throw IllegalStateException("无法识别的记录库版本 $oldVersion → $newVersion")
@@ -171,7 +184,8 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
         try { val value = block(db); db.setTransactionSuccessful(); return value }
         finally { db.endTransaction() }
     }
-    internal fun create(start: Long, ftpAtStart:Int=0, replacing:Long?=null, challenge:String?=null, estimateFactor:Double=RidePowerEstimate.defaultFactor): Long = tx { db ->
+    internal fun create(start: Long, ftpAtStart:Int=0, replacing:Long?=null, challenge:String?=null,
+                        estimateFactor:Double=RidePowerEstimate.defaultFactor, profile:RiderPhysicsProfile?=null): Long = tx { db ->
         val values = android.content.ContentValues().apply {
             put("stableSlots",1);put("hasClimbData",0);put("challenge",challenge);put("estimateFactor",estimateFactor)
             put("ftpAtStart",ftpAtStart.coerceAtLeast(0))
@@ -179,7 +193,9 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
         }
         val id = db.insertOrThrow("rides", null, values)
         db.execSQL("INSERT INTO events(ride,time,running) VALUES(?,?,1)", arrayOf(id,start))
-        if (replacing!=null) check(db.delete("rides","id=? AND state='paused'",arrayOf(replacing.toString()))==1)
+        savePhysicsProfile(db,id,profile)
+        if (replacing!=null && db.delete("rides","id=? AND state='paused'",arrayOf(replacing.toString()))!=1)
+            throw SQLException("Could not replace the paused ride")
         id
     }
 
@@ -192,22 +208,21 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
     internal fun factor(id:Long) = readableDatabase.rawQuery("SELECT estimateFactor FROM rides WHERE id=?",arrayOf(id.toString())).use { c ->
         if(c.moveToFirst()) c.doubleOrNull(0) else null
     }
-    internal fun saveSegment(id:Long,result:SegmentResult) = tx { db -> saveSegment(db,id,result) }
     private fun saveSegment(db:SQLiteDatabase,id:Long,result:SegmentResult) {
         // Importing the same segment again can produce slightly different interpolated boundaries.
         // Two genuine passes of one segment can touch at a lap line, but cannot overlap.
         if(result.eligible)db.execSQL("""DELETE FROM segment_results WHERE ride=? AND course=?
-            AND interruption IS NOT NULL AND start<? AND end>?""",arrayOf(id,result.id,result.end,result.start))
-        db.execSQL("""INSERT INTO segment_results(ride,course,name,start,end,ridingMs,interruption)
+            AND interruption IS NOT NULL AND start<? AND `end`>?""",arrayOf(id,result.id,result.end,result.start))
+        db.execSQL("""INSERT INTO segment_results(ride,course,name,start,`end`,ridingMs,interruption)
             SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (
-                SELECT 1 FROM segment_results WHERE ride=? AND course=? AND start<? AND end>?)""",
+                SELECT 1 FROM segment_results WHERE ride=? AND course=? AND start<? AND `end`>?)""",
             arrayOf(id,result.id,result.name,result.start,result.end,result.ridingMs,result.interruption,id,result.id,result.end,result.start))
         if(result.eligible) refreshTargetWarmup(db,id,result.id)
     }
 
     private fun refreshTargetWarmup(db:SQLiteDatabase, ride:Long, course:String) {
         db.execSQL("""UPDATE rides SET warmupEnd=(SELECT MIN(start) FROM segment_results
-            WHERE ride=? AND course=? AND interruption IS NULL AND end>start),warmupManual=0
+            WHERE ride=? AND course=? AND interruption IS NULL AND `end`>start),warmupManual=0
             WHERE id=? AND challenge=? AND (warmupManual=0 OR warmupEnd IS NULL)""",arrayOf(ride,course,ride,course))
     }
 
@@ -220,10 +235,15 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
             $filter ORDER BY r.start DESC,r.id DESC""",args).use { c -> buildList { while(c.moveToNext()) add(c.getLong(0)) } }
     }
 
-    /** Saved samples are immutable. Stream them once for all outstanding segments, outside the write transaction. */
-    internal fun reviewSavedSegments(ride:Long,tracks:List<ArchivedSegment>,checkActive:()->Unit):Boolean {
-        if(tracks.isEmpty())return false
-        val replay=RecordedSegmentReplay(tracks.map { it.matcher },events(ride))
+    private fun savedStart(db:SQLiteDatabase,id:Long):Long? =
+        db.rawQuery("SELECT start FROM rides WHERE id=? AND state='saved'",arrayOf(id.toString())).use {
+            if(it.moveToFirst())it.getLong(0) else null
+        }
+
+    /** Read-only pass shared by the archive indexer and on-demand route history. */
+    internal fun replaySavedRoute(ride:Long, matchers:List<SegmentMatcher>, checkActive:()->Unit,
+                                  allowStopCheck:Boolean=false):RecordedSegmentReplay {
+        val replay=RecordedSegmentReplay(matchers,events(ride),allowStopCheck)
         readableDatabase.rawQuery("""SELECT time,elapsed,distance,speed,grade,alt,lat,lon,segment,pressure,fixObservedMs,horizontalAccuracy
             FROM samples WHERE ride=? ORDER BY time,rowid""",arrayOf(ride.toString())).use { c ->
             var row=0
@@ -234,11 +254,19 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
                     pressureHpa=c.doubleOrNull(9),fixObservedMs=c.longOrNull(10),horizontalAccuracyM=c.doubleOrNull(11)))
             }
         }
+        return replay
+    }
+
+    internal fun reviewSavedSegments(ride:Long,tracks:List<ArchivedSegment>,checkActive:()->Unit):Boolean {
+        if(tracks.isEmpty())return false
+        val start=savedStart(readableDatabase,ride) ?: return false
+        val replay=replaySavedRoute(ride,tracks.map { it.matcher },checkActive)
         val results=replay.finish()
         checkActive()
         return tx { db ->
-            if(!db.rawQuery("SELECT 1 FROM rides WHERE id=? AND state='saved'",arrayOf(ride.toString())).use {it.moveToFirst()})
-                return@tx false
+            // The original may have been deleted while replaying. SQLite can assign
+            // the same ID to another saved ride before the write transaction begins.
+            if(savedStart(db,ride)!=start)return@tx false
             var changed=false
             for((index,track) in tracks.withIndex()) {
                 val course=track.matcher.entry.id
@@ -248,7 +276,7 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
                 }
                 if(alreadyCurrent)continue
                 if(replay.hasLocations) {
-                    val existing=db.rawQuery("""SELECT course,name,start,end,ridingMs,interruption FROM segment_results
+                    val existing=db.rawQuery("""SELECT course,name,start,`end`,ridingMs,interruption FROM segment_results
                         WHERE ride=? AND course=? ORDER BY start""",args).use { c -> buildList {
                         while(c.moveToNext()) add(SegmentResult(c.getString(0),c.getString(1),c.getLong(2),c.getLong(3),c.getLong(4),c.getString(5)))
                     } }
@@ -256,7 +284,7 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
                     if(!sameSegmentTimes(existing,revised)) {
                         db.delete("segment_results","ride=? AND course=?",args)
                         for(result in revised) {
-                            db.execSQL("""INSERT INTO segment_results(ride,course,name,start,end,ridingMs,interruption)
+                            db.execSQL("""INSERT INTO segment_results(ride,course,name,start,`end`,ridingMs,interruption)
                                 VALUES(?,?,?,?,?,?,?)""",arrayOf(ride,course,result.name,result.start,result.end,result.ridingMs,result.interruption))
                         }
                         changed=true
@@ -268,10 +296,7 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
             changed
         }
     }
-    internal fun segmentResults(id:Long) = readableDatabase.rawQuery("SELECT course,name,start,end,ridingMs,interruption FROM segment_results WHERE ride=? ORDER BY start",arrayOf(id.toString())).use { c ->
-        buildList { while(c.moveToNext()) add(SegmentResult(c.getString(0),c.getString(1),c.getLong(2),c.getLong(3),c.getLong(4),c.getString(5))) }
-    }.let(segmentLibrary::withCurrentNames)
-    internal fun resultsForSegment(id:String) = readableDatabase.rawQuery("SELECT course,name,start,end,ridingMs,interruption FROM segment_results WHERE course=? ORDER BY start DESC",arrayOf(id)).use { c ->
+    internal fun segmentResults(id:Long) = readableDatabase.rawQuery("SELECT course,name,start,`end`,ridingMs,interruption FROM segment_results WHERE ride=? ORDER BY start",arrayOf(id.toString())).use { c ->
         buildList { while(c.moveToNext()) add(SegmentResult(c.getString(0),c.getString(1),c.getLong(2),c.getLong(3),c.getLong(4),c.getString(5))) }
     }.let(segmentLibrary::withCurrentNames)
     internal fun challenge(id:Long) = readableDatabase.rawQuery("SELECT challenge FROM rides WHERE id=?",arrayOf(id.toString())).use { c -> if(c.moveToFirst()) c.getString(0) else null }
@@ -280,7 +305,12 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
         AND (warmupManual=1 OR (warmupManual IS NULL AND challenge IS NULL))""",arrayOf(id.toString())).use { c ->
         if(c.moveToFirst() && !c.isNull(0))c.getLong(0) else null
     }
-    internal fun setWarmupEnd(id:Long,time:Long) { writableDatabase.execSQL("UPDATE rides SET warmupEnd=?,warmupManual=1 WHERE id=?", arrayOf(time,id)) }
+    internal fun setWarmupEnd(id:Long,expectedStart:Long,time:Long) {
+        val fields=android.content.ContentValues(2).apply {put("warmupEnd",time);put("warmupManual",1)}
+        if(writableDatabase.update("rides",fields,"id=? AND start=? AND state='saved'",
+                arrayOf(id.toString(),expectedStart.toString()))!=1)
+            throw SQLException("Could not update the selected ride")
+    }
     internal fun demoRideId(key: String): Long? = readableDatabase.rawQuery(
         "SELECT id FROM rides WHERE demoKey=? AND isSimulated=1 AND state='saved'", arrayOf(key)
     ).use { c -> if(c.moveToFirst()) c.getLong(0) else null }
@@ -342,12 +372,30 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
                 c.getLong(10),c.getLong(11),c.getDouble(12),c.getString(13),c.getInt(14)!=0)
         }
     }
-    internal fun save(c: Checkpoint, sample: Sample? = null, event: RideEvent? = null, lap: Lap? = null) {
+    /** Call after committing a finished ride, outside any transaction and off the UI thread.
+     * PASSIVE may leave frames behind while another connection holds a read snapshot. */
+    internal fun checkpointFinishedRide(): Boolean =
+        writableDatabase.rawQuery("PRAGMA main.wal_checkpoint(PASSIVE)",null).use { result ->
+            result.moveToFirst() && result.getInt(0)==0 && result.getLong(1)>=0 &&
+                result.getLong(1)==result.getLong(2)
+        }
+
+    internal fun save(c: Checkpoint, sample: Sample? = null, event: RideEvent? = null, lap: Lap? = null) =
+        save(c, sample, event, lap, emptyList())
+
+    internal fun save(c: Checkpoint, sample: Sample?, event: RideEvent?, lap: Lap?, segments: List<SegmentResult>) {
         tx { db ->
-            db.execSQL("""UPDATE rides SET last=?,elapsed=?,active=?,distance=?,ascent=?,segment=?,lap=?,
-                lapStart=?,lapElapsed=?,lapActive=?,lapDistance=?,state=?,hasClimbData=? WHERE id=?""",
-                arrayOf(c.last,c.elapsedMs,c.activeMs,c.distance,c.ascent,c.segment,c.lapNumber,c.lapStart,
-                    c.lapElapsed,c.lapActive,c.lapDistance,c.state,if(c.hasClimbData) 1 else 0,c.id))
+            val values=android.content.ContentValues(13).apply {
+                put("last",c.last); put("elapsed",c.elapsedMs); put("active",c.activeMs)
+                put("distance",c.distance); put("ascent",c.ascent); put("segment",c.segment)
+                put("lap",c.lapNumber); put("lapStart",c.lapStart); put("lapElapsed",c.lapElapsed)
+                put("lapActive",c.lapActive); put("lapDistance",c.lapDistance); put("state",c.state)
+                put("hasClimbData",if(c.hasClimbData) 1 else 0)
+            }
+            // A no-op update must not allow the sample, event or lap to commit by itself.
+            if(db.update("rides",values,"id=? AND start=? AND state<>'saved' AND isSimulated=0",
+                    arrayOf(c.id.toString(),c.start.toString()))!=1)
+                throw SQLException("Could not update the active ride")
             if(sample != null) {
                 val s=sample
                 db.execSQL(sampleInsert,
@@ -362,6 +410,7 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
                     speedMax=CASE WHEN ?3 IS NOT NULL AND (speedMax IS NULL OR ?3>speedMax) THEN ?3 ELSE speedMax END
                     WHERE id=?4""", arrayOf(s.power,s.hr,s.speedKmh,c.id))
             }
+            for (result in segments) saveSegment(db, c.id, result)
             if(event != null) db.execSQL("INSERT INTO events(ride,time,running,reason) VALUES(?,?,?,?)", arrayOf(c.id,event.timeMs,if(event.running) 1 else 0,event.reason))
             if(lap != null) db.execSQL("INSERT INTO laps VALUES(?,?,?,?,?,?,?)",
                 arrayOf(c.id,lap.number,lap.startMs,lap.endMs,lap.distanceM,lap.elapsedSec,lap.movingSec))
@@ -379,30 +428,39 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
     /** Saved rides are immutable. A negative cache entry records that the ride lacks adjacent power readings. */
     internal fun energyForSavedRide(id:Long):Double? {
         val db=readableDatabase
-        db.rawQuery("SELECT energyKcal,powerN FROM rides WHERE id=? AND state='saved' AND isSimulated=0",arrayOf(id.toString())).use { c ->
+        val start=db.rawQuery("SELECT energyKcal,powerN,start FROM rides WHERE id=? AND state='saved' AND isSimulated=0",arrayOf(id.toString())).use { c ->
             if(!c.moveToFirst() || c.getLong(1)<2) return null
             c.doubleOrNull(0)?.let { return it.takeIf { value -> value>=0.0 } }
+            c.getLong(2)
         }
         val legacyStart=legacySlotStart(id)
         val estimate=if(legacyStart!=null) readSamples(id,legacyStart) { rows ->
             energyFromObservations(rows.map {PowerObservation(it.timeMs,it.elapsedSec,it.segment,it.power)})?.kcal
-        } else db.rawQuery("SELECT time,elapsed,segment,power FROM samples WHERE ride=? ORDER BY time,rowid",arrayOf(id.toString())).use { c ->
+        // A stop can append a GPS-only row to an existing slot. Missing seconds
+        // still break integration through the elapsed-slot and segment checks.
+        } else db.rawQuery("SELECT time,elapsed,segment,power FROM samples WHERE ride=? AND power IS NOT NULL ORDER BY time,rowid",arrayOf(id.toString())).use { c ->
             val readings=sequence {
                 while(c.moveToNext()) yield(PowerObservation(c.getLong(0),c.getLong(1),c.getInt(2),c.intOrNull(3)))
             }
             energyFromObservations(readings)?.kcal
         }
-        db.execSQL("UPDATE rides SET energyKcal=? WHERE id=? AND state='saved' AND energyKcal IS NULL",arrayOf(estimate ?: -1.0,id))
+        try {
+            db.execSQL("UPDATE rides SET energyKcal=? WHERE id=? AND start=? AND state='saved' AND energyKcal IS NULL",
+                arrayOf(estimate ?: -1.0,id,start))
+        } catch (_:android.database.SQLException) {
+            // Cache failure (e.g. a full disk) must not prevent viewing the saved ride.
+        }
         return estimate
     }
     fun ride(id: Long): Ride? = readableDatabase.rawQuery("SELECT $columns FROM rides WHERE id=?", arrayOf(id.toString()))
         .use { c -> if(c.moveToFirst()) c.rideRow() else null }
-    internal fun setRideTitle(id: Long, title: String?) {
+    internal fun setRideTitle(id: Long, title: String?, expectedStart:Long):Boolean {
         val clean = title?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
         val values = android.content.ContentValues().apply {
             if (clean == null) putNull("title") else put("title", clean)
         }
-        writableDatabase.update("rides", values, "id=? AND state='saved'", arrayOf(id.toString()))
+        return writableDatabase.update("rides",values,"id=? AND start=? AND state='saved'",
+            arrayOf(id.toString(),expectedStart.toString()))==1
     }
     internal fun saveBattery(id: Long, sample: BatterySample) {
         val values = android.content.ContentValues().apply {
@@ -441,19 +499,33 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
         }
         finish();result
     }
-    /** Incremental viewport feed. Use the existing ride/time index and rowid to break ties. */
+    /** Look behind the batch cursor, skipping empty slots but keeping invalid fixes as breaks. */
+    private fun previousRouteFix(id: Long, time: Long, row: Long): Pair<Long, Sample>? {
+        if (row <= 0L) return null
+        val query = """SELECT $routeSampleColumns FROM samples
+            WHERE ride=? AND time<=? AND rowid<=? AND (lat IS NOT NULL OR lon IS NOT NULL)
+            ORDER BY time DESC,rowid DESC LIMIT 1"""
+        return readableDatabase.rawQuery(query, arrayOf(id.toString(), time.toString(), row.toString())).use { c ->
+            if (c.moveToFirst()) c.getLong(4) to c.routeSample() else null
+        }
+    }
+
+    /** Incremental viewport feed. A sixth field authorizes a line to that exact previous row only. */
     internal fun routeUpdates(id: Long, time: Long, row: Long): String {
-        val query = """SELECT time,rowid,segment,lat,lon FROM samples
+        val query = """SELECT $routeSampleColumns FROM samples
             WHERE ride=? AND time>=? AND rowid>? ORDER BY time,rowid LIMIT 1200"""
         return readableDatabase.rawQuery(query, arrayOf(id.toString(), time.toString(), row.toString())).use { c ->
             val batch = org.json.JSONArray()
+            val links = LiveRouteLinks({ previousRouteFix(id, time, row) }) { replayPauses(0L, events(id)) }
             while (c.moveToNext()) {
-                val lat = c.doubleOrNull(3)
-                val lon = c.doubleOrNull(4)
-                val fix = org.json.JSONArray().put(c.getLong(0)).put(c.getLong(1)).put(c.getInt(2))
-                if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) {
-                    fix.put(lat).put(lon)
-                } else if (lat != null || lon != null) {
+                val sample = c.routeSample()
+                val rowId = c.getLong(4)
+                val link = links.append(rowId, sample)
+                val fix = org.json.JSONArray().put(sample.timeMs).put(rowId).put(sample.segment)
+                if (sample.hasRoutePosition()) {
+                    fix.put(sample.lat).put(sample.lon)
+                    if (link != null) fix.put(link)
+                } else if (sample.lat != null || sample.lon != null) {
                     // An invalid fix breaks the route. A three-item row is only an empty recorder slot.
                     fix.put(org.json.JSONObject.NULL)
                 }
@@ -467,9 +539,9 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
     ).use { if(it.moveToFirst()) it.getLong(0) else null }
 
     fun samples(id:Long,raw:Boolean=false):List<Sample> =
-        readSamples(id,if(raw)null else legacySlotStart(id)) { it.toList() }
+        readSamples(id,if(raw)null else legacySlotStart(id),raw) { it.toList() }
 
-    private fun <T> readSamples(id:Long,legacyStart:Long?,consume:(Sequence<Sample>)->T):T = readableDatabase.rawQuery(
+    private fun <T> readSamples(id:Long,legacyStart:Long?,raw:Boolean=false,consume:(Sequence<Sample>)->T):T = readableDatabase.rawQuery(
         """SELECT time,elapsed,distance,speed,grade,alt,power,cadence,hr,lat,lon,segment,pressure,temperature,weatherPressure,
             windSpeed,windFrom,weatherCode,weatherTime,heading,headwind,estimatedPower,
             CASE WHEN weatherSource='' THEN CASE WHEN weatherTime IS NULL THEN NULL
@@ -484,24 +556,28 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
             if(c.isNull(18)) null else c.getLong(18),c.doubleOrNull(19),c.doubleOrNull(20),c.doubleOrNull(21),c.getString(22),c.getString(23),c.doubleOrNull(24),c.doubleOrNull(25),
             c.longOrNull(26),c.longOrNull(27),c.longOrNull(28),c.doubleOrNull(29)))
         }
-        consume(if(legacyStart==null) rows else legacyRecordingSlots(rows,legacyStart))
+        consume(when {
+            raw -> rows
+            legacyStart!=null -> legacyRecordingSlots(rows,legacyStart)
+            else -> recordedSlots(rows)
+        })
     }
     fun laps(id: Long): List<Lap> = readableDatabase.rawQuery(
-        "SELECT number,start,end,distance,elapsed,active FROM laps WHERE ride=? ORDER BY number", arrayOf(id.toString())
+        "SELECT number,start,`end`,distance,elapsed,active FROM laps WHERE ride=? ORDER BY number", arrayOf(id.toString())
     ).use { c -> buildList {
         while(c.moveToNext()) add(Lap(c.getInt(0),c.getLong(1),c.getLong(2),c.getDouble(3),c.getLong(4),c.getLong(5)))
     } }
     fun events(id: Long): List<RideEvent> = readableDatabase.rawQuery(
         "SELECT time,running,reason FROM events WHERE ride=? ORDER BY time,rowid", arrayOf(id.toString())
     ).use { c -> buildList { while(c.moveToNext()) add(RideEvent(c.getLong(0),c.getInt(1)!=0,c.getString(2))) } }
-    internal fun savePhysicsProfile(id:Long,profile:RiderPhysicsProfile?) {
+    private fun savePhysicsProfile(db:SQLiteDatabase,id:Long,profile:RiderPhysicsProfile?) {
         val values=android.content.ContentValues().apply {
             put("ride",id)
             if(profile==null) putNull("physics") else put("physics",org.json.JSONObject()
                 .put("rider",profile.riderMassKg).put("bike",profile.bikeMassKg).put("cda",profile.cdaM2)
                 .put("crr",profile.rollingCoefficient).put("efficiency",profile.driveEfficiency).toString())
         }
-        writableDatabase.insertWithOnConflict("ride_context",null,values,SQLiteDatabase.CONFLICT_REPLACE)
+        db.insertOrThrow("ride_context",null,values)
     }
     internal fun physicsProfile(id:Long):RiderPhysicsProfile? = readableDatabase.rawQuery(
         "SELECT physics FROM ride_context WHERE ride=?",arrayOf(id.toString())).use { c ->
@@ -524,16 +600,16 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
     internal fun restoreTrends(c: Checkpoint): RideTrends {
         val trends = RideTrends()
         val endSecond = c.elapsedMs / 1000
-        val fromMs = c.start + maxOf(0L,endSecond-59) * 1000
-        val sql = """SELECT time,power,speed,0,cyclingEstimate FROM samples WHERE ride=? AND time BETWEEN ? AND ?
-            UNION ALL SELECT time,NULL,NULL,1,NULL FROM events WHERE ride=? AND time BETWEEN ? AND ? AND running=0
+        // A tick at 1999 ms belongs to slot 2. Include the leading partial second too.
+        val fromMs = c.start + maxOf(0L,endSecond-60) * 1000
+        val sql = """SELECT time,power,speed,0,cyclingEstimate,elapsed FROM samples WHERE ride=? AND time BETWEEN ? AND ?
+            UNION ALL SELECT time,NULL,NULL,1,NULL,NULL FROM events WHERE ride=? AND time BETWEEN ? AND ? AND running=0
             ORDER BY 1,4"""
         val args = arrayOf(c.id.toString(),fromMs.toString(),c.last.toString())
         readableDatabase.rawQuery(sql,args + args).use { row ->
             while(row.moveToNext()) {
-                val second = (row.getLong(0) - c.start) / 1000
-                if(row.getInt(3)==1) trends.pauseAt(second)
-                else trends.record(second,row.intOrNull(1),row.doubleOrNull(2),row.doubleOrNull(4))
+                if(row.getInt(3)==1) trends.pauseAt((row.getLong(0) - c.start) / 1000)
+                else trends.record(row.getLong(5),row.intOrNull(1),row.doubleOrNull(2),row.doubleOrNull(4))
             }
         }
         trends.advance(endSecond)
@@ -544,9 +620,14 @@ class Store(context: Context) : SQLiteOpenHelper(context.applicationContext, "ri
         "SELECT sum(power),count(power),sum(hr),count(hr) FROM samples WHERE ride=? AND time>=?",
         arrayOf(c.id.toString(), (c.lapStart + if(c.lapNumber==1) 0L else 1L).toString())
     ).use { row -> row.moveToFirst(); LongArray(4){row.getLong(it)} }
-    fun delete(id: Long) {
-        val start=ride(id)?.startMs ?: return
-        if(writableDatabase.delete("rides","id=? AND start=?",arrayOf(id.toString(),start.toString()))>0)
-            RouteDiagnosticGeometry.removeRide(filesDir,id,start)
+    // SQLite can reuse a deleted rowid. Bind the action to the activity the user saw.
+    fun delete(id:Long, expectedStart:Long):Boolean = deleteMatching(id,expectedStart,saved=true)
+    internal fun discard(c:Checkpoint):Boolean = deleteMatching(c.id,c.start,saved=false)
+    private fun deleteMatching(id:Long,start:Long,saved:Boolean):Boolean {
+        val state=if(saved)"state='saved'" else "state<>'saved'"
+        if(writableDatabase.delete("rides","id=? AND start=? AND $state",arrayOf(id.toString(),start.toString()))!=1)
+            return false
+        RouteDiagnosticGeometry.removeRide(filesDir,id,start)
+        return true
     }
 }

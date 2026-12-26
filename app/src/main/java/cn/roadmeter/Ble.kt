@@ -19,6 +19,8 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
         var status = if (device == null) "未选择" else "待连接"
         var gatt: GattConnection? = null
         var phase = Phase.DOWN
+        // A missing reading can be a healthy link waiting for its first packet.
+        val canReconnect get() = device != null && phase == Phase.DOWN
         var generation = 0L
         var retry: Cancel? = null
         var timer: Cancel? = null
@@ -70,6 +72,7 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
     private var riding = false
     val isActive get() = active
     val hasSavedDevices get() = meter.device!=null || watch.device!=null
+    internal val hasReconnectableDevice get() = meter.canReconnect || watch.canReconnect
     private fun fresh(at: Long?, window: Long) = at != null && platform.now() - at <= window
     internal val powerAtMs get() = meter.sampleAt
     internal val cadenceAtMs get() = crankAt
@@ -121,7 +124,7 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
     private var scanGeneration = 0L
     private var lastScan: Long? = null
     val scanning get() = scanner != null
-    var scanStatus = ""
+    var scanError: String? = null
         private set
 
     fun start() {
@@ -131,16 +134,21 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
         active = true
         for (l in listOf(meter, watch)) {
             if(enteringRide) {l.waitingForUser=false;l.attemptsWithoutData=0}
-            if (l.device != null && l.phase == Phase.DOWN && l.retry == null) connect(l)
+            if (l.canReconnect && l.retry == null) connect(l)
         }
     }
 
     /** Explicit pre-ride check: healthy links stay up across pages; unavailable devices get at most 3 attempts. */
-    fun prepare() {
+    fun prepare() = prepareSensors(null)
+
+    // A signal check from one sensor's detail must not restart a suspended peer.
+    internal fun prepareSensor(role:String) = prepareSensors(role)
+
+    private fun prepareSensors(role:String?) {
         log("prepare",fields=mapOf("mode" to if(riding) "ride" else "preparation"))
         active=true
         for(l in listOf(meter,watch)) {
-            if(l.device!=null && l.phase==Phase.DOWN) {
+            if(l.canReconnect && (role==null || l.profile.role==role)) {
                 l.retry?.cancel();l.retry=null
                 l.failures=0;l.attemptsWithoutData=0;l.waitingForUser=false
                 connect(l)
@@ -155,7 +163,7 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
         active=true
         fun connectMissing(explicitRetry:Boolean) {
             for(l in listOf(meter,watch)) {
-                if(l.device!=null && l.phase==Phase.DOWN && (explicitRetry || l.retry==null)) {
+                if(l.canReconnect && (explicitRetry || l.retry==null)) {
                     // A retry launched by this page becomes its responsibility even if
                     // the original attempt was started by the device screen beforehand.
                     owned+=l
@@ -209,7 +217,7 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
 
     fun scan() {
         if (scanning) { log("scan_ignored",fields=mapOf("reason" to "already_scanning"));return }
-        if (fresh(lastScan, 6_000)) { log("scan_throttled");scanStatus = "请稍后再搜索"; changed(); return }
+        if (fresh(lastScan, 6_000)) { log("scan_throttled");scanError = "请稍后再搜索"; changed(); return }
         val id = ++scanGeneration
         log("scan_start",fields=mapOf("scanGeneration" to id))
         try {
@@ -218,18 +226,18 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
                 { code -> if (id == scanGeneration) {
                     log("scan_failure",fields=mapOf("scanGeneration" to id,"statusCode" to code))
                     endScan()
-                    scanStatus = "扫描未成功（" + code + "），请稍后重试"
+                    scanError = "扫描未成功（" + code + "），请稍后重试"
                     changed()
                 } }
             )
             seen.clear()
             lastScan = platform.now()
-            scanStatus = "正在搜索附近的传感器"
+            scanError = null
             scanTimer = platform.later(14_000) { if (id == scanGeneration) { endScan(); changed() } }
         } catch (error: RuntimeException) {
             log("scan_exception",fields=mapOf("type" to error.javaClass.simpleName,"reason" to (error as? BleIssue)?.detail))
             endScan()
-            scanStatus = (error as? BleIssue)?.detail ?: "无法扫描，请检查蓝牙和权限"
+            scanError = (error as? BleIssue)?.detail ?: "无法扫描，请检查蓝牙和权限"
         }
         changed()
     }
@@ -238,7 +246,6 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
     fun cancelScan() {
         if(!scanning)return
         endScan()
-        scanStatus="扫描已停止"
         changed()
     }
 
@@ -247,7 +254,6 @@ class Ble internal constructor(private val platform: BlePlatform, val changed: (
         ++scanGeneration
         scanTimer?.cancel()
         scanTimer = null
-        if (scanning) scanStatus = if (seen.isEmpty()) "未发现传感器" else "搜索完成"
         scanner?.cancel()
         scanner = null
     }

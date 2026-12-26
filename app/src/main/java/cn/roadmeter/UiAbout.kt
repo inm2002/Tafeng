@@ -5,24 +5,21 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Patterns
 import android.widget.Toast
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.LinkAnnotation
@@ -31,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 private data class CreditDocument(val title: String, val summary: String, val asset: String)
 
@@ -41,6 +39,7 @@ private val credits = listOf(
     CreditDocument("Leaflet", "1.9.4 · BSD 2-Clause", "map/LEAFLET-LICENSE.txt"),
     CreditDocument("Mapsforge", "离线矢量地图引擎 · LGPL v3", "licenses/Mapsforge.txt"),
     CreditDocument("GeoNames", "离线城市坐标 · CC BY 4.0", "licenses/GeoNames.txt"),
+    CreditDocument("Vant Area Data", "省市区县检索 · MIT", "licenses/VantAreaData.txt"),
     CreditDocument("MapLibre GL JS", "4.7.1 · BSD 3-Clause 及原始声明", "map/MAPLIBRE-LICENSE.txt"),
     CreditDocument("MapLibre 内嵌组件", "地图引擎的第三方库与版权声明", "licenses/maplibre-dependencies.txt"),
     CreditDocument("MapLibre GL Leaflet", "0.1.4 · ISC", "map/MAPLIBRE-LEAFLET-LICENSE.txt"),
@@ -51,20 +50,46 @@ private val credits = listOf(
 
 @Composable
 internal fun AboutScreen(back: () -> Unit) {
-    val context = LocalContext.current
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    val pages = rememberSaveableStateHolder()
     val document = credits.find { it.asset == selected }
     if (document != null) {
         BackHandler { selected = null }
-        SettingsFrame(document.title, { selected = null }) {
-            val paragraphs by produceState<List<String>?>(null, document.asset) {
-                value = withContext(Dispatchers.IO) {
-                    context.assets.open(document.asset).bufferedReader().use { reader ->
-                        reader.readText().trim().split(Regex("""\r?\n\s*\r?\n"""))
-                    }
+        pages.SaveableStateProvider(document.asset) {
+            LicensePage(document) {selected=null}
+        }
+        return
+    }
+    pages.SaveableStateProvider("index") {
+        AboutIndex(back) { selected=it.asset }
+    }
+}
+
+@Composable private fun LicensePage(document: CreditDocument,back:()->Unit) {
+    val context=LocalContext.current
+    var attempt by remember { mutableIntStateOf(0) }
+    var failed by remember(attempt) { mutableStateOf(false) }
+    val paragraphs by produceState<List<String>?>(null,document.asset,attempt) {
+        try {
+            value = withContext(Dispatchers.IO) {
+                context.assets.open(document.asset).bufferedReader().use { reader ->
+                    reader.readText().trim().split(Regex("""\r?\n\s*\r?\n"""))
                 }
             }
-            LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+        } catch (_: IOException) {
+            failed=true
+        }
+    }
+    SettingsFrame(document.title,back) {
+        when {
+            failed -> Page {
+                Panel {
+                    Section("暂时无法读取许可文件")
+                    TextButton(onClick={attempt++}) {Text("重试")}
+                }
+            }
+            paragraphs==null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            else -> LazyColumn(Modifier.fillMaxWidth(),contentPadding=PaddingValues(horizontal=18.dp,vertical=10.dp)) {
                 items(paragraphs.orEmpty()) { paragraph ->
                     val text = remember(paragraph) {
                         buildAnnotatedString {
@@ -83,8 +108,11 @@ internal fun AboutScreen(back: () -> Unit) {
                 }
             }
         }
-        return
     }
+}
+
+@Composable private fun AboutIndex(back:()->Unit,open:(CreditDocument)->Unit) {
+    val context=LocalContext.current
     @Suppress("DEPRECATION")
     val version = remember(context) {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
@@ -102,7 +130,7 @@ internal fun AboutScreen(back: () -> Unit) {
                 Column {
                     credits.forEachIndexed { index, entry ->
                         if (index > 0) HorizontalDivider(color = rc.line)
-                        SettingLink(entry.title, entry.summary, { selected = entry.asset })
+                        SettingLink(entry.title, entry.summary, { open(entry) })
                     }
                 }
             }

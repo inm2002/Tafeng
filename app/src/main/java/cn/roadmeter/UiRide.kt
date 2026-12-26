@@ -8,7 +8,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.pager.PagerState
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
@@ -23,11 +22,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -43,10 +43,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
-import kotlin.math.roundToInt
 
 internal val RaceFont = FontFamily(Font(R.font.barlow_condensed_semibold_italic))
+// The primary dial stays on its own dark face in both modes. The readout grid follows rc.surface.
 internal val ember = fieldOrange
 internal val ice = Color(0xFFB6D0A9)
 internal val instrument = Color(0xFF1B2B23)
@@ -67,7 +66,8 @@ internal val instrumentMuted = Color(0xFFC0CBBD)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun RideScreen(e:Engine,l:Live,p:SharedPreferences, onGnss:()->Unit,onEnvironment:()->Unit,
-                                    mapActive:Boolean=true,onCourses:(()->Unit)?=null,onOpenDebug:(()->Unit)?=null) {
+                                    mapActive:Boolean=true,onCourses:(()->Unit)?=null,onOpenDebug:(()->Unit)?=null,
+                                    onDiscard:(()->Unit)?=null) {
     var overviewRequest by remember(l.rideId,l.state) { mutableIntStateOf(0) }
     var showBattery by remember(l.rideId) {mutableStateOf(false)}
     val meterVisible=mapActive && !showBattery
@@ -83,70 +83,59 @@ internal val instrumentMuted = Color(0xFFC0CBBD)
         }
         lastQuotaNotice=quotaNotice
     }
-    val display = rememberNavigationDisplay(p)
-    val selectedCourse by e.course.selected.collectAsState()
-    val progress by e.course.progress.collectAsState()
-    val notices by e.course.segments.notices.collectAsState()
-    val segmentStatus by e.course.segments.status.collectAsState()
-    val tracking=selectedCourse!=null && l.state=="recording" && progress.state==CourseState.ON_ROUTE
-    val cueDistance=progress.nextCueM
-    val inRange=cueDistance!=null && cueDistance<=advanceCueMeters(l.recordedSpeedKmh)
-    val canShowCues=selectedCourse!=null && l.state=="recording" && progress.hasTurnGuidance
-    val upcoming=canShowCues && inRange
-    val prompt by e.course.turnPrompt.collectAsState()
-    val activePrompt=prompt?.takeIf { canShowCues && it.cueId==progress.nextCueId && display.turns.shows(it.stage) }
-    val now=android.os.SystemClock.elapsedRealtime()
-    var showTurn by remember(activePrompt) { mutableStateOf(activePrompt!=null && now<activePrompt.untilMs) }
-    LaunchedEffect(activePrompt) {
-        if(activePrompt!=null) delay((activePrompt.untilMs-android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0))
-        showTurn=false
+    val navigation = rememberDashboardGuidance(e.course, l, p)
+    val layout = remember(l.rideId, l.startMs, p) {
+        val equipment = DashboardEquipment(e.ble.powerName != null, e.ble.hrName != null, e.physicsProfile() != null)
+        DashboardLayout(
+            equipment = equipment,
+            startingPage = initialRidePage(p),
+            overview = overviewFields(p, equipment.powerMeter, equipment.heartRate),
+            secondary = overviewSecondary(p)
+        )
     }
-    val hint=if(showTurn && activePrompt!=null && cueDistance!=null)
-        TurnHint(activePrompt,if(cueDistance>30) (cueDistance/10).roundToInt()*10 else cueDistance.roundToInt().coerceAtLeast(0)) else null
-    val returnDeadline=progress.rejoinedUntilMs
-    var returnExpired by remember(returnDeadline) {mutableStateOf(now>=returnDeadline)}
-    LaunchedEffect(returnDeadline) {
-        if(returnDeadline>0) {
-            delay((returnDeadline-android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L))
-            returnExpired=true
+    val app = context.applicationContext
+    val recording = remember(e, app, onDiscard) {
+        RecordingActions(
+            pause = e::pause, resume = e::resume, lap = e::lap, restart = e::restart,
+            discard = onDiscard, latestLive = { e.live },
+            finish = { e.finish { Toast.makeText(app, "骑行已保存", Toast.LENGTH_SHORT).show() } }
+        )
+    }
+    var courseUp by remember(p) { mutableStateOf(p.getBoolean("rideMapCourseUp", true)) }
+    val tools = remember(e, p, l.rideId, l.state, onGnss, onEnvironment, onCourses, onOpenDebug) {
+        DashboardTools(
+            gnss = onGnss, environment = onEnvironment, courses = onCourses, openDebug = onOpenDebug,
+            battery = { showBattery = true }, markIssue = { markRideIssue(e, it) },
+            openRoute = { overviewRequest++ },
+            returnGuidance = e.course,
+            changeOrientation = {
+                courseUp = !courseUp
+                p.edit().putBoolean("rideMapCourseUp", courseUp).apply()
+            }
+        )
+    }
+    RideDashboard(
+        live = l, ftp = p.getInt("ftp", 0), layout = layout, recording = recording,
+        powerStatus = e.ble.powerStatus, hrStatus = e.ble.hrStatus,
+        tools = tools, courseUp = courseUp, navigation = navigation,
+        guidanceBanner = { locked, showMap ->
+            if (onCourses != null) CourseBanner(e.course, l.state, locked, showMap)
+        }
+    ) { map ->
+        LiveRideMap(
+            store = e.store, live = l, locked = map.locked, wide = map.wide, active = map.active && meterVisible,
+            nextSampleInMs = e::nextSampleInMs,
+            onBrowsingChanged = map.onBrowsingChanged, plannedCourse = navigation.course, guidePoint = navigation.guidePoint,
+            overviewRequest = overviewRequest, onOverviewShown = { overviewRequest = 0 }, equipment = layout.equipment,
+            progress = navigation.progress, onMeter = map.onMeter, lapNotice = map.lapNotice, onGnss = onGnss,
+            courseUp = courseUp, toolsVisible = map.toolsVisible, onMapTap = map.onTap
+        ) {
+            RideDirectionsCard(
+                l, navigation.progress, map.locked, onCourses, turn = navigation.turn, segment = navigation.segment,
+                deviation = navigation.deviation, compact = map.wide, dismiss = navigation.dismiss, onGnss = onGnss
+            )
         }
     }
-    val offRoute = selectedCourse != null && l.state == "recording" && progress.state == CourseState.OFF_ROUTE
-    var briefExpired by remember(selectedCourse?.entry?.id, offRoute, display.deviation) { mutableStateOf(false) }
-    LaunchedEffect(selectedCourse?.entry?.id, offRoute, display.deviation) {
-        if (offRoute && display.deviation == DeviationPopup.BRIEF) {
-            delay(8_000)
-            briefExpired = true
-        }
-    }
-    val deviation = progress.deviationNotice(selectedCourse != null && l.state == "recording", hint != null, now)
-        .takeUnless { display.deviation == DeviationPopup.OFF || (offRoute && briefExpired) ||
-            (it == DeviationPhase.REJOINED && returnExpired) }
-    var seen by rememberSaveable(l.rideId) { mutableLongStateOf(0L) }
-    var segment by remember(l.rideId) { mutableStateOf<SegmentNotice?>(null) }
-    val hideSegment=!display.segment || l.state!="recording" || hint!=null || deviation!=null
-    LaunchedEffect(notices,hideSegment,segment) {
-        if(hideSegment) {segment=null;return@LaunchedEffect}
-        if(segment!=null && segment !in notices) segment=null
-        if(segment==null) {
-            val next=notices.firstOrNull { it.serial>seen && it.fresh(android.os.SystemClock.elapsedRealtime()) }
-            if(next!=null) {seen=next.serial;segment=next}
-        }
-    }
-    LaunchedEffect(segment) {if(segment!=null){delay(3500);segment=null}}
-    val urgent = (offRoute && deviation == null && hint == null) || (upcoming &&
-        (progress.maneuver == null || display.turns == TurnPopup.OFF))
-    RideDashboard(l,p.getInt("ftp",0),e.ble.powerStatus,e.ble.hrStatus,e::pause,e::resume,e::lap,e::finish,
-        startingPage=remember(l.rideId){initialRidePage(p)}, overview=remember(l.rideId){overviewFields(p)},
-        onOpenRoute = { overviewRequest++ }, onGnss=onGnss,onEnvironment=onEnvironment,
-        onMarkIssue={markRideIssue(e,l)},onOpenDebug=onOpenDebug,onBattery={showBattery=true},onCourses=onCourses,
-        climbCourse=selectedCourse?.course, climbProgress=if(tracking) progress else CourseProgress(),
-        deviation=deviation,deviationMeters=progress.offRouteM,
-        onRestart=e::restart, segmentStatus=segmentStatus, urgentNavigation=urgent, turnHint=hint, segmentNotice=segment.takeUnless {hideSegment}, dismissTurn={showTurn=false;segment=null},
-        guidanceBanner={locked,mapVisible,showMap->
-            if(onCourses!=null)CourseBanner(e.course,l.state,locked,mapVisible,if(mapVisible)onCourses else showMap)
-        },
-        mapContent={locked,wide,active,browsingChanged -> LiveRideMap(e.store,l,locked,wide,active && mapActive && !showBattery,browsingChanged,selectedCourse?.course,progress.cuePoint.takeIf { l.state=="recording" && progress.nextCueId!=null && upcoming },overviewRequest=overviewRequest,onOverviewShown={overviewRequest=0})})
     val id = l.rideId
     if(showBattery) {
         val readings by produceState<List<BatterySample>?>(null,id,l.battery?.monotonicMs) {
@@ -166,47 +155,124 @@ internal val instrumentMuted = Color(0xFFC0CBBD)
     }
 }
 
-@Composable internal fun RideDashboard(live:Live, ftp:Int, powerStatus:String, hrStatus:String,
-                                       onPause:()->Unit, onResume:()->Unit, onLap:()->Unit, onFinish:()->Unit,
-                                       startingPage:Int=0, overview:List<String> = defaultDashboardFields.take(4),
-                                       onOpenRoute:(()->Unit)?=null,onGnss:(()->Unit)?=null,onEnvironment:(()->Unit)?=null,
-                                       onMarkIssue:(()->Unit)?=null,onOpenDebug:(()->Unit)?=null,
-                                       onBattery:(()->Unit)?=null,onCourses:(()->Unit)?=null,
-                                       onRestart:(()->Unit)?=null,segmentStatus:String="",urgentNavigation:Boolean=false,turnHint:TurnHint?=null,segmentNotice:SegmentNotice?=null,dismissTurn:()->Unit={},
-                                       climbCourse:BikeCourse?=null,climbProgress:CourseProgress=CourseProgress(),
-                                       deviation:DeviationPhase?=null,deviationMeters:Double?=null,
-                                       guidanceBanner:(@Composable (Boolean,Boolean,()->Unit)->Unit)?=null,
-                                       mapContent:(@Composable (Boolean,Boolean,Boolean,(Boolean)->Unit)->Unit)?=null) {
-    val lastPage=if(mapContent==null) 2 else 3
-    val pager=rememberPagerState(initialPage=startingPage.coerceIn(0,lastPage),pageCount={lastPage+1})
+internal class DashboardLayout(
+    val equipment: DashboardEquipment,
+    val startingPage: Int,
+    val overview: List<String>,
+    val secondary: OverviewSecondary
+)
+
+internal class DashboardTools(
+    val gnss: () -> Unit,
+    val environment: () -> Unit,
+    val battery: () -> Unit,
+    val courses: (() -> Unit)?,
+    val openDebug: (() -> Unit)?,
+    val openRoute: () -> Unit,
+    val changeOrientation: () -> Unit,
+    val markIssue: (Live) -> Unit,
+    val returnGuidance: RideCourse? = null
+)
+
+internal class DashboardMapPage(
+    val locked: Boolean,
+    val wide: Boolean,
+    val active: Boolean,
+    val toolsVisible: Boolean,
+    val lapNotice: Int?,
+    val onBrowsingChanged: (Boolean) -> Unit,
+    val onMeter: () -> Unit,
+    val onTap: () -> Unit
+)
+
+@Composable
+private fun rememberShowAverage(live: Live, layout: DashboardLayout): Boolean {
+    val target = layout.secondary.showsAverage(layout.equipment, live)
+    if (layout.secondary != OverviewSecondary.Auto) return target
+
+    // Keep the current label through a short dropout. The underlying readings are always live.
+    var average by remember(live.rideId, live.startMs) { mutableStateOf(target) }
+    LaunchedEffect(live.rideId, live.startMs, target) {
+        if (average != target) {
+            delay(3_000)
+            average = target
+        }
+    }
+    return average
+}
+
+@Composable
+internal fun RideDashboard(
+    live: Live,
+    ftp: Int,
+    powerStatus: String,
+    hrStatus: String,
+    layout: DashboardLayout,
+    recording: RecordingActions,
+    tools: DashboardTools,
+    courseUp: Boolean,
+    navigation: DashboardGuidance,
+    guidanceBanner: @Composable (locked: Boolean, showMap: () -> Unit) -> Unit,
+    mapContent: @Composable (DashboardMapPage) -> Unit
+) {
+    val showAverage = rememberShowAverage(live, layout)
+    val lastPage = DashboardPage.Map.ordinal
+    val pager = rememberPagerState(initialPage = layout.startingPage, pageCount = { lastPage + 1 })
     var mapBrowsing by remember {mutableStateOf(false)}
     val page=pager.settledPage
     val scope=rememberCoroutineScope()
-    val selectPage:(Int)->Unit={target -> scope.launch {pager.animateScrollToPage(target,animationSpec=tween(RoadMotion.settle))}}
-    var previousRidePage by rememberSaveable(live.rideId,live.state) { mutableStateOf<Int?>(null) }
-    LaunchedEffect(page) { if(page!=3) previousRidePage=null }
+    val selectPage:(Int)->Unit={target -> scope.launch {
+        // A tap on navigation should show guidance immediately. Animating through
+        // other instruments needlessly delays the first map frame. Swipes stay native.
+        if(target == DashboardPage.Map.ordinal) pager.scrollToPage(target)
+        else pager.animateScrollToPage(target,animationSpec=tween(RoadMotion.settle))
+    }}
+    // Remember the last settled instrument for every way into the map, including swipes
+    // and route alerts. Pausing or resuming on the map must not lose the return target.
+    var previousRidePage by rememberSaveable(live.rideId,live.startMs) { mutableIntStateOf(0) }
+    LaunchedEffect(page) { if(page != DashboardPage.Map.ordinal) previousRidePage=page }
     var locked by rememberSaveable(live.rideId) { mutableStateOf(false) }
-    var confirmRestart by rememberSaveable(live.rideId) { mutableStateOf(false) }
-    var confirmFinish by rememberSaveable { mutableStateOf(false) }
-    var quickMenu by remember {mutableStateOf(false)}
+    // Restore across rotation only for the same ride and pause state.
+    var confirmation by key(live.rideId,live.startMs,live.state,live.operationPending) {
+        rememberSaveable { mutableStateOf<RideEndAction?>(null) }
+    }
+    var quickMenu by remember(live.rideId,live.state,locked) {mutableStateOf(false)}
+    var showReturn by remember(live.rideId,live.startMs) { mutableStateOf(false) }
+    val supplyCourse=navigation.course
+    var supplyStart by remember(live.rideId,live.startMs,navigation.courseKey) { mutableStateOf<Double?>(null) }
+    val supplyLocation=supplyCourse?.let { course ->
+        key(live.rideId,live.startMs,navigation.courseKey) {
+            var lastM by rememberSaveable { mutableStateOf<Double?>(null) }
+            val position=supplyPosition(course.distanceM,navigation.progress,live.navigationFixReady) { lastM }
+            if(position!=null) {
+                SideEffect { lastM=position.meters }
+                supplyStart?.let { start ->
+                    SupplySheet(course,start,position) { supplyStart=null }
+                }
+            }
+            position
+        }
+    }
     var lapNotice by remember { mutableStateOf<Int?>(null) }
     var lastLap by remember(live.rideId) { mutableIntStateOf(live.lapNumber) }
     val view=LocalView.current
     val context=LocalContext.current
     val diagnostics=remember(context) { Diagnostics.get(context) }
     val control=RidePauseAction.forState(live.state)
-    val canSave=control!=RidePauseAction.Pause
+    val canDiscard=recording.discard!=null && RideEndAction.Discard.allowed(live.state)
+    val canRestart=RideEndAction.Restart.allowed(live.state)
     val markerMessage=remember(live.rideId){SnackbarHostState()}
     var markedAt by remember(live.rideId){mutableLongStateOf(0)}
     LaunchedEffect(markedAt,locked) {
         if(markedAt!=0L && !locked) {
             val response=markerMessage.showSnackbar("已标记 "+dateText(markedAt,"HH:mm:ss"),
-                actionLabel=onOpenDebug?.let {"问题与反馈"},duration=SnackbarDuration.Short)
-            if(response==SnackbarResult.ActionPerformed)onOpenDebug?.invoke()
+                actionLabel=tools.openDebug?.let {"问题与反馈"},duration=SnackbarDuration.Short)
+            if(response==SnackbarResult.ActionPerformed)tools.openDebug?.invoke()
         }
         markedAt=0L
     }
-    val canViewRoute = live.state == "paused" && !locked && page!=3 && live.rideId != null && onOpenRoute != null
+    val canViewRoute = live.state == "paused" && !locked && live.rideId != null &&
+        live.distanceM > 0
     LaunchedEffect(live.state) { if(live.state=="recovery") locked=false }
     LaunchedEffect(live.rideId,page) {
         diagnostics.event("ui","dashboard_page",mapOf("rideId" to live.rideId,"page" to page,"title" to dashboardPageNames.getOrNull(page)))
@@ -224,106 +290,197 @@ internal val instrumentMuted = Color(0xFFC0CBBD)
         } else lastLap=live.lapNumber
     }
     BackHandler(locked) {}
-    BoxWithConstraints(Modifier.fillMaxSize().background(rc.bg)) {
+    // While browsing, let the map's own BackHandler restore follow mode first.
+    BackHandler(page == DashboardPage.Map.ordinal && !locked && !mapBrowsing) {
+        selectPage(previousRidePage)
+    }
+    if (showReturn && live.rideId != null && tools.returnGuidance != null) {
+        ReturnRouteDialog(tools.returnGuidance, live, dismiss = { showReturn = false }) {
+            showReturn = false
+            selectPage(DashboardPage.Map.ordinal)
+        }
+    }
+    val controls=rememberRideControls(live,locked,page,quickMenu || showReturn || live.operationPending)
+    BoxWithConstraints(Modifier.fillMaxSize().background(rc.bg).rideControlTaps(controls)) {
         val scale=LocalDensity.current.fontScale
-        val viewportWidth=maxWidth
+        val viewportWidth=this.maxWidth
         val wide=maxWidth>maxHeight && maxWidth>=520.dp
-        val inlineHeader=wide && maxWidth>=(520f+260f*(scale-1f).coerceAtLeast(0f)).dp
+        val inlineHeader=wide && (maxWidth>=(520f+260f*(scale-1f).coerceAtLeast(0f)).dp ||
+            (maxHeight<=360.dp && maxWidth>=600.dp && scale<=1.5f))
         val headerGuide:(@Composable ()->Unit)?=when {
-            deviation!=null -> null
-            page!=3 && turnHint==null && urgentNavigation && guidanceBanner!=null -> { { guidanceBanner(locked,false){selectPage(3)} } }
-            segmentStatus.isNotBlank() -> { { Caption(segmentStatus,14,rc.green) } }
+            navigation.deviation!=null -> null
+            page != DashboardPage.Map.ordinal && navigation.turn==null && navigation.urgent -> { { guidanceBanner(locked) { selectPage(DashboardPage.Map.ordinal) } } }
+            navigation.segmentStatus.isNotBlank() -> { { Caption(navigation.segmentStatus,14,rc.green) } }
             else -> null
         }
-        val mapHasCourseLink=page==3 && climbCourse!=null && guidanceBanner!=null && deviation==null && turnHint==null
-        val showCourseMenu=onCourses!=null && !mapHasCourseLink
-        val hasMore=control==RidePauseAction.KeepPaused || canViewRoute || showCourseMenu || onEnvironment!=null || onMarkIssue!=null || onBattery!=null
-        Column(Modifier.fillMaxSize().padding(horizontal=if(wide)12.dp else 14.dp)) {
-            if(inlineHeader)Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
-                RideHeader(live,powerStatus,hrStatus,Modifier.weight(1f),compact=true,onGnss=onGnss.takeUnless {locked},
+        val onMap=page == DashboardPage.Map.ordinal
+        val controlsVisible=controls.shown || quickMenu
+        Column(Modifier.fillMaxSize().padding(horizontal=if(onMap)0.dp else if(wide)12.dp else 14.dp)) {
+            if(!onMap && inlineHeader)Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
+                RideHeader(live,powerStatus,hrStatus,Modifier.weight(1f),compact=true,onGnss=tools.gnss.takeUnless {locked},
                     showRideTiming=true,lapNotice=lapNotice,guide=headerGuide)
                 Spacer(Modifier.width(10.dp))
                 PageTabs(pager,lastPage,locked,selectPage,Modifier.width((52f*scale.coerceAtMost(1.5f)*(lastPage+1)).dp))
-            } else {
-                RideHeader(live,powerStatus,hrStatus,Modifier.fillMaxWidth().heightIn(min=48.dp),compact=false,onGnss=onGnss.takeUnless {locked},
+            } else if(!onMap) {
+                RideHeader(live,powerStatus,hrStatus,Modifier.fillMaxWidth().heightIn(min=48.dp),compact=false,onGnss=tools.gnss.takeUnless {locked},
                     showRideTiming=wide,lapNotice=lapNotice.takeIf {wide},guide=headerGuide)
                 PageTabs(pager,lastPage,locked,selectPage,Modifier.fillMaxWidth())
             }
-            Box(Modifier.fillMaxWidth().weight(1f)) {
-            HorizontalPager(state=pager,modifier=Modifier.fillMaxSize(),
-                userScrollEnabled=!locked && !(pager.currentPage==3 && mapBrowsing),beyondViewportPageCount=0,key={it}) {displayPage->
-                if(displayPage==3 && mapContent!=null) {
-                    Column(Modifier.fillMaxSize()) {
-                        if(deviation==null && turnHint==null) guidanceBanner?.invoke(locked,true,{selectPage(3)})
-                        mapContent(locked,wide,pager.currentPage==3) {mapBrowsing=it}
-                        BackHandler(page==3 && !locked && previousRidePage!=null) { previousRidePage?.let(selectPage);previousRidePage=null }
-                    }
-                } else {
-                    RideDataPage(live,ftp,displayPage,overview,wide,Modifier.fillMaxSize(),scrollEnabled=!locked,
-                        planned=if(displayPage==2) rememberPlannedClimb(climbCourse,climbProgress) else null)
-                }
+            live.recordingError?.let { error ->
+                Text(error,Modifier.fillMaxWidth().clip(RoadShape.control).background(rc.warning.copy(alpha=.12f))
+                    .semantics {liveRegion=LiveRegionMode.Assertive}.padding(horizontal=12.dp,vertical=8.dp),
+                    color=rc.warning,fontWeight=FontWeight.SemiBold,fontSize=14.sp,lineHeight=20.sp)
             }
-                RideNoticeOverlay(turnHint,segmentNotice,wide,locked,dismissTurn,Modifier.align(Alignment.TopCenter),
-                    deviation,deviationMeters,if(page!=3 && mapContent!=null) ({selectPage(3)}) else null)
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                // Reassign horizontal drags to the map only after the incoming swipe settles.
+                HorizontalPager(state=pager,modifier=Modifier.fillMaxSize(),
+                    userScrollEnabled=!locked && !onMap,beyondViewportPageCount=0,key={it}) {displayPage->
+                    if (displayPage == DashboardPage.Map.ordinal) {
+                        mapContent(DashboardMapPage(
+                            locked = locked, wide = wide, active = onMap,
+                            toolsVisible = controlsVisible && !locked, lapNotice = lapNotice,
+                            onBrowsingChanged = { mapBrowsing = it },
+                            onMeter = { selectPage(previousRidePage) },
+                            onTap = {
+                                controls.mapTap(pager.settledPage == DashboardPage.Map.ordinal && !pager.isScrollInProgress,
+                                    quickMenu || confirmation != null)
+                            }
+                        ))
+                    } else {
+                        RideDataPage(
+                            live, ftp, displayPage, layout.overview, wide, Modifier.fillMaxSize(), layout.equipment,
+                            scrollEnabled = !locked, showAverage = showAverage,
+                            planned = if (displayPage == DashboardPage.Climb.ordinal)
+                                rememberPlannedClimb(navigation.course, navigation.climbProgress) else null
+                        )
+                    }
+                }
+                if (!onMap) RideNoticeOverlay(
+                    navigation.turn, navigation.segment, wide, locked, navigation.dismiss,
+                    if (wide) Modifier.align(Alignment.TopEnd).fillMaxWidth(.49f) else Modifier.align(Alignment.BottomCenter),
+                    navigation.deviation, navigation.progress?.offRouteM, { selectPage(DashboardPage.Map.ordinal) }, compact = wide
+                )
                 if(!locked) SnackbarHost(markerMessage,Modifier.align(Alignment.BottomCenter).widthIn(max=420.dp)) { data ->
                     Snackbar(data,shape=RoadShape.control,containerColor=rc.ink,contentColor=rc.bg,actionColor=rc.bg)
                 }
             }
-            val actionHeight=(36f+20f*scale).dp.coerceAtLeast(56.dp)
+            val actionHeight=(36f+20f*scale).dp.coerceAtLeast(if(wide)56.dp else 64.dp)
             @Composable fun MoreActions() {
-                if(hasMore && !locked)Box {
-                    IconButton(onClick={quickMenu=true},modifier=Modifier.size(48.dp)) {
+                if(!locked)Box {
+                    val target=if(wide)Modifier.size(48.dp) else Modifier.width(48.dp).fillMaxHeight()
+                    Box(target.clickable(role=Role.Button) { quickMenu=true },contentAlignment=Alignment.Center) {
                         RoadSymbol(RoadIcon.More,rc.muted,contentDescription="骑行更多操作")
                     }
                     DropdownMenu(expanded=quickMenu,onDismissRequest={quickMenu=false}) {
-                        if(live.state=="paused" && onRestart!=null) DropdownMenuItem(text={Text("丢弃并重新开始")},onClick={quickMenu=false;confirmRestart=true})
-                        if(control==RidePauseAction.KeepPaused)DropdownMenuItem(text={Text("立即继续计时")},onClick={quickMenu=false;onResume()})
-                        if(showCourseMenu && onCourses!=null)DropdownMenuItem(text={Text("路线库")},leadingIcon={RoadSymbol(RoadIcon.Route)},onClick={quickMenu=false;onCourses()})
-                        if(canViewRoute && onOpenRoute!=null)DropdownMenuItem(text={Text("查看已骑路线")},leadingIcon={RoadSymbol(RoadIcon.Route)},onClick={quickMenu=false;previousRidePage=page;onOpenRoute();selectPage(3)})
-                        if(onBattery!=null)DropdownMenuItem(text={Text("电池使用"+(live.battery?.levelPercent?.let {" · $it%"} ?: ""))},leadingIcon={RoadSymbol(RoadIcon.Battery)},onClick={quickMenu=false;onBattery()})
-                        if(onEnvironment!=null)DropdownMenuItem(text={Text("天气与风")},leadingIcon={RoadSymbol(RoadIcon.Wind)},onClick={quickMenu=false;onEnvironment()})
-                        if(onMarkIssue!=null)DropdownMenuItem(text={Text("标记此刻")},leadingIcon={RoadSymbol(RoadIcon.Info)},onClick={
-                            quickMenu=false;onMarkIssue();markedAt=System.currentTimeMillis()
+                        if(control==RidePauseAction.KeepPaused)DropdownMenuItem(text={Text("立即继续计时")},
+                            enabled = !live.operationPending, onClick={quickMenu=false;recording.resume()})
+                        if(onMap) DropdownMenuItem(
+                            text={Text(if(courseUp)"切换为北向上" else "切换为车头朝上")},
+                            leadingIcon={RoadSymbol(RoadIcon.Straight)},onClick={quickMenu=false;tools.changeOrientation()})
+                        tools.courses?.let { openCourses ->
+                            DropdownMenuItem(text={Text("路线库")},leadingIcon={RoadSymbol(RoadIcon.Route)},
+                                onClick={quickMenu=false;openCourses()})
+                        }
+                        if(canViewRoute)DropdownMenuItem(text={Text("查看已骑路线")},leadingIcon={RoadSymbol(RoadIcon.Route)},onClick={
+                            quickMenu=false
+                            tools.openRoute()
+                            if(page != DashboardPage.Map.ordinal)selectPage(DashboardPage.Map.ordinal)
                         })
+                        if (tools.returnGuidance != null && live.rideId != null && live.state != "recovery") {
+                            val choice by tools.returnGuidance.selected.collectAsState()
+                            DropdownMenuItem(text = { Text(if (choice?.returning != null) "结束原路返回" else "原路返回") },
+                                leadingIcon = { RoadSymbol(RoadIcon.UTurn) }, enabled = !live.operationPending,
+                                onClick = { quickMenu = false; showReturn = true })
+                        }
+                        DropdownMenuItem(text={Text("电池使用"+(live.battery?.levelPercent?.let {" · $it%"} ?: ""))},leadingIcon={RoadSymbol(RoadIcon.Battery)},onClick={quickMenu=false;tools.battery()})
+                        if(supplyCourse!=null) {
+                            DropdownMenuItem(text={Text("沿途补给")},leadingIcon={RoadSymbol(RoadIcon.Water,LocalContentColor.current)},
+                                enabled=supplyLocation!=null && supplyLocation.meters<supplyCourse.distanceM,onClick={
+                                    quickMenu=false
+                                    supplyStart=supplyLocation?.meters
+                                })
+                        }
+                        DropdownMenuItem(text={Text("天气与风")},leadingIcon={RoadSymbol(RoadIcon.Wind)},onClick={quickMenu=false;tools.environment()})
+                        DropdownMenuItem(text={Text("标记此刻")},leadingIcon={RoadSymbol(RoadIcon.Info)},onClick={
+                            quickMenu=false;tools.markIssue(live);markedAt=System.currentTimeMillis()
+                        })
+                        if(canDiscard || canRestart) HorizontalDivider(color=rc.line)
+                        if(canRestart) DropdownMenuItem(text={Text("丢弃并重新开始")}, enabled = !live.operationPending,
+                            onClick={quickMenu=false;confirmation=RideEndAction.Restart})
+                        if(canDiscard) DropdownMenuItem(text={Text("丢弃并返回首页",color=MaterialTheme.colorScheme.error)},
+                            enabled = !live.operationPending, onClick={quickMenu=false;confirmation=RideEndAction.Discard})
                     }
                 }
             }
-            if(wide) {
-                Row(Modifier.fillMaxWidth().padding(vertical=4.dp).height(actionHeight),
-                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    if(!locked) {
-                        RideButton(control.label,if(control==RidePauseAction.Resume)"play" else "pause",if(control==RidePauseAction.Resume)onResume else onPause,
-                            Modifier.weight(1f).fillMaxHeight(),primary=true)
-                        RideButton(if(canSave)"保存" else "计圈",if(canSave)"save" else "flag",if(canSave)({confirmFinish=true}) else onLap,
-                            Modifier.weight(1f).fillMaxHeight(),enabled=canSave || live.state=="recording")
-                    }
-                    RideLockControl(locked,{locked=it},Modifier.weight(1f).fillMaxHeight(),compact=true)
-                    MoreActions()
+            if(!wide && !onMap) RideTiming(live,lapNotice,Modifier.fillMaxWidth().padding(top=4.dp,bottom=3.dp),stacked=viewportWidth.value/scale<300f)
+            if(controlsVisible) Row(Modifier.fillMaxWidth().rideActionBar(controls).padding(horizontal=if(onMap)12.dp else 0.dp)
+                .padding(top=if(onMap)8.dp else if(wide)4.dp else 0.dp,bottom=if(onMap)8.dp else 4.dp).height(actionHeight),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(wide)8.dp else 6.dp)) {
+                // Cancel an in-flight press if an automatic transition swaps "计圈" and "保存".
+                // Leave the touch lock outside this key so its hold survives auto-pause.
+                if(!locked) key(live.state) {
+                    RecordingButtons(live, control, recording) { confirmation = RideEndAction.Save }
                 }
-            } else {
-                RideTiming(live,lapNotice,Modifier.fillMaxWidth().padding(top=4.dp,bottom=3.dp),stacked=viewportWidth.value/scale<300f)
-                Row(Modifier.fillMaxWidth().padding(bottom=4.dp).height(actionHeight),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
-                    if(!locked) {
-                        RideButton(control.label,if(control==RidePauseAction.Resume)"play" else "pause",if(control==RidePauseAction.Resume)onResume else onPause,
-                            Modifier.weight(1f).fillMaxHeight(),primary=true)
-                        RideButton(if(canSave)"保存" else "计圈",if(canSave)"save" else "flag",if(canSave)({confirmFinish=true}) else onLap,
-                            Modifier.weight(1f).fillMaxHeight(),enabled=canSave || live.state=="recording")
-                    }
-                    RideLockControl(locked,{locked=it},Modifier.weight(1f).fillMaxHeight(),compact=true)
-                    MoreActions()
-                }
+                RideLockControl(locked,{locked=it},Modifier.weight(1f).fillMaxHeight(),compact=true)
+                MoreActions()
             }
         }
-        if(deviation==null && !urgentNavigation && turnHint==null && segmentNotice==null) RideMessageStrip(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal=if(wide)12.dp else 14.dp))
+        if(live.recordingError==null && !navigation.hasNotice && !navigation.urgent) {
+            RideMessageStrip(Modifier.align(if(onMap && wide) Alignment.TopEnd else Alignment.TopCenter)
+                .fillMaxWidth(if(onMap && wide).48f else 1f)
+                .padding(top=if(onMap && !wide)216.dp else 0.dp).padding(horizontal=if(wide)12.dp else 14.dp),locked=locked)
+        }
     }
-    if (confirmRestart && live.state == "paused") RoadConfirmation(
-        "丢弃本次并重新开始？", "本次已记录 ${decimal(live.distanceM/1000,2)} km，计时 ${clockText(live.movingSec)}。",
-        "重新开始", "保留记录", destructive = true, onDismiss = { confirmRestart = false }
-    ) { confirmRestart = false; onRestart?.invoke() }
-    if (confirmFinish) RoadConfirmation("结束并保存骑行？",
-        "${decimal(live.distanceM/1000,2)} km   ·   骑行计时 ${clockText(live.movingSec)}", "结束并保存", "返回码表",
-        onDismiss = { confirmFinish = false }) { confirmFinish = false; onFinish() }
+    confirmation?.takeIf { it.allowed(live.state) }?.let { action ->
+        RideEndConfirmation(action, live, onDismiss = { confirmation = null }) {
+            confirmation = null
+            recording.confirm(action, live)
+        }
+    }
+}
 
+@Composable
+private fun RowScope.RecordingButtons(
+    live: Live,
+    control: RidePauseAction,
+    recording: RecordingActions,
+    confirmSave: () -> Unit
+) {
+    // Block repeat taps immediately. Only a slow write should replace the controls visually.
+    if (live.operationPending) {
+        var slow by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            delay(350)
+            slow = true
+        }
+        if (slow) {
+            Row(
+                Modifier.weight(2f).fillMaxHeight().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(Modifier.size(18.dp), color = rc.green, strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Caption("正在保存记录", 14, rc.ink)
+            }
+            return
+        }
+    }
+    val resume = control == RidePauseAction.Resume
+    val save = RideEndAction.Save.allowed(live.state)
+    val size = Modifier.weight(1f).fillMaxHeight()
+    RideButton(
+        control.label, if (resume) RoadIcon.Play else RoadIcon.Pause,
+        if (resume) recording.resume else recording.pause,
+        size, primary = true, enabled = !live.operationPending,
+        clickLabel = if (control == RidePauseAction.KeepPaused) "改为手动暂停，起步后仍保持暂停" else null
+    )
+    RideButton(
+        if (save) "保存" else "计圈", if (save) RoadIcon.Check else RoadIcon.Flag,
+        if (save) confirmSave else recording.lap, size,
+        enabled = !live.operationPending && (save || live.state == "recording"),
+        clickLabel = if (save) "确认结束并保存骑行" else null
+    )
 }
 
 @Composable private fun PageTabs(pager:PagerState,lastPage:Int,locked:Boolean,select:(Int)->Unit,modifier:Modifier) {
@@ -340,7 +497,7 @@ internal val instrumentMuted = Color(0xFFC0CBBD)
         }
         Box(Modifier.align(Alignment.BottomStart)
             .offset(x=tabWidth*(pager.currentPage+pager.currentPageOffsetFraction)+(tabWidth-22.dp)/2)
-            .padding(bottom=3.dp).size(22.dp,3.dp).background(ember,CircleShape))
+            .padding(bottom=3.dp).size(22.dp,3.dp).background(rc.accent,CircleShape))
     }
 }
 
@@ -349,7 +506,7 @@ internal val instrumentMuted = Color(0xFFC0CBBD)
     val running=l.state=="recording"
     val title=when(l.state) {"recovery"->"待恢复";"autoPaused"->"自动暂停";"paused"->"已暂停";else->"记录中"}
     val good=rc.green
-    val statusColor=animateColorAsState(if(running)good else ember,tween(RoadMotion.feedback),label="骑行状态")
+    val statusColor=animateColorAsState(if(running)good else rc.accent,tween(RoadMotion.feedback),label="骑行状态")
     BoxWithConstraints(modifier.heightIn(min=48.dp)) {
         val scale=LocalDensity.current.fontScale
         val concise=compact || maxWidth.value/scale<360f
@@ -367,7 +524,7 @@ internal val instrumentMuted = Color(0xFFC0CBBD)
                 Caption(if(showingLapNotice)"已计圈" else visibleTitle,12,
                     if(showRideTiming && lapNotice!=null)good else rc.ink,
                     Modifier.clearAndSetSemantics {contentDescription=if(showingLapNotice)"第 $lapNotice 圈已记录" else title},bold=true)
-                if(l.state=="autoPaused") Caption(if((l.recordedSpeedKmh ?: 0.0)>4.0) "检测到移动" else "起步后继续",10,rc.muted)
+                l.autoPauseHint?.let { Caption(it,10,rc.muted) }
             }
             Numeral(clockText(l.movingSec),if(concise)23f else 26f,rc.ink)
             if(showTiming && guide==null) {
@@ -380,16 +537,15 @@ internal val instrumentMuted = Color(0xFFC0CBBD)
             }
             Spacer(Modifier.weight(1f))
             if(guide!=null) { guide(); return@Row }
-            val gps=l.gpsStatus
-            val gpsLabel=if(gps.contains("±")) gps.substringAfter("±").trim().let {"±"+it.replace(" ","")}
-                else when {gps.contains("权限")->"权限";gps.contains("关闭")->"未开";gps.contains("中断")->"失联";else->"寻星"}
+            val gps=if(l.state=="recovery") "已停止" else l.gpsStatus
+            val gpsLabel=if(l.state=="recovery") "已停" else l.gps.compactLabel
             Box(Modifier.then(if(onGnss!=null)Modifier.clickable(role=Role.Button,onClickLabel="卫星定位",onClick=onGnss) else Modifier)
                 .then(if(iconOnlyGps)Modifier.widthIn(min=48.dp).semantics(mergeDescendants=true) {contentDescription="卫星定位：$gps"} else Modifier)
                 .heightIn(min=48.dp).padding(horizontal=3.dp),contentAlignment=Alignment.Center) {
-                StatusMark("gps",if(iconOnlyGps)"" else gpsLabel,if(gps.contains("±"))good else rc.muted)
+                StatusMark("gps",if(iconOnlyGps)"" else gpsLabel,if(l.state!="recovery" && l.navigationFixReady) good else rc.muted)
             }
-            if(!concise || powerStatus!="未选择")SensorMark("bolt","功率",powerStatus,l.power!=null,good,concise,iconOnlySensors)
-            if(!concise || hrStatus!="未选择")SensorMark("heart","心率",hrStatus,l.hr!=null,good,concise,iconOnlySensors)
+            if(powerStatus!="未选择")SensorMark("bolt","功率",powerStatus,l.power!=null,good,concise,iconOnlySensors)
+            if(hrStatus!="未选择")SensorMark("heart","心率",hrStatus,l.hr!=null,good,concise,iconOnlySensors)
         }
     }
 }
@@ -425,18 +581,40 @@ internal val instrumentMuted = Color(0xFFC0CBBD)
     }
 }
 
-@Composable private fun RideButton(text:String,icon:String,action:()->Unit,modifier:Modifier,
-                                  primary:Boolean=false,enabled:Boolean=true) {
+@Composable private fun RideButton(text:String,icon:RoadIcon,action:()->Unit,modifier:Modifier,
+                                  primary:Boolean=false,enabled:Boolean=true,clickLabel:String?=null) {
     val bg=if(primary)rc.ink else rc.surface
     val fg=if(primary)rc.bg else rc.ink.copy(alpha=if(enabled)1f else .45f)
     BoxWithConstraints(modifier.heightIn(min=48.dp).clip(RoadShape.control).background(bg)
         .border(1.dp,if(primary)bg else rc.line,RoadShape.control)
-        .clickable(enabled=enabled,role=Role.Button,onClick=action),contentAlignment=Alignment.Center) {
-        val inline=maxWidth.value>=35f+text.length*14f*LocalDensity.current.fontScale
-        if(inline)Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            RideIcon(icon,fg,Modifier.size(18.dp));Caption(text,14,fg,bold=true)
-        } else Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(2.dp)) {
-            RideIcon(icon,fg,Modifier.size(16.dp));Caption(text,14,fg,bold=true)
+        .clickable(enabled=enabled,role=Role.Button,onClickLabel=clickLabel,onClick=action),contentAlignment=Alignment.Center) {
+        RideControlLabel(text,icon,fg,maxWidth)
+    }
+}
+
+internal enum class RideControlLayout { Inline, Stacked, TwoLines }
+
+internal fun rideControlLayout(width:Dp,fontScale:Float,label:String):RideControlLayout {
+    val labelWidth=label.length*14f*fontScale
+    return when {
+        width.value>=labelWidth+35f -> RideControlLayout.Inline
+        label.length>2 && width.value<labelWidth+6f -> RideControlLayout.TwoLines
+        else -> RideControlLayout.Stacked
+    }
+}
+
+@Composable internal fun RideControlLabel(text:String,icon:RoadIcon,fg:Color,width:Dp) {
+    when(rideControlLayout(width,LocalDensity.current.fontScale,text)) {
+        RideControlLayout.Inline -> Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            RoadSymbol(icon,fg,Modifier.size(18.dp));Caption(text,14,fg,bold=true)
+        }
+        RideControlLayout.Stacked -> Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(2.dp)) {
+            RoadSymbol(icon,fg,Modifier.size(16.dp));Caption(text,14,fg,bold=true)
+        }
+        RideControlLayout.TwoLines -> Column(Modifier.clearAndSetSemantics { contentDescription=text },
+            horizontalAlignment=Alignment.CenterHorizontally) {
+            Caption(text.take(2),14,fg,bold=true)
+            Caption(text.drop(2),14,fg,bold=true)
         }
     }
 }
@@ -446,6 +624,13 @@ internal fun rideDataMinimumHeight(width:Dp,fontScale:Float,wide:Boolean,fieldCo
     val readouts=rideReadoutRowHeight(fontScale)*((fieldCount+columns-1)/columns)
     val instrument=(60f+138f*fontScale).dp
     return if(wide)maxOf(instrument,readouts) else instrument+readouts+8.dp
+}
+
+// A compact landscape grid can give up its footer. Keep the editor's normal minimum for tap targets.
+internal fun rideDataCollapse(normalHeight:Dp,available:Dp,instrumentHeight:Dp,scale:Float,wide:Boolean):Dp {
+    if(available>=normalHeight)return 0.dp
+    val limit=if(wide)normalHeight-instrumentHeight else instrumentHeight-(50f+88f*scale).dp
+    return (normalHeight-available).coerceAtMost(limit.coerceAtLeast(0.dp))
 }
 
 /** Fits long numeric values after the layout has reserved space for labels and units. */
@@ -469,20 +654,25 @@ internal fun rideDataMinimumHeight(width:Dp,fontScale:Float,wide:Boolean,fieldCo
 
 /** Shared by the live pager and the layout editor. Minimum content height protects labels at large font scales. */
 @Composable internal fun RideDataPage(live:Live,ftp:Int,page:Int,overview:List<String>,wide:Boolean,
-    modifier:Modifier=Modifier,onReadoutClick:((Int)->Unit)?=null,selectedReadout:Int?=null,scrollEnabled:Boolean=true,planned:PlannedClimb?=null) {
+    modifier:Modifier=Modifier,equipment:DashboardEquipment,onReadoutClick:((Int)->Unit)?=null,selectedReadout:Int?=null,scrollEnabled:Boolean=true,planned:PlannedClimb?=null,showAverage:Boolean=false) {
+    val lapTraining=page==DashboardPage.Training.ordinal && equipment.lapTraining
+    val instrumentPage=if(lapTraining)DashboardPage.Overview.ordinal else page
     val scale=LocalDensity.current.fontScale
     BoxWithConstraints(modifier) {
-        val minimumInstrument=(60f+138f*scale).dp
-        val minHeight=rideDataMinimumHeight(maxWidth,scale,wide,DashboardPage.entries[page].readoutCount(overview.size))
+        val normalInstrument=(60f+138f*scale).dp
+        val normalHeight=rideDataMinimumHeight(maxWidth,scale,wide,DashboardPage.entries[page].readoutCount(overview.size))
+        val collapse=rideDataCollapse(normalHeight,maxHeight,normalInstrument,scale,wide)
+        val minimumInstrument=normalInstrument-collapse
+        val minHeight=normalHeight-collapse
         val contentHeight=if(maxHeight==Dp.Infinity)minHeight else maxOf(maxHeight,minHeight)
         Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState(),enabled=scrollEnabled)) {
             if(wide)Row(Modifier.fillMaxWidth().height(contentHeight),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                MainInstrument(live,ftp,page,Modifier.weight(1.02f).fillMaxHeight(),planned,inspectEnabled=scrollEnabled)
-                RideReadouts(live,page,Modifier.weight(1f).fillMaxHeight(),true,overview,onReadoutClick,selectedReadout)
+                MainInstrument(live,ftp,instrumentPage,Modifier.weight(1.02f).fillMaxHeight(),planned,inspectEnabled=scrollEnabled,showAverage=showAverage,lapTraining=lapTraining)
+                RideReadouts(live,page,Modifier.weight(1f).fillMaxHeight(),true,overview,equipment,onReadoutClick,selectedReadout)
             } else Column(Modifier.fillMaxWidth().height(contentHeight),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 val surplus=(contentHeight-minHeight).coerceAtLeast(0.dp)
-                MainInstrument(live,ftp,page,Modifier.fillMaxWidth().height(minimumInstrument+surplus*.38f),planned,inspectEnabled=scrollEnabled)
-                RideReadouts(live,page,Modifier.fillMaxWidth().weight(1f),false,overview,onReadoutClick,selectedReadout)
+                MainInstrument(live,ftp,instrumentPage,Modifier.fillMaxWidth().height(minimumInstrument+surplus*.38f),planned,inspectEnabled=scrollEnabled,showAverage=showAverage,lapTraining=lapTraining)
+                RideReadouts(live,page,Modifier.fillMaxWidth().weight(1f),false,overview,equipment,onReadoutClick,selectedReadout)
             }
         }
     }

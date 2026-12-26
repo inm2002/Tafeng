@@ -20,16 +20,52 @@ internal fun sameRecordedGeometry(saved:List<List<RoutePoint>>,recorded:List<Lis
     }
 }
 
-/** Only run when explicitly opening an older unlabelled multi-line route. Endpoints merely shortlist rides. */
-internal fun legacyCourseGeometry(context:Context,course:BikeCourse):BikeCourse {
+/** An imported break is authoritative unless the full 1.1.1 recording can explain it. */
+internal fun BikeCourse.canRecoverManualStops(): Boolean =
+    segments.size > 1 && cues.isEmpty() && pauseJoins.isEmpty() &&
+        segments.all { it.size >= 2 } && (1 until segments.size).all { i ->
+            pauseDistance(segments[i-1].last(), segments[i].first()) <= sameStopRadiusM
+        }
+
+internal data class RecordedCourseSource(val ride: Ride, val runs: List<RecordedRun>, val pauses: List<ReplayPause>)
+
+/** Check uniqueness before consulting names. A second exact match with another title is still ambiguous. */
+internal fun <T> recoverRecordedCourse(course: BikeCourse, originalName: String?, candidates: List<T>,
+                                       roads: PauseRoadLookup, load: (T) -> RecordedCourseSource?): BikeCourse? {
+    if (originalName != null && !course.canRecoverManualStops()) return null
+    var match: RecordedCourseSource? = null
+    for (candidate in candidates) {
+        val current = load(candidate) ?: return null // Cannot rule out a second match.
+        val runs = current.runs
+        val exported = when {
+            runs.size == course.segments.size -> runs.map { it.points }
+            originalName != null && runs.size > course.segments.size && current.pauses.any { it.automatic } ->
+                courseFromRuns(course.name, runs, current.pauses, roads, legacyExport = true).segments
+            else -> continue
+        }
+        if (!sameRecordedGeometry(course.segments, exported)) continue
+        if (match != null) return null
+        match = current
+    }
+    val source = match ?: return null
+    if (originalName == null) return courseFromRuns(course.name, source.runs, source.pauses, roads)
+    // 1.1.1 stored this title in the GPX. Editing the library name/category only changes its header.
+    val savedName = source.ride.title?.trim()?.takeIf { it.isNotEmpty() }
+        ?: dateText(source.ride.startMs, "yyyy-MM-dd HH-mm") + " 骑行"
+    if (source.ride.isSimulated || originalName != savedName) return null
+    return repairManualStops(course, source.runs, source.pauses, roads)
+}
+
+/** Endpoints merely shortlist rides. Keep the old route intact on query or evidence failure. */
+internal fun legacyCourseGeometry(context:Context, course:BikeCourse, originalName:String? = null):BikeCourse {
     if(course.segments.size<2 || course.cues.isNotEmpty())return derivedStoredCourse(context,course)
     val start=course.segments.first().first()
     val end=course.segments.last().last()
     val limit=8
-    val source=try {
+    val recovered=try {
         Store(context).use {store ->
             // The (ride,time) index allows these two per-ride endpoint probes without reading its full track.
-            val query="""SELECT r.id FROM rides r
+            val query="""SELECT r.id,r.start FROM rides r
                 JOIN samples first ON first.rowid=(SELECT rowid FROM samples WHERE ride=r.id
                     AND lat BETWEEN -90 AND 90 AND lon BETWEEN -180 AND 180 ORDER BY time,rowid LIMIT 1)
                 JOIN samples last ON last.rowid=(SELECT rowid FROM samples WHERE ride=r.id
@@ -40,26 +76,23 @@ internal fun legacyCourseGeometry(context:Context,course:BikeCourse):BikeCourse 
             val ids=store.readableDatabase.rawQuery(query,arrayOf(start.lat.toString(),end.lat.toString(),
                 start.gpsLongitude().toString(),start.gpsLongitude().toString(),
                 end.gpsLongitude().toString(),end.gpsLongitude().toString(),(limit+1).toString())).use {c->
-                buildList {while(c.moveToNext()) add(c.getLong(0))}
+                buildList {while(c.moveToNext()) add(c.getLong(0) to c.getLong(1))}
             }
-            if(ids.size>limit)return@use null
-            var unique:Pair<List<Sample>,List<ReplayPause>>?=null
-            for(id in ids) {
+            if(ids.isEmpty() || ids.size>limit)return@use null
+            recoverRecordedCourse(course, originalName, ids, localPauseRoadLookup(context)) { (id, startMs) ->
                 // An export can have many fewer vertices than the source has one-second sensor rows.
                 // Skip the search altogether when a plausible source exceeds the migration budget.
                 val oversized=store.readableDatabase.rawQuery(
                     "SELECT 1 FROM samples WHERE ride=? LIMIT 1 OFFSET 120000",arrayOf(id.toString())
                 ).use {it.moveToFirst()}
-                if(oversized)return@use null
-                val samples=store.samples(id)
-                if(!sameRecordedGeometry(course.segments,routeSegments(samples)))continue
-                if(unique!=null)return@use null
-                val ride=store.ride(id) ?: continue
-                unique=samples to replayPauses(ride,store.events(id))
+                if(oversized)return@recoverRecordedCourse null
+                val runs=recordedRuns(store.samples(id))
+                val events=store.events(id)
+                val ride=store.ride(id)?.takeIf {it.startMs == startMs && it.status == "saved"}
+                    ?: return@recoverRecordedCourse null
+                RecordedCourseSource(ride, runs, replayPauses(ride,events))
             }
-            unique
         }
     } catch(_:SQLiteException){null}
-    return if(source!=null)derivedRecordedCourse(context,course.name,source.first,source.second)
-        else derivedStoredCourse(context,course)
+    return recovered ?: derivedStoredCourse(context,course)
 }

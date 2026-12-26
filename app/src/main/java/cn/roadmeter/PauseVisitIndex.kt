@@ -75,7 +75,8 @@ internal class PauseVisitIndex(private val lines: List<List<RoutePoint>>) {
         val visits = mutableListOf<Visit>()
         val before = awayFromPause(lines[boundary-1], false)
         val after = awayFromPause(lines[boundary], true)
-        var nearby = 0
+        var searchedEdges = 0
+        var candidatePoints = 0
         for (fix in fixes) {
             val line = lines[fix.line]
             val allowed = when(fix.line) {
@@ -86,8 +87,6 @@ internal class PauseVisitIndex(private val lines: List<List<RoutePoint>>) {
             if (fix.position !in allowed) continue
             val firstOffset = gap.vector(line[fix.position])
             if (firstOffset.length > tolerance) continue
-            // Hundreds of passes through the same point cannot disambiguate a small gap cheaply.
-            if (++nearby > 64) return PauseRoadMatch.Conflict
             for (step in listOf(1, -1)) {
                 val fromDirection = tangent(line, fix.position, -step, gap, allowed) ?: continue
                 if (fromDirection.dot(approach) > -.86) continue
@@ -100,6 +99,9 @@ internal class PauseVisitIndex(private val lines: List<List<RoutePoint>>) {
                 var searchLimit = minOf(600.0, gap.distance * 4 + 60)
                 var reachedExit = false
                 while (end in allowed && abs(end - fix.position) < 256) {
+                    // A short restart on a circuit can match many overlapping windows
+                    // of the same pass. Bound the actual search, not the number of laps.
+                    if (++searchedEdges > 32_768) return PauseRoadMatch.Conflict
                     length += pauseDistance(line[previous], line[end])
                     if (length > searchLimit) break
                     val offset = gap.vector(line[end]) - gap.chord
@@ -116,8 +118,9 @@ internal class PauseVisitIndex(private val lines: List<List<RoutePoint>>) {
                             // junction is not an alternative path within this pass.
                             searchLimit = minOf(searchLimit, length + 2*tolerance)
                             val indices = if (step > 0) fix.position..end else fix.position downTo end
+                            candidatePoints += abs(end - fix.position) + 1
+                            if (candidatePoints > 8192) return PauseRoadMatch.Conflict
                             visits.add(Visit(indices.map { line[it] }, firstOffset.length + offset.length))
-                            if (visits.size >= 96) return PauseRoadMatch.Conflict
                         }
                     }
                     previous = end
@@ -128,17 +131,19 @@ internal class PauseVisitIndex(private val lines: List<List<RoutePoint>>) {
         val best = visits.minByOrNull { it.residual } ?: return PauseRoadMatch.Unavailable
         // A better snap can select a representative of one corridor, never choose between
         // two ridden paths that start and end at the same junctions.
-        val shapes = mutableListOf<PauseShape>()
+        val shapes = visits.map { alignedPauseShape(gap, it.path) ?: return PauseRoadMatch.Conflict }
+        // At equal progress, two paths within half the tolerance of the same chord
+        // are within tolerance of one another. This also holds between linear vertices.
+        if (shapes.all { it.followsChord(gap.chord) }) return PauseRoadMatch.Found(best.path)
         var comparisons = 0
-        for (candidate in visits) {
-            val other = alignedPauseShape(gap,candidate.path) ?: return PauseRoadMatch.Conflict
-            for (prior in shapes) {
+        for ((i, other) in shapes.withIndex()) {
+            for (j in 0 until i) {
+                val prior = shapes[j]
                 // Count vertex evaluations so many almost-identical laps cannot force
                 // quadratic work for every pause. Ambiguity is preferable to guessing.
                 comparisons += prior.points.size + other.points.size
                 if (comparisons > 65_536 || !prior.agreesWith(other)) return PauseRoadMatch.Conflict
             }
-            shapes.add(other)
         }
         return PauseRoadMatch.Found(best.path)
     }
@@ -156,7 +161,13 @@ internal class PauseVisitIndex(private val lines: List<List<RoutePoint>>) {
 
 }
 
+private const val corridorToleranceM = 8.0
+
 private class PauseShape(val points: List<PauseVector>, private val fractions: DoubleArray) {
+    fun followsChord(chord: PauseVector) = points.indices.all { i ->
+        (points[i] - chord * fractions[i]).length <= corridorToleranceM / 2
+    }
+
     fun agreesWith(other: PauseShape): Boolean {
         var i=0
         var j=0
@@ -164,7 +175,7 @@ private class PauseShape(val points: List<PauseVector>, private val fractions: D
         // of either one in travel order; shared vertices traversed in reverse can differ.
         while(i < points.lastIndex && j < other.points.lastIndex) {
             val next=minOf(fractions[i+1],other.fractions[j+1])
-            if((at(i,next)-other.at(j,next)).length > 8.0)return false
+            if((at(i,next)-other.at(j,next)).length > corridorToleranceM)return false
             if(next==fractions[i+1])i++
             if(next==other.fractions[j+1])j++
         }

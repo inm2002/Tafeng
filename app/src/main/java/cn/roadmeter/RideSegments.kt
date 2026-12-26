@@ -38,6 +38,8 @@ internal class RideSegments(private val context:Context,private val store:Store,
     private var riding=ride
     private var rideStart=ride?.let(store::ride)?.startMs
     private var challenge=ride?.let(store::challenge)
+    // begin() consumes the pending selection. An interrupted ride keeps its own stored target.
+    val activeChallenge: String? get() = challenge.takeIf { riding != null }
     private val capturedLiveSegments=mutableSetOf<String>()
     private var warmed=ride?.let(store::warmupEnd)!=null
     private var noticeUntil=0L
@@ -93,26 +95,27 @@ internal class RideSegments(private val context:Context,private val store:Store,
         clearNotices()
         matchers.forEach {it.reset()}
     }
-    private fun persistInterruption(matcher:SegmentMatcher):SegmentResult? {
-        val result=matcher.takeInterruption() ?: return null
-        val id=riding ?: return null
-        store.saveSegment(id,result)
-        resultsRevision.update {it+1}
-        return result
-    }
-    fun transition(time:Long,to:String) {
+    // Matchers belong to the main thread. Immutable results travel with the checkpoint
+    // so a rolled-back pause, sample or finish cannot leave a segment behind.
+    fun transition(time: Long, to: String): List<SegmentResult> {
         clearNotices()
-        for(matcher in matchers) {
-            if(to=="recording")matcher.resume(time) else matcher.pause(time,to=="autoPaused")
-            persistInterruption(matcher)
+        return matchers.mapNotNull { matcher ->
+            if (to == "recording") matcher.resume(time) else matcher.pause(time, to == "autoPaused")
+            matcher.takeInterruption()
         }
     }
-    fun finishAttempts() {
-        for(matcher in matchers) {
-            matcher.interrupt("骑行结束")
-            persistInterruption(matcher)
-        }
+
+    fun finishAttempts(): List<SegmentResult> = matchers.mapNotNull { matcher ->
+        matcher.interrupt("骑行结束")
+        matcher.takeInterruption()
     }
+
+    fun restoreWarmup(rideId: Long) {
+        if (riding == rideId) warmed = store.warmupEnd(rideId) != null
+    }
+
+    fun resultsSaved() { resultsRevision.update { it + 1 } }
+
     fun reviewSavedRide(rideId:Long) = reviewHistory(rideId)
 
     private fun reviewHistory(onlyRide:Long?=null) {
@@ -202,15 +205,19 @@ internal class RideSegments(private val context:Context,private val store:Store,
             entry
         }
     }
-    fun sample(s:Sample,accuracy:Double?) {
-        val rideId=riding ?: return
+    fun sample(s:Sample,accuracy:Double?): List<SegmentResult> {
+        if (riding == null) return emptyList()
+        val results = mutableListOf<SegmentResult>()
         val point=if(s.lat!=null && s.lon!=null) RoutePoint(s.lat,s.lon) else null
         val now=android.os.SystemClock.elapsedRealtime()
         val starts=mutableListOf<Pair<CourseEntry,Long>>()
         val finishes=mutableListOf<Pair<CourseEntry,Long>>()
         val interrupted=mutableListOf<Pair<CourseEntry,Long>>()
         fun recordInterruption(matcher:SegmentMatcher) {
-            persistInterruption(matcher)?.let {interrupted.add(matcher.entry to ((it.end-it.start)/1000))}
+            matcher.takeInterruption()?.let {
+                results.add(it)
+                interrupted.add(matcher.entry to scoreSeconds(it.end-it.start))
+            }
         }
         val observation=s.fixObservedMs ?: s.timeMs
         for(matcher in matchers) {
@@ -225,8 +232,8 @@ internal class RideSegments(private val context:Context,private val store:Store,
                 starts.add(matcher.entry to 0L)
             }
             if(result!=null) {
-                store.saveSegment(rideId,result)
-                finishes.add(matcher.entry to ((result.end-result.start)/1000))
+                results.add(result)
+                finishes.add(matcher.entry to scoreSeconds(result.end-result.start))
                 if(challenge==result.id)warmed=true
             }
         }
@@ -234,7 +241,6 @@ internal class RideSegments(private val context:Context,private val store:Store,
         publish(starts,SegmentEvent.START,now)
         publish(finishes,SegmentEvent.FINISH,now)
         if(finishes.isNotEmpty()) {
-            resultsRevision.update { it+1 }
             val (entry,seconds)=finishes.first()
             status.value=if(finishes.size==1)entry.name+" · "+clockText(seconds) else "${finishes.size} 个赛段已完成"
             noticeUntil=s.timeMs+3500
@@ -248,9 +254,10 @@ internal class RideSegments(private val context:Context,private val store:Store,
                 else -> ""
             }
         }
+        return results
     }
     suspend fun save(course:BikeCourse):CourseEntry {
-        require(course.distanceM>=60 && (1 until course.segments.size).all {course.validPauseJoin(it)!=null}) {
+        require(reachesMinimumSegmentDistance(course.distanceM) && (1 until course.segments.size).all {course.validPauseJoin(it)!=null}) {
             "请选择同一连续路段内至少 60 米的轨迹。"
         }
         val entry=withContext(Dispatchers.IO){library.save(course)}

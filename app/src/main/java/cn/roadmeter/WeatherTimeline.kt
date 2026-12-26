@@ -39,7 +39,7 @@ internal fun weatherTimeline(samples:List<Sample>,start:Long,end:Long,bins:Int=3
     for((index,s) in samples.withIndex()) {
         if(s.elapsedSec<start)continue
         if(s.elapsedSec>end)break
-        if(index<samples.lastIndex && samples[index+1].elapsedSec==s.elapsedSec)continue
+        if(!samples.sensorSlot(index))continue
         recorded++
         val wind=s.windSpeedMps?.takeIf {it.isFinite() && it>=0}
         val direction=s.windFromDegrees?.takeIf {it.isFinite() && it in 0.0..360.0}

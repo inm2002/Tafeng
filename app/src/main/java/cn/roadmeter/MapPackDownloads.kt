@@ -10,9 +10,15 @@ import java.io.IOException
 import java.util.Locale
 import java.util.UUID
 
-internal data class MapRegion(val slug: String, val name: String, val approximateMb: String) {
-    val path get() = (if (slug == "taiwan") "asia/" else "asia/china/") + slug + ".map"
-    val estimatedBytes get() = kotlin.math.ceil(approximateMb.toDouble() * 1024 * 1024).toLong()
+private fun estimatedMapBytes(mb: String) = kotlin.math.ceil(mb.toDouble() * 1024 * 1024).toLong()
+
+internal data class MapRegion(val slug: String, val name: String, val approximateMb: String, val poiBytes: Long = 0L) {
+    private val basePath get() = (if (slug == "taiwan") "asia/" else "asia/china/") + slug
+    val path get() = "$basePath.map"
+    val poiPath get() = "$basePath.poi"
+    val estimatedBytes = estimatedMapBytes(approximateMb)
+    val bundleBytes get() = estimatedBytes + poiBytes
+    fun downloadBytes(roadCached: Boolean) = if (roadCached) poiBytes else bundleBytes
 }
 
 internal const val mapSpaceReserve = 16L * 1024 * 1024
@@ -43,54 +49,56 @@ internal fun keepMapTransferAfter(failure: Exception?) = failure != null && fail
 internal data class DownloadedMapFile(val uri: Uri, val bytes: Long?)
 internal data class MapDiskSpace(val downloadFree: Long, val installFree: Long, val shared: Boolean)
 
-// Mapsforge's China directory uses these English filenames. Offer only listed regions.
+// Mapsforge directory estimates in MiB, roads (maps/v5) then place names (pois/v4).
+// Actual transfer lengths and installed sizes come from the downloaded files.
 internal val mapRegions = """
-anhui 安徽 52
-beijing 北京 34
-chongqing 重庆 36
-fujian 福建 48
-gansu 甘肃 104
-guangdong 广东 169
-guangxi 广西 66
-guizhou 贵州 38
-hainan 海南 19
-hebei 河北 127
-heilongjiang 黑龙江 82
-henan 河南 64
-hong-kong 香港 28
-hubei 湖北 64
-hunan 湖南 58
-inner-mongolia 内蒙古 171
-jiangsu 江苏 94
-jiangxi 江西 57
-jilin 吉林 46
-liaoning 辽宁 40
-macau 澳门 2.3
-ningxia 宁夏 14
-qinghai 青海 46
-shaanxi 陕西 118
-shandong 山东 86
-shanghai 上海 28
-shanxi 山西 42
-sichuan 四川 127
-taiwan 台湾 243
-tianjin 天津 16
-tibet 西藏 100
-xinjiang 新疆 134
-yunnan 云南 99
-zhejiang 浙江 96
+anhui 安徽 52 18
+beijing 北京 34 33
+chongqing 重庆 36 10
+fujian 福建 48 14
+gansu 甘肃 104 17
+guangdong 广东 169 107
+guangxi 广西 66 21
+guizhou 贵州 38 7.8
+hainan 海南 19 4.5
+hebei 河北 127 70
+heilongjiang 黑龙江 82 14
+henan 河南 64 28
+hong-kong 香港 28 36
+hubei 湖北 64 20
+hunan 湖南 58 15
+inner-mongolia 内蒙古 171 19
+jiangsu 江苏 94 42
+jiangxi 江西 57 16
+jilin 吉林 46 12
+liaoning 辽宁 40 14
+macau 澳门 2.3 3.3
+ningxia 宁夏 14 3.1
+qinghai 青海 46 7.0
+shaanxi 陕西 118 18
+shandong 山东 86 54
+shanghai 上海 28 35
+shanxi 山西 42 15
+sichuan 四川 127 26
+taiwan 台湾 243 213
+tianjin 天津 16 11
+tibet 西藏 100 10
+xinjiang 新疆 134 16
+yunnan 云南 99 24
+zhejiang 浙江 96 53
 """.trim().lines().map {
-    val (slug, name, mb) = it.split(' ')
-    MapRegion(slug, name, mb)
+    val (slug, name, mb, poiMb) = it.split(' ')
+    MapRegion(slug, name, mb, estimatedMapBytes(poiMb))
 }
 
 internal fun provinceName(filename: String) = mapRegions.find { it.slug.equals(filename, true) }?.name
 
-internal fun regionMapUrl(region: MapRegion, mirror: Boolean): String {
-    val host = if (mirror) "https://ftp-stud.hs-esslingen.de/pub/Mirrors/download.mapsforge.org"
-        else "https://download.mapsforge.org"
-    return "$host/maps/v5/${region.path}"
-}
+private fun mapsforgeHost(mirror: Boolean) = if (mirror)
+    "https://ftp-stud.hs-esslingen.de/pub/Mirrors/download.mapsforge.org" else "https://download.mapsforge.org"
+
+internal fun regionMapUrl(region: MapRegion, mirror: Boolean) = "${mapsforgeHost(mirror)}/maps/v5/${region.path}"
+
+internal fun regionPoiUrl(region: MapRegion, mirror: Boolean) = "${mapsforgeHost(mirror)}/pois/v4/${region.poiPath}"
 
 /** DownloadManager can keep the user's one requested map across network and process interruptions. */
 internal class MapPackDownloads(private val app: Context) {
@@ -98,6 +106,9 @@ internal class MapPackDownloads(private val app: Context) {
     private val prefs = app.getSharedPreferences("offline-map-download", Context.MODE_PRIVATE)
     val pendingRegion get() = mapRegions.find { it.slug == prefs.getString("region", null) }
     val pendingMirror get() = prefs.getBoolean("mirror",false)
+    // A non-null owner means the road file has already been committed. Resume only the second part.
+    val poiOwner get() = prefs.getString("poiOwner", null)
+    val hasTransfer get() = prefs.getLong("id", -1) >= 0
     val heldForRetry get() = prefs.getBoolean("retry",false)
     val cachedForInstall get() = prefs.getBoolean("cached",false)
 
@@ -113,27 +124,48 @@ internal class MapPackDownloads(private val app: Context) {
         return MapDiskSpace(external.usableSpace,internal.usableSpace,shared)
     }
 
-    fun enqueue(region: MapRegion, mirror: Boolean) {
+    /** Persist the hand-off before freeing the large, now redundant system download. */
+    fun prepareLandmarks(region: MapRegion, mirror: Boolean, owner: String) {
+        if (poiOwner != null) {
+            check(poiOwner == owner && pendingRegion == region)
+            return
+        }
+        val road = prefs.getLong("id", -1)
+        if (!prefs.edit().clear().putString("region", region.slug).putBoolean("mirror", mirror)
+                .putString("poiOwner", owner).commit()) {
+            if (road >= 0) runCatching { manager.remove(road) }
+            throw IOException("无法保存地名下载进度")
+        }
+        if (road >= 0) runCatching { manager.remove(road) }
+    }
+
+    fun enqueue(region: MapRegion, mirror: Boolean, owner: String? = null) {
         val space=diskSpace()
-        if (!enoughSpaceForMap(region.estimatedBytes, space.downloadFree, space.installFree, space.shared))
-            throw IOException(if(space.shared) "手机空间不足，下载和安装约需 ${mapSize(neededMapSpace(region.estimatedBytes,true))} 可用空间。"
-                else "空间不足，下载位置和应用存储各需约 ${mapSize(neededMapSpace(region.estimatedBytes,false))} 可用空间。")
-        val url = regionMapUrl(region,mirror)
+        val bytes=if(owner==null) region.estimatedBytes else region.poiBytes
+        if (!enoughSpaceForMap(bytes, space.downloadFree, space.installFree, space.shared))
+            throw IOException(if(space.shared) "手机空间不足，下载和安装约需 ${mapSize(neededMapSpace(bytes,true))} 可用空间。"
+                else "空间不足，下载位置和应用存储各需约 ${mapSize(neededMapSpace(bytes,false))} 可用空间。")
+        val url = if(owner==null) regionMapUrl(region,mirror) else regionPoiUrl(region,mirror)
+        val extension = if(owner==null) "map" else "poi"
         val request = DownloadManager.Request(Uri.parse(url)).setTitle("踏风 · ${region.name}离线地图")
+            .setDescription(if(owner==null) "正在下载地图" else "正在补充地名")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
-            .setDestinationInExternalFilesDir(app, "map-downloads", "${UUID.randomUUID()}.map")
+            .setDestinationInExternalFilesDir(app, "map-downloads", "${UUID.randomUUID()}.$extension")
             .setAllowedOverRoaming(false)
         val previous = prefs.getLong("id", -1)
         val previousRegion=pendingRegion
         val previousMirror=pendingMirror
         val previousRetry=heldForRetry
         val previousCached=cachedForInstall
+        val previousOwner=poiOwner
         val id = manager.enqueue(request)
-        if (!prefs.edit().clear().putString("region", region.slug).putLong("id", id).putBoolean("mirror",mirror).commit()) {
+        if (!prefs.edit().clear().putString("region", region.slug).putLong("id", id).putBoolean("mirror",mirror)
+                .putString("poiOwner",owner).commit()) {
             manager.remove(id)
             val restore=prefs.edit().clear()
             if(previousRegion!=null && previous>=0) restore.putString("region",previousRegion.slug).putLong("id",previous)
                 .putBoolean("mirror",previousMirror).putBoolean("retry",previousRetry).putBoolean("cached",previousCached)
+                .putString("poiOwner",previousOwner)
             restore.commit()
             throw IOException("无法保存下载任务，请检查手机空间。")
         }
@@ -157,6 +189,7 @@ internal class MapPackDownloads(private val app: Context) {
                         DownloadManager.ERROR_INSUFFICIENT_SPACE -> "下载空间不足，请释放手机空间后重试。"
                         else -> "下载未完成，请重试或切换下载源。"
                     })
+                    DownloadManager.STATUS_PENDING -> progress(bytes, total, "等待系统开始下载")
                     DownloadManager.STATUS_PAUSED -> progress(bytes, total, "等待网络或系统重试")
                     else -> progress(bytes, total, "正在下载")
                 }

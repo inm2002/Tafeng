@@ -6,18 +6,18 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Handler
 import android.os.Looper
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.clickable
 import android.view.View
 import android.view.MotionEvent
+import android.widget.FrameLayout
 import androidx.compose.foundation.background
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,26 +29,60 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
 
 private const val MAP_HOST = "appassets.androidplatform.net"
+private val providerRequested = java.util.concurrent.atomic.AtomicBoolean()
+// Main thread only. Resolving the provider does not pay the cost of the first actual view.
+private var mapViewCreated = false
+
+internal fun coldMapWaitMs(created: Boolean, nextSampleInMs: Long?): Long =
+    if (!created && nextSampleInMs != null && nextSampleInMs in 1L..750L) nextSampleInMs else 0L
+
+/** Resolve the system provider off the recording thread before a first map switch.
+ * Do not retain the agent string, construct a view or fetch map tiles here. */
+internal fun prepareRideMapProvider(app: Context) {
+    if (!providerRequested.compareAndSet(false, true)) return
+    try {
+        android.webkit.WebSettings.getDefaultUserAgent(app)
+    } catch (_: RuntimeException) {
+        // Preparation is optional. Opening a map still uses the normal WebView path.
+    } catch (_: LinkageError) {
+        // System WebView can be unavailable while its package is being replaced.
+    }
+}
+
 private val mapAssets = mapOf("index.html" to "text/html", "leaflet.js" to "application/javascript",
+    "landmarks.js" to "application/javascript",
     "maplibre-gl.js" to "application/javascript", "leaflet-maplibre-gl.js" to "application/javascript",
     "maplibre-gl.css" to "text/css", "online-positron.json" to "application/json", "online-dark.json" to "application/json",
     "ride.js" to "application/javascript", "ride-heading.js" to "application/javascript", "map-policy.js" to "application/javascript", "viewport.js" to "application/javascript", "replay.js" to "application/javascript", "leaflet.css" to "text/css", "ride.css" to "text/css")
 private val tilePath = Regex("/[0-9]{1,2}/[0-9]+/[0-9]+\\.png")
 private val terrainTile = Regex("terrain/12/([0-9]{1,4})/([0-9]{1,4})[.]png")
 private val localTile = Regex("tiles/([A-Za-z0-9_-]+)/([0-9]{1,2})/([0-9]{1,10})/([0-9]{1,10})")
+
+/** One automatic recovery per map, only after an OS eviction. Never loop on a crashing page. */
+internal data class MapRendererRecovery(val generation:Int = 0, val phase:Phase = Phase.Showing) {
+    enum class Phase { Showing, WaitingForForeground, NeedsRetry }
+
+    fun lost(failedGeneration:Int, crashed:Boolean):MapRendererRecovery {
+        if (failedGeneration != generation || phase != Phase.Showing) return this
+        return copy(phase = if (!crashed && generation == 0) Phase.WaitingForForeground else Phase.NeedsRetry)
+    }
+
+    fun resume(manual:Boolean = false):MapRendererRecovery =
+        if (phase == Phase.WaitingForForeground || manual && phase == Phase.NeedsRetry)
+            MapRendererRecovery(generation + 1)
+        else this
+}
 
 /** Retain a single page; recomposition only sends a changed cursor/metric once it is ready. */
 private class RideMapView(context:Context,private val initialSource:MapSources,private val staticPreview:Boolean):WebView(context) {
@@ -60,7 +94,7 @@ private class RideMapView(context:Context,private val initialSource:MapSources,p
         if (pageReady && hostActive) sendDirection()
     }
     private fun sendDirection() {
-        direction?.let { evaluateJavascript("window.setRideDirection && window.setRideDirection(${it.courseUp},${it.moving},${it.bearing})", null) }
+        direction?.let { evaluateJavascript("window.setRideDirection && window.setRideDirection(${it.courseUp},${it.moving},${it.bearing},${it.zoom})", null) }
     }
     private var pendingReplay:String?=null
     private var sentReplay:String?=null
@@ -87,6 +121,7 @@ private class RideMapView(context:Context,private val initialSource:MapSources,p
     }
     private fun sendClarity() { evaluateJavascript("window.setOfflineTilePixels && window.setOfflineTilePixels($tilePixels)",null) }
     private var trim:MapTrim?=null
+    private var pickTrim:((List<Double>)->Unit)?=null
     private var climbArgs="[],-1"
     fun climbs(args:String) {
         if(args==climbArgs)return
@@ -104,13 +139,23 @@ private class RideMapView(context:Context,private val initialSource:MapSources,p
         overviewPending=false
         evaluateJavascript("window.showRecordedOverview && window.showRecordedOverview()",null)
     }
-    fun trimSelection(value:MapTrim?) {
+    fun trimSelection(value:MapTrim?,onPick:((List<Double>)->Unit)?) {
+        pickTrim=onPick
         if(trim==value) return
         trim=value
         if(pageReady) sendTrim()
     }
     private fun sendTrim() {
-        trim?.let { evaluateJavascript("window.setTrimRange && window.setTrimRange(${it.from},${it.to},${it.fit})",null) }
+        trim?.let {
+            evaluateJavascript("window.setTrimRange && window.setTrimRange(${it.from},${it.to},${it.fit},${it.focus},${it.focusRequest})",null)
+        }
+    }
+    fun trimEvent(indices:List<Double>) {
+        val selection=trim ?: return
+        if(!pageReady || !interactive || !hostActive || released)return
+        post {
+            if(pageReady && interactive && hostActive && !released && trim==selection) pickTrim?.invoke(indices)
+        }
     }
     private var guidePoint:RoutePoint?=null
     fun guide(point:RoutePoint?) {
@@ -141,11 +186,35 @@ private class RideMapView(context:Context,private val initialSource:MapSources,p
         obscuredFraction=fraction
         if(pageReady)evaluateJavascript("window.setBottomObscured && window.setBottomObscured($fraction)",null)
     }
-    fun interactive(value:Boolean) {
-        if(released || interactive==value)return
+    private var liveState:LiveMapState?=null
+    private var detachMap:(()->Unit)?=null
+    private var tapMap:(()->Unit)?=null
+
+    fun interactive(value:Boolean,state:LiveMapState?,onDetach:(()->Unit)?,onTap:(()->Unit)?) {
+        detachMap=onDetach
+        tapMap=onTap
+        if(released || interactive==value && liveState==state)return
         interactive=value
-        if(!value)parent?.requestDisallowInterceptTouchEvent(false)
-        if(pageReady)evaluateJavascript("window.setMapBrowsing && window.setMapBrowsing($value)",null)
+        liveState=state
+        if(!value) {
+            overviewPending=false
+            parent?.requestDisallowInterceptTouchEvent(false)
+        }
+        if(pageReady)sendInteraction()
+    }
+    private fun sendInteraction() {
+        val state=liveState
+        if(state==null)evaluateJavascript("window.setMapBrowsing && window.setMapBrowsing($interactive)",null)
+        else evaluateJavascript("window.setLiveMapState && window.setLiveMapState($interactive,${state.detached},${state.tools})",null)
+    }
+    // Only accept events from the bundled, active ride map. Callbacks can change
+    // with the current page, touch lock and recording state during a gesture.
+    fun liveEvent(detach:Boolean) {
+        if(!interactive || !hostActive || liveState==null || released)return
+        post {
+            if(!interactive || !hostActive || liveState==null || released)return@post
+            if(detach)detachMap?.invoke() else tapMap?.invoke()
+        }
     }
     private val zoomInId=View.generateViewId()
     private val zoomOutId=View.generateViewId()
@@ -174,13 +243,15 @@ private class RideMapView(context:Context,private val initialSource:MapSources,p
         return handled
     }
     private var released=false
+    private var stopNetworkObserver:(()->Unit)?=null
     fun observeNetwork(): () -> Unit {
         val manager=context.getSystemService(ConnectivityManager::class.java) ?: return {}
         var listening=true
         var previous:Boolean?=null
         fun update() {
             if(!listening || released)return
-            val available=manager.activeNetwork!=null
+            // Network state is advisory. A restricted system service must not close the ride.
+            val available = try { manager.activeNetwork != null } catch (_: RuntimeException) { return }
             if(previous!=available) {
                 previous=available
                 setNetworkAvailable(available)
@@ -190,27 +261,61 @@ private class RideMapView(context:Context,private val initialSource:MapSources,p
             override fun onAvailable(network:Network) = update()
             override fun onLost(network:Network) = update()
         }
-        manager.registerDefaultNetworkCallback(callback,Handler(Looper.getMainLooper()))
+        try {
+            manager.registerDefaultNetworkCallback(callback, Handler(Looper.getMainLooper()))
+        } catch (failure: RuntimeException) {
+            // A device can refuse new callbacks. Leave WebView in charge of connectivity.
+            listening = false
+            android.util.Log.w("RideMap", "Network observer unavailable", failure)
+            return {}
+        }
         update()
-        return { listening=false;manager.unregisterNetworkCallback(callback) }
+        val stop:()->Unit = {
+            if(listening) {
+                listening=false
+                stopNetworkObserver=null
+                try {
+                    manager.unregisterNetworkCallback(callback)
+                } catch (failure: RuntimeException) {
+                    android.util.Log.w("RideMap", "Network observer already unavailable", failure)
+                }
+            }
+        }
+        stopNetworkObserver=stop
+        return stop
     }
-    fun release() {released=true;stopLoading();destroy()}
+    fun release(rendererGone:Boolean = false) {
+        if (released) return
+        released=true
+        pageReady=false
+        detachMap=null
+        tapMap=null
+        pickTrim=null
+        stopNetworkObserver?.invoke()
+        // Remove only our child. Compose owns the outer AndroidView and its holder.
+        (parent as? FrameLayout)?.removeView(this)
+        if (!rendererGone) stopLoading()
+        destroy()
+    }
     fun hostActive(value:Boolean) {
         if(released || hostActive==value)return
         hostActive=value
         if(value)onResume() else onPause()
-        if(pageReady)evaluateJavascript("window.setHostActive && window.setHostActive($value)",null)
+        if(pageReady) {
+            evaluateJavascript("window.setHostActive && window.setHostActive($value)",null)
+        }
         if(value){sendReplay();if(pageReady)sendDirection()}
     }
     fun pageStarted() { pageReady=false;sentReplay=null }
     fun pageFinished() {
+        if(released)return
         pageReady=true
         sendClarity()
         sendTrim()
         if(guidePoint!=null)sendGuide()
         if(planned!=null)sendCourse()
         if(climbArgs!="[],-1")sendClimbs()
-        evaluateJavascript("window.setMapBrowsing && window.setMapBrowsing($interactive)",null)
+        sendInteraction()
         if(source!=initialSource)sendSource()
         evaluateJavascript("window.setHostActive && window.setHostActive($hostActive)",null)
         if(hostActive)sendDirection()
@@ -232,9 +337,11 @@ private class RideMapView(context:Context,private val initialSource:MapSources,p
 private class RideMapClient(context: Context, private val route: List<List<RoutePoint>>,
                             private val store: Store?, private val ride: Long?, private val samples: List<Sample>, private val pauses:List<ReplayPause>,
                             private val terrainLibrary:Boolean, private val terrainCoverage:Set<TerrainTile>?,
+                            private val rendererLost:(RideMapView,Boolean)->Unit,
                             private val showLayers: (WebView,String?,Boolean,String?,Boolean) -> Unit) : WebViewClient() {
     private val app = context.applicationContext
     private val offline = OfflineMaps.get(app)
+    private val landmarks = LandmarkTileCache<String>(128)
     private val terrain by lazy { TerrainElevationStore(app) }
     private fun response(type: String, bytes: ByteArray, status: Int = 200) =
         WebResourceResponse(type, if (type.startsWith("image/")) null else "UTF-8", status,
@@ -242,6 +349,14 @@ private class RideMapClient(context: Context, private val route: List<List<Route
 
     override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?) { (view as? RideMapView)?.pageStarted() }
     override fun onPageFinished(view:WebView,url:String?) { (view as? RideMapView)?.pageFinished() }
+
+    override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean {
+        // WebViews can share a renderer. Android calls us separately for each affected map.
+        val map=view as? RideMapView ?: return false
+        map.release(rendererGone=true)
+        rendererLost(map,detail.didCrash())
+        return true
+    }
 
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
         val uri = request.url
@@ -283,10 +398,26 @@ private class RideMapClient(context: Context, private val route: List<List<Route
                         val row = uri.getQueryParameter("row")?.toLongOrNull()?.coerceAtLeast(0) ?: 0L
                         return response("application/json", store.routeUpdates(ride, t, row).toByteArray())
                     }
+                    "landmarks.json" -> {
+                        val keys = landmarkTileKeys(uri.getQueryParameter("tiles"))
+                            ?: return response("application/json", "{}".toByteArray(), 400)
+                        val result = JSONObject()
+                        for (key in keys) {
+                            val points = landmarks[key] ?: continue
+                            val rows = JSONArray()
+                            for (point in points) {
+                                rows.put(JSONArray().put(point.lat).put(point.lon).put(point.name)
+                                    .put(point.kind).put(point.priority))
+                            }
+                            result.put(key, rows)
+                        }
+                        return response("application/json", result.toString().toByteArray())
+                    }
                     "packs.json" -> {
                         val packs = JSONArray()
                         offline.packs().forEach { p -> packs.put(JSONObject()
                             .put("id",p.id).put("name",p.name).put("credit",p.attribution)
+                            .put("landmarks",p.landmarkRevision)
                             .put("min",p.minZoom).put("max",p.maxZoom).put("mapsforge",p.mapsforge)
                             .put("bounds",JSONArray(listOf(p.west,p.south,p.east,p.north)))) }
                         return response("application/json", packs.toString().toByteArray())
@@ -300,7 +431,10 @@ private class RideMapClient(context: Context, private val route: List<List<Route
                     val tile = offline.tile(parts[1], parts[2].toInt(), parts[3].toInt(), parts[4].toInt(),
                         dark = uri.getQueryParameter("theme") == "dark",
                         pixels = uri.getQueryParameter("pixels")?.toIntOrNull() ?: 256)
-                    if (tile != null) return response(tile.mime, tile.bytes)
+                    if (tile != null) {
+                        tile.landmarks?.let { landmarks[name.removePrefix("tiles/")] = it }
+                        return response(tile.mime, tile.bytes)
+                    }
                 }
             } catch (_: java.io.IOException) { return response("text/plain", byteArrayOf(), 503) }
               catch (_: android.database.SQLException) { return response("text/plain", byteArrayOf(), 503) }
@@ -314,6 +448,18 @@ private class RideMapClient(context: Context, private val route: List<List<Route
     }
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val uri=request.url
+        if(request.isForMainFrame && uri.scheme=="https" && uri.authority==MAP_HOST && uri.path=="/map/trim-pick") {
+            if(request.method=="GET" && view.url?.startsWith("https://$MAP_HOST/map/index.html?")==true) {
+                val indices=trimPickIndices(uri.getQueryParameter("indices"),route)
+                if(indices.isNotEmpty()) (view as? RideMapView)?.trimEvent(indices)
+            }
+            return true
+        }
+        if(request.isForMainFrame && uri.scheme=="https" && uri.authority==MAP_HOST &&
+            (uri.path=="/map/live-detached" || uri.path=="/map/live-tap")) {
+            (view as? RideMapView)?.liveEvent(detach=uri.path=="/map/live-detached")
+            return true
+        }
         if (request.isForMainFrame && uri.scheme == "https" && uri.host == MAP_HOST &&
             uri.path == "/map/open-layers") {
             val covered=uri.getQueryParameter("covered")
@@ -354,8 +500,31 @@ internal class DrawingMapController {
     }
 }
 
-internal data class MapTrim(val from:Double,val to:Double,val fit:Boolean)
-internal data class RideMapDirection(val courseUp:Boolean, val moving:Boolean, val bearing:Int?)
+/** Indices are in the original flattened route. A fractional index cannot cross a recording gap. */
+internal fun trimPickIndices(payload:String?,route:List<List<RoutePoint>>):List<Double> {
+    if(payload==null || payload.length !in 1..120)return emptyList()
+    val fields=payload.split(',')
+    if(fields.size>5)return emptyList()
+    val result=ArrayList<Double>(fields.size)
+    var offset=0
+    var run=0
+    for(field in fields) {
+        val index=field.toDoubleOrNull() ?: return emptyList()
+        if(!index.isFinite() || index<0.0 || result.isNotEmpty() && index<=result.last())return emptyList()
+        while(run<route.size && index>=offset+route[run].size) {
+            offset+=route[run].size
+            run++
+        }
+        if(run>=route.size || index>offset+route[run].lastIndex)return emptyList()
+        result.add(index)
+    }
+    return result
+}
+
+internal data class MapTrim(val from:Double,val to:Double,val fit:Boolean,
+                            val focus:Double?=null,val focusRequest:Int=0)
+internal data class RideMapDirection(val courseUp:Boolean, val moving:Boolean, val bearing:Int?, val zoom:Double?=null)
+internal data class LiveMapState(val detached:Boolean, val tools:Boolean)
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable internal fun MapSurface(mode: String, route: List<List<RoutePoint>>, modifier: Modifier,
@@ -366,7 +535,10 @@ internal data class RideMapDirection(val courseUp:Boolean, val moving:Boolean, v
                                    terrainClimbs:List<TerrainClimb> = emptyList(),selectedClimb:Int=-1,
                                    overviewRequest:Int=0,onOverviewShown:()->Unit={},
                                    terrainSelection:TerrainSelectionController?=null,terrainCoverage:Set<TerrainTile>?=null,
-                                   rideDirection:RideMapDirection?=null) {
+                                   rideDirection:RideMapDirection?=null,liveState:LiveMapState?=null,
+                                   onMapDetached:(()->Unit)?=null,onMapTap:(()->Unit)?=null,
+                                   onTrimPick:((List<Double>)->Unit)?=null,
+                                   onMapReset:(()->Unit)?=null, supplyPin:Boolean=false) {
     val theme = if (rc.dark) "dark" else "light"
     val parentView=LocalView.current
     val preferences=remember(parentView) {parentView.context.getSharedPreferences("settings",Context.MODE_PRIVATE)}
@@ -428,6 +600,8 @@ internal data class RideMapDirection(val courseUp:Boolean, val moving:Boolean, v
     // List.hashCode walks every coordinate. Do not pay that cost on each replay tick.
     val contentKey=remember(route,samples,pauses,terrainCoverage) { Any() }
     key(mode, ride, theme, contentKey, pack, focus) {
+        var recovery by remember { mutableStateOf(MapRendererRecovery()) }
+        val resetMap by rememberUpdatedState(onMapReset)
         var pickerView by remember { mutableStateOf<WebView?>(null) }
         var pickerPack by remember { mutableStateOf<String?>(null) }
         var activeSource by remember { mutableStateOf<String?>(null) }
@@ -437,87 +611,93 @@ internal data class RideMapDirection(val courseUp:Boolean, val moving:Boolean, v
             pickerView?.evaluateJavascript("window.closeNativeMapLayers && window.closeNativeMapLayers()",null)
             pickerView=null
         },terrainPreview=mode=="terrain" || mode=="terrain-library",currentOfflinePackId=pickerPack,mapCenterKnown=centerKnown,activeMapSource=activeSource,mixedMapSources=mixedSources)
-        AndroidView(modifier = modifier, factory = { ctx ->
-            RideMapView(ctx,chosen,staticPreview=mode=="preview").apply {
-                web=this
-                clarity(tilePixels)
-                bottomObscured(bottomObscuredFraction)
-                settings.javaScriptEnabled = true
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                @Suppress("DEPRECATION")
-                if(android.os.Build.VERSION.SDK_INT>=29) settings.forceDark=android.webkit.WebSettings.FORCE_DARK_OFF
-                if(android.os.Build.VERSION.SDK_INT>=33) settings.isAlgorithmicDarkeningAllowed=false
-                settings.userAgentString = "RoadMeter/0.6 (Android; cn.roadmeter) " + settings.userAgentString
-                if (mode == "preview") { isFocusable=false;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
-                webViewClient = RideMapClient(ctx,route,store,ride,samples,pauses,mode=="terrain-library",terrainCoverage) { view,packId,known,actual,mixed ->
-                    pickerPack=packId;centerKnown=known;activeSource=actual;mixedSources=mixed;pickerView=view
+        if (recovery.phase != MapRendererRecovery.Phase.Showing) {
+            val waiting = recovery.phase == MapRendererRecovery.Phase.WaitingForForeground
+            if (waiting && active) LaunchedEffect(parentView) {
+                // Do not allocate another renderer while the system is reclaiming background apps.
+                parentView.findViewTreeLifecycleOwner()?.lifecycle?.currentStateFlow?.first {
+                    it.isAtLeast(Lifecycle.State.RESUMED)
                 }
-                val cursor=focus?.let { "&lat=${it.lat}&lon=${it.lon}" }.orEmpty()
-                val obscured=if(bottomObscuredFraction.isFinite())bottomObscuredFraction.coerceIn(0f,1f) else 0f
-                val priority=if(chosen.preferOffline)"offline" else "online"
-                loadUrl("https://$MAP_HOST/map/index.html?layerPicker=native&mode=$mode&pixels=$tilePixels&theme=$theme&source=${android.net.Uri.encode(chosen.online)}&priority=$priority&region=${android.net.Uri.encode(chosen.preferredRegionId.orEmpty())}&pack=$pack$cursor&coursePreview=${mode=="area" && plannedCourse!=null}&second=${replaySecond ?: -1}&metric=$replayMetric&follow=$replayFollow&obscured=$obscured&pauseLinks=${pauses.isNotEmpty()}")
+                recovery = recovery.resume()
             }
-        }, onRelease = { if(web===it)web=null;it.release() }, update = { view ->
-            view.clarity(tilePixels)
-            view.direction(rideDirection)
-            view.trimSelection(trim)
-            view.climbs(climbArgs)
-            view.showCourse(plannedCourse)
-            view.guide(guidePoint)
-            view.interactive(interactive)
-            if(mode!="area")view.preferredSource(chosen)
-            view.bottomObscured(bottomObscuredFraction)
-            if(mode=="replay") view.replay(replaySecond,replayMetric,replayFollow,replayPaused)
-        })
-    }
-}
-
-@Composable internal fun RideRouteCard(route: List<List<RoutePoint>>, distanceM: Double, samples: List<Sample> = emptyList(), onExpand: () -> Unit) {
-    if (route.isEmpty()) {
-        Panel { Section("路线地图"); Label("这次骑行没有有效定位点。") }
-        return
-    }
-    Column(Modifier.fillMaxWidth().clip(round).background(rc.surface)) {
-        Box(Modifier.fillMaxWidth().height(218.dp)) {
-            MapSurface("preview", route, Modifier.fillMaxSize(),samples=samples)
-            // This preview is not another navigation target. Keep WebView out of the
-            // gesture hit chain so a vertical swipe here scrolls the parent history.
-            Box(Modifier.matchParentSize().semantics { contentDescription="路线预览" }.pointerInput(Unit) {
-                awaitEachGesture { awaitFirstDown(requireUnconsumed=false);waitForUpOrCancellation() }
-            })
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Section("路线地图")
-                Label(decimal(distanceM / 1000, 2) + " km" + if (route.size > 1) "  ·  ${route.size} 段轨迹" else "")
-            }
-            TextButton(onClick=onExpand,modifier=Modifier.heightIn(min=48.dp)) {
-                Text("动态轨迹",color=rc.green,fontWeight=FontWeight.SemiBold,fontSize=14.sp)
-            }
-        }
-    }
-}
-
-@Composable internal fun RideMap(route: List<List<RoutePoint>>, distanceM: Double, focusSample: Sample? = null, close: () -> Unit) {
-    var manage by rememberSaveable { mutableStateOf(false) }
-    Dialog(onDismissRequest = { if (manage) manage = false else close() },
-        properties = DialogProperties(usePlatformDefaultWidth = false,decorFitsSystemWindows=false)) {
-        ObserveDialogPerformance("route_map")
-        Column(Modifier.fillMaxSize().background(rc.bg).safeDrawingPadding()) {
-            if (manage) OfflineMapManager { manage = false } else {
-                Row(Modifier.fillMaxWidth().heightIn(min=56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick=close) {RoadSymbol(RoadIcon.ChevronLeft,contentDescription="返回")}
-                    Column(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 5.dp)) {
-                        Section("路线地图")
-                        Label(if(focusSample!=null) "游标  "+clockText(focusSample.elapsedSec)+"  ·  "+decimal(focusSample.distanceM/1000,2)+" km"
-                            else decimal(distanceM / 1000, 2) + " km")
+            Box(modifier.background(rc.bg)) {
+                if (!waiting) Box(Modifier.fillMaxWidth()
+                    .fillMaxHeight(1f - bottomObscuredFraction.coerceIn(0f,1f)),
+                    contentAlignment=Alignment.Center) {
+                    OutlinedButton(enabled=interactive, onClick={ recovery=recovery.resume(manual=true) }) {
+                        Text("重新加载地图")
                     }
-                    TextButton(onClick = { manage = true }) { Text("离线地图") }
                 }
-                val focus=focusSample?.let { if(it.lat!=null && it.lon!=null) RoutePoint(it.lat,it.lon) else null }
-                MapSurface("full", route, Modifier.fillMaxSize(),focus=focus)
             }
+        } else {
+            val generation=recovery.generation
+            AndroidView(modifier = modifier, factory = { ctx ->
+                val container=FrameLayout(ctx)
+                val mapView = try {
+                    RideMapView(ctx,chosen,staticPreview=mode=="preview")
+                } catch (_: RuntimeException) {
+                    null
+                } catch (_: LinkageError) {
+                    null
+                }
+                if (mapView == null) {
+                    // A missing or updating system provider should not interrupt recording.
+                    recovery = recovery.lost(generation, crashed = true)
+                }
+                mapView?.apply {
+                    mapViewCreated = true
+                    container.addView(this)
+                    web=this
+                    clarity(tilePixels)
+                    bottomObscured(bottomObscuredFraction)
+                    settings.javaScriptEnabled = true
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    @Suppress("DEPRECATION")
+                    if(android.os.Build.VERSION.SDK_INT>=29) settings.forceDark=android.webkit.WebSettings.FORCE_DARK_OFF
+                    if(android.os.Build.VERSION.SDK_INT>=33) settings.isAlgorithmicDarkeningAllowed=false
+                    settings.userAgentString = "RoadMeter/0.6 (Android; cn.roadmeter) " + settings.userAgentString
+                    if (mode == "preview") { isFocusable=false;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
+                    webViewClient = RideMapClient(ctx,route,store,ride,samples,pauses,mode=="terrain-library",terrainCoverage,
+                        rendererLost={ lost,crashed ->
+                            if (pickerView===lost) pickerView=null
+                            if (web===lost) {
+                                web=null
+                                recovery=recovery.lost(generation,crashed)
+                                resetMap?.invoke()
+                            }
+                        }) { view,packId,known,actual,mixed ->
+                        pickerPack=packId;centerKnown=known;activeSource=actual;mixedSources=mixed;pickerView=view
+                    }
+                    // Supply the initial camera before the first local track response.
+                    // The normal pageFinished bridge still sends the latest state.
+                    val cursor=if(mode=="live" && rideDirection!=null) {
+                        "&courseUp=${rideDirection.courseUp}&moving=${rideDirection.moving}" +
+                            (rideDirection.bearing?.let { "&bearing=$it" } ?: "")
+                    } else focus?.let { "&lat=${it.lat}&lon=${it.lon}&supply=$supplyPin" }.orEmpty()
+                    val obscured=if(bottomObscuredFraction.isFinite())bottomObscuredFraction.coerceIn(0f,1f) else 0f
+                    val priority=if(chosen.preferOffline)"offline" else "online"
+                    loadUrl("https://$MAP_HOST/map/index.html?layerPicker=native&mode=$mode&pixels=$tilePixels&theme=$theme&source=${android.net.Uri.encode(chosen.online)}&priority=$priority&region=${android.net.Uri.encode(chosen.preferredRegionId.orEmpty())}&pack=$pack$cursor&coursePreview=${mode=="area" && plannedCourse!=null}&second=${replaySecond ?: -1}&metric=$replayMetric&follow=$replayFollow&obscured=$obscured&pauseLinks=${pauses.isNotEmpty()}")
+                }
+                container
+            }, onRelease = { container ->
+                val view=container.getChildAt(0) as? RideMapView
+                if (web===view) web=null
+                view?.release()
+            }, update = { container ->
+                (container.getChildAt(0) as? RideMapView)?.let { view ->
+                    view.clarity(tilePixels)
+                    view.direction(rideDirection)
+                    view.trimSelection(trim,if(mode=="trim")onTrimPick else null)
+                    view.climbs(climbArgs)
+                    view.showCourse(plannedCourse)
+                    view.guide(guidePoint)
+                    view.interactive(interactive,liveState,onMapDetached,onMapTap)
+                    if(mode!="area")view.preferredSource(chosen)
+                    view.bottomObscured(bottomObscuredFraction)
+                    if(mode=="replay") view.replay(replaySecond,replayMetric,replayFollow,replayPaused)
+                }
+            })
         }
     }
 }
@@ -527,77 +707,71 @@ internal data class RideMapDirection(val courseUp:Boolean, val moving:Boolean, v
 }
 
 @Composable internal fun LiveRideMap(store: Store, live: Live, locked: Boolean, wide: Boolean,active:Boolean=true,onBrowsingChanged:(Boolean)->Unit={},plannedCourse:BikeCourse?=null,guidePoint:RoutePoint?=null,
-    overviewRequest:Int=0,onOverviewShown:()->Unit={}) {
-    val context=LocalView.current.context
-    val settings=remember(context){context.getSharedPreferences("settings",Context.MODE_PRIVATE)}
-    var courseUp by remember(settings){mutableStateOf(settings.getBoolean("rideMapCourseUp",true))}
+    nextSampleInMs:()->Long?,
+    overviewRequest:Int=0,onOverviewShown:()->Unit={},equipment:DashboardEquipment,
+    progress:CourseProgress?,onMeter:()->Unit,lapNotice:Int?,onGnss:()->Unit,
+    courseUp:Boolean,toolsVisible:Boolean,onMapTap:()->Unit,instructions:@Composable ()->Unit) {
     val moving=live.state=="recording" && (live.recordedSpeedKmh ?: 0.0)>=5.0 &&
         live.fixMeasurementMs>0 && android.os.SystemClock.elapsedRealtime()-live.fixMeasurementMs in 0L..5_000L
-    val direction=RideMapDirection(courseUp,moving,live.headingDeg?.takeIf {moving && it.isFinite()}?.let {Math.round(it).toInt() % 360})
-    RideMapPage(live, locked, wide, active, onBrowsingChanged,overviewRequest=overviewRequest,courseUp=courseUp,
-        changeOrientation={courseUp=!courseUp;settings.edit().putBoolean("rideMapCourseUp",courseUp).apply()}) { browsing ->
-        MapSurface("live", emptyList(), Modifier.fillMaxSize(), store, live.rideId, active=active,
-            interactive=browsing, plannedCourse=plannedCourse, guidePoint=guidePoint,overviewRequest=overviewRequest,onOverviewShown=onOverviewShown,
-            rideDirection=direction)
+    val zoom=if(moving && live.navigationFixReady) rideCameraZoom(progress,live.recordedSpeedKmh,wide) else null
+    val direction=RideMapDirection(courseUp,moving,live.headingDeg?.takeIf {moving && it.isFinite()}?.let {Math.round(it).toInt() % 360},zoom)
+    val browsingState=remember(live.rideId,rc.dark,plannedCourse) { mutableStateOf(false) }
+    // Pager precomposes the map next to the climb page. Draw native guidance first
+    // and leave the WebView out of the page transition. Once mounted, keep its
+    // camera and use hostActive for temporary overlays and backgrounding.
+    var mapMounted by remember(live.rideId) { mutableStateOf(false) }
+    LaunchedEffect(active,live.rideId) {
+        if(active && !mapMounted) {
+            withFrameNanos { }
+            // The first WebView competes with the one-second recording callback on the main
+            // thread. Let an imminent tick run first. Leaving the page cancels this wait.
+            val waitMs = coldMapWaitMs(mapViewCreated, nextSampleInMs())
+            if (waitMs > 0) {
+                kotlinx.coroutines.delay(waitMs)
+                withFrameNanos { }
+            }
+            mapMounted=true
+        }
+    }
+    RideMapPage(live, locked, wide, active, onBrowsingChanged,overviewRequest=overviewRequest,browsingState=browsingState,
+        equipment=equipment,progress=progress,onMeter=onMeter,lapNotice=lapNotice,onGnss=onGnss,instructions=instructions) { browsing,detach ->
+        if(mapMounted) MapSurface("live", emptyList(), Modifier.fillMaxSize(), store, live.rideId, active=active,
+            interactive=active && !locked, plannedCourse=plannedCourse,guidePoint=guidePoint,overviewRequest=overviewRequest,onOverviewShown=onOverviewShown,
+            rideDirection=direction,liveState=LiveMapState(browsing,toolsVisible && active && !locked),
+            onMapDetached=detach,onMapTap=onMapTap,onMapReset={browsingState.value=false})
     }
 }
 
 @Composable internal fun RideMapPage(live: Live, locked: Boolean, wide: Boolean, active: Boolean,
-    onBrowsingChanged: (Boolean) -> Unit = {}, example: Boolean = false,overviewRequest:Int=0,courseUp:Boolean?=null,
-    changeOrientation:()->Unit={}, surface: @Composable (Boolean) -> Unit) {
-    var browsing by rememberSaveable(live.rideId) {mutableStateOf(false)}
+    onBrowsingChanged: (Boolean) -> Unit = {}, example: Boolean = false,overviewRequest:Int=0,
+    equipment:DashboardEquipment,progress:CourseProgress?,
+    onMeter:(()->Unit)?=null,lapNotice:Int?=null,onGnss:(()->Unit)?=null,
+    instructions:@Composable ()->Unit,
+    browsingState:MutableState<Boolean> = remember(live.rideId,rc.dark) { mutableStateOf(false) },
+    surface: @Composable (Boolean,()->Unit) -> Unit) {
+    // Camera position lives in this WebView. A fresh map must start in follow mode.
+    var browsing by browsingState
+    var wasPaused by rememberSaveable(live.rideId) {mutableStateOf(live.state=="paused")}
+    LaunchedEffect(live.state) {
+        if(wasPaused && live.state=="recording")browsing=false
+        wasPaused=live.state=="paused"
+    }
     LaunchedEffect(locked,active) {if(locked || !active)browsing=false}
     LaunchedEffect(overviewRequest,locked,active) {if(overviewRequest>0 && active && !locked)browsing=true}
     SideEffect {onBrowsingChanged(browsing)}
     DisposableEffect(Unit) {onDispose {onBrowsingChanged(false)}}
     BackHandler(browsing) {browsing=false}
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
-            if(courseUp!=null) {
-                TextButton(onClick=changeOrientation,enabled=!locked,shape=RoadShape.control,
-                    modifier=Modifier.heightIn(min=48.dp).semantics {contentDescription=if(courseUp) "车头朝上，切换为北向上" else "北向上，切换为车头朝上"}) {
-                    RoadSymbol(if(courseUp)RoadIcon.Location else RoadIcon.Straight,if(locked)rc.muted else rc.green,Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text(if(courseUp) "车头朝上" else "北向上",color=if(locked)rc.muted else rc.green,fontSize=13.sp)
-                }
-                Spacer(Modifier.weight(1f))
-            } else Text(if(browsing) "拖动浏览 · 双指缩放" else if(example) "示例路线" else "左右滑动切页",color=rc.muted,fontSize=12.sp,modifier=Modifier.weight(1f))
-            TextButton(onClick={browsing=!browsing},enabled=!locked,shape=RoadShape.control,
-                modifier=Modifier.heightIn(min=48.dp)) {
-                RoadSymbol(if(browsing)RoadIcon.Location else RoadIcon.Expand,if(locked)rc.muted else rc.green,Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if(!browsing) "浏览地图" else if(example) "返回预览" else "返回跟随",color=if(locked)rc.muted else rc.green,fontSize=13.sp)
-            }
-        }
-        Box(Modifier.weight(1f).fillMaxWidth().clip(round)) {
-            surface(browsing)
-            if(!browsing && !locked) Box(Modifier.matchParentSize()
-                .semantics {contentDescription=if(example) "示例路线地图" else "地图仪表，左右滑动切页；浏览地图按钮可开启地图操作"}
-                .pointerInput(Unit) {awaitEachGesture {awaitFirstDown(requireUnconsumed=false);waitForUpOrCancellation()}})
-            if (locked) Box(Modifier.matchParentSize().pointerInput(Unit) {
-                awaitEachGesture { do { val event = awaitPointerEvent(); event.changes.forEach { it.consume() } }
-                    while (event.changes.any { it.pressed }) }
-            })
-        }
-        val readings=listOf(Triple("速度", decimal(live.speedKmh), "km/h"), Triple(live.power3sLabel, live.displayPower3s?.toString() ?: "—", "W"),
-            Triple("心率", live.hr?.toString() ?: "—", "bpm"), Triple("距离", decimal(live.distanceM/1000,2), "km"),
-            Triple("踏频", live.cadence?.toString() ?: "—", "rpm"), Triple("坡度", decimal(live.grade), "%"))
-        AnimatedVisibility(visible=!browsing,enter=roadExpand(),
-            exit=roadCollapse()) {
-        Column(Modifier.fillMaxWidth().clip(RoadShape.inset).background(instrument)) {
-            val columns=if(wide && LocalDensity.current.fontScale<=1.2f)6 else 3
-            readings.chunked(columns).forEach { row ->
-                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp, vertical=if(wide) 2.dp else 7.dp),
-                    horizontalArrangement=Arrangement.SpaceBetween, verticalAlignment=Alignment.CenterVertically) {
-                    row.forEach { (label, value, unit) ->
-                        Column(Modifier.weight(1f)) {
-                            Caption("$label · $unit",10,instrumentMuted)
-                            Numeral(value, if (wide) 23f else 29f, androidx.compose.ui.graphics.Color.White)
-                        }
-                    }
-                }
-            }
-        }
-        }
+    RideNavigationPanel(live,progress,wide,locked,browsing,example,equipment,lapNotice,
+        onMeter,onGnss,{browsing=false},instructions) {
+        surface(browsing) { if(active && !locked)browsing=true }
+        // The settings preview belongs to a scrolling editor. Only the real ride
+        // map should own the first drag, even while the camera follows the rider.
+        if(example && !browsing && !locked) Box(Modifier.matchParentSize()
+            .semantics {contentDescription="示例路线地图"}
+            .clickable(onClickLabel="展开示例地图"){browsing=true})
+        if(locked)Box(Modifier.matchParentSize().pointerInput(Unit) {
+            awaitEachGesture { do { val event=awaitPointerEvent();event.changes.forEach { it.consume() } }
+                while(event.changes.any { it.pressed }) }
+        })
     }
 }

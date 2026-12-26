@@ -9,7 +9,7 @@ class PauseCourseGeometryTest {
     private fun row(sec: Int, part: Int, point: RoutePoint, accuracy: Double?) =
         Sample(sec*1000L, sec.toLong(), 0.0, 0.0, null, null, null, null, null,
             point.lat, point.lon, part, horizontalAccuracyM = accuracy)
-    private val stop = ReplayPause(3200, 20000, true)
+    private val stop = ReplayPause(3200, 20000, "auto")
     private fun rows(left: List<RoutePoint>, right: List<RoutePoint>, accuracy: Double? = null) =
         left.mapIndexed { i, pt -> row(i+1, 1, pt, accuracy) } +
             right.mapIndexed { i, pt -> row(i+21, 2, pt, accuracy) }
@@ -64,7 +64,7 @@ class PauseCourseGeometryTest {
             deriveRecordedGeometry("测试",samples,events) { _,_,_ -> response }.segmentSections().size
         val samples = rows(left,right)
         assertEquals(2,sections(samples,emptyList()))
-        assertEquals(2,sections(samples,listOf(stop.copy(automatic=false))))
+        assertEquals(2,sections(samples,listOf(stop.copy(reason=null))))
         assertEquals(2,sections(samples,listOf(stop.copy(resumeMs=null))))
         assertEquals(2,sections(samples,listOf(stop.copy(resumeMs=10000))))
         assertEquals(2,sections(rows(left,right,50.0),listOf(stop)))
@@ -127,7 +127,7 @@ class PauseCourseGeometryTest {
         val recorded = left.mapIndexed { i,pt -> row(i+1,1,pt,5.0) } +
             row(11,2,p(1),5.0) + row(18,3,p(0,1),5.0) +
             listOf(p(2),p(15),p(31)).mapIndexed {i,pt -> row(26+i,4,pt,5.0)}
-        val stops = listOf(ReplayPause(3200,10000,true),ReplayPause(11200,17000,true),ReplayPause(18200,25000,true))
+        val stops = listOf(ReplayPause(3200,10000,"auto"),ReplayPause(11200,17000,"auto"),ReplayPause(18200,25000,"auto"))
         val result=deriveRecordedGeometry("路口",recorded,stops)
         assertEquals(1,result.segments.size)
         assertEquals(recorded.size,result.segments.single().size)
@@ -139,7 +139,7 @@ class PauseCourseGeometryTest {
     @Test fun aValidJoinDoesNotHealTheNextUnrecordedTunnelOrTheFinalStop() {
         val side = listOf(p(57),p(70),p(83)).mapIndexed { i,pt -> row(60+i,3,pt,null) }
         val input = rows(left,right) + side
-        val result = deriveRecordedGeometry("隧道",input,listOf(stop,ReplayPause(64000,null,false)))
+        val result = deriveRecordedGeometry("隧道",input,listOf(stop,ReplayPause(64000,null,null)))
         assertEquals(listOf(left+right,side.map { RoutePoint(it.lat!!,it.lon!!) }),result.segments)
         assertTrue(result.pauseJoins.isEmpty())
     }

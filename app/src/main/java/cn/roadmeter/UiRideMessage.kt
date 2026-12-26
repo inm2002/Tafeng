@@ -19,19 +19,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /** Host reserves its slot outside the primary data cells. Message updates never open another app. */
-@Composable internal fun RideMessageStrip(modifier:Modifier=Modifier) {
+@Composable internal fun RideMessageStrip(modifier:Modifier=Modifier,locked:Boolean=false) {
     val current by RideMessages.current.collectAsState()
     AnimatedContent(targetState = current, contentKey = { it != null }, modifier = modifier,
         transitionSpec = { (fadeIn(tween(RoadMotion.feedback)) togetherWith fadeOut(tween(RoadMotion.exit))).using(null) },
         label = "骑行消息") { message ->
         if (message != null) {
-            Row(Modifier.fillMaxWidth().height(48.dp).clip(RoadShape.control).background(rc.surface).padding(start=12.dp),
+            Row(Modifier.fillMaxWidth().height(48.dp).clip(RoadShape.control).background(rc.surface).padding(start=12.dp,end=if(locked)12.dp else 0.dp),
                 verticalAlignment=Alignment.CenterVertically) {
                 val heading=message.appName + if(message.count>1) "（${message.count}）" else ""
                 Text(listOf(heading,message.title,message.text).filter {it.isNotBlank()}.joinToString(" · "),
                     modifier=Modifier.weight(1f),color=rc.ink,fontSize=14.sp,fontWeight=FontWeight.Medium,
                     maxLines=1,overflow=TextOverflow.Ellipsis)
-                IconButton(onClick={RideMessages.clear()},modifier=Modifier.size(44.dp)) {
+                if(!locked) IconButton(onClick={RideMessages.clear()},modifier=Modifier.size(48.dp)) {
                     RoadSymbol(RoadIcon.Close,rc.muted,Modifier.size(18.dp),contentDescription="收起消息提示")
                 }
             }

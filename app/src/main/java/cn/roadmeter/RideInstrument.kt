@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.material3.Text
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -21,22 +22,33 @@ import kotlin.math.*
 
 private val zoneColors=listOf(Color(0xFFA0ACB4),Color(0xFF83B9EF),Color(0xFF8CDECE),Color(0xFFF0D36C),
     Color(0xFFFFA159),Color(0xFFFF735F),Color(0xFFDE93E8))
-internal fun powerZone(pct:Double) = listOf(55,75,90,105,120,150).count { pct>it }+1
+internal val zoneUpperPercent = listOf(55,75,90,105,120,150)
+internal fun powerZone(pct:Double) = zoneUpperPercent.count { pct>it }+1
 
-@Composable internal fun MainInstrument(l:Live,ftp:Int,page:Int,modifier:Modifier,planned:PlannedClimb?=null,inspectEnabled:Boolean=true) {
+@Composable internal fun MainInstrument(l:Live,ftp:Int,page:Int,modifier:Modifier,planned:PlannedClimb?=null,inspectEnabled:Boolean=true,showAverage:Boolean=false,lapTraining:Boolean=false) {
     val tone=if(page==2)ice else ember
+    val labelColor=if(rc.dark)instrumentMuted else Color(0xFFE2EBDD)
     val watts=l.displayPower3s
-    val percent=if(ftp>0 && watts!=null) watts*100.0/ftp else null
+    val percent=l.measuredFtpPercent(ftp)
+    val average=page==0 && (showAverage || lapTraining)
     val primary=when(page){1->watts?.toDouble();2->l.grade;else->l.speedKmh}
     val estimateTrend=page==1 && l.usingEstimatedPower
-    val secondary=when(page){1->decimal(if(estimateTrend) l.estimate30 else l.lapAvgPower,0);2->decimal(l.ascentM.takeIf { l.hasClimbData },0);else->watts?.toString() ?: "—"}
-    val waitNote=if(page==2)l.ascentNote else l.powerNote.takeIf {watts==null}.orEmpty()
-    val details=if(waitNote.isNotEmpty())waitNote else when(page){
-        1->"本圈计时   "+clockText(l.lapMovingSec)
-        2->l.altitudeSource
-        else->if (l.usingEstimatedPower) {
-            "最近 3 秒平均值"
-        } else "全程平均功率   "+decimal(l.rideAvgPower,0)+" W"
+    val secondary=when(page){
+        1->decimal(if(estimateTrend) l.estimate30 else l.lapAvgPower,0)
+        2->decimal(l.ascentM.takeIf { l.hasClimbData },0)
+        else->when { lapTraining->decimal(l.lapAverageKmh); average->decimal(l.rideAvgSpeedKmh); else->watts?.toString() ?: "—" }
+    }
+    val waitNote=when {
+        page==2 -> l.ascentNote
+        !average && watts==null -> l.powerNote
+        estimateTrend && l.estimate30==null -> l.estimateNote(30)
+        else -> ""
+    }
+    val details=when {
+        waitNote.isNotEmpty() -> waitNote
+        page==1 && !estimateTrend -> "本圈计时   "+clockText(l.lapMovingSec)
+        page==0 && !average && !l.usingEstimatedPower -> l.rideAvgPower?.let { "全程平均功率   "+decimal(it,0)+" W" }
+        else -> null
     }
     val chart=remember(page,estimateTrend,l.recentEstimateSeries,l.recentSpeedSeries,l.recentPowerSeries,l.recentAltitude){
         when(page){1->if(estimateTrend) l.recentEstimateSeries else l.recentPowerSeries.map { it?.toDouble() };2->l.recentAltitude;else->l.recentSpeedSeries}
@@ -47,7 +59,7 @@ internal fun powerZone(pct:Double) = listOf(55,75,90,105,120,150).count { pct>it
         else->Modifier.readingDrawTrace(l,"grade",l.fixReceivedMs.takeIf {l.grade!=null},l.fixMeasurementMs)
     }
     val wattTrace=when {
-        page==2 || watts==null->Modifier
+        page==2 || average || watts==null->Modifier
         l.usingEstimatedPower->Modifier.readingDrawTrace(l,"estimate3s",l.estimateGeneratedMs)
         else->Modifier.readingDrawTrace(l,"power3s",l.powerPacketMs)
     }
@@ -62,36 +74,47 @@ internal fun powerZone(pct:Double) = listOf(55,75,90,105,120,150).count { pct>it
         val dialHeight=primaryWidth*.86f
         val naturalMetrics=maxOf(minimumMetrics,dialHeight+(21f*scale).dp)
         val availableTrace=maxHeight-padding*2-minimumMetrics-(18f*scale).dp-10.dp
-        val showTrace=availableTrace>=28.dp
+        val minimumTrace=maxOf(28.dp,(26f*scale).dp)
+        val showTrace=availableTrace>=minimumTrace
         val preferredTrace=if(roomy)(maxHeight*.28f).coerceIn(64.dp,126.dp) else 64.dp
         // Leave room for the climb profile even when the speedometer would use all spare height.
-        val traceHeight=if(page==2) {
-            (maxHeight*.28f).coerceIn(48.dp,126.dp).coerceAtMost(availableTrace.coerceAtLeast(28.dp))
-        } else minOf(preferredTrace,
-            maxHeight-padding*2-naturalMetrics-(32f*scale).dp-10.dp).coerceIn(28.dp,availableTrace.coerceAtLeast(28.dp))
+        val traceHeight=when(page) {
+            2->(maxHeight*.28f).coerceIn(48.dp,126.dp)
+            else->minOf(preferredTrace,maxHeight-padding*2-naturalMetrics-(32f*scale).dp-10.dp)
+        }.coerceIn(minimumTrace,availableTrace.coerceAtLeast(minimumTrace))
         Column(Modifier.fillMaxSize().padding(horizontal=12.dp,vertical=padding)) {
             Row(Modifier.fillMaxWidth().weight(1f),verticalAlignment=Alignment.CenterVertically) {
                 Column(Modifier.weight(primaryWeight).heightIn(max=naturalMetrics),horizontalAlignment=Alignment.CenterHorizontally) {
-                    Text(listOf("当前速度",l.power3sLabel,"当前坡度")[page],color=instrumentMuted,fontSize=16.sp,lineHeight=20.sp,fontWeight=FontWeight.Medium,maxLines=2)
+                    InstrumentLabel(listOf("当前速度",l.power3sLabel,"当前坡度")[page],labelColor)
                     val min=if(page==2) -max(15.0,ceil(abs(primary ?: 0.0)/5)*5) else 0.0
                     val max=when(page) {
                         1->max(ftp.takeIf {it>0}?.times(1.5) ?: 400.0, ceil((primary ?: 0.0)/50)*50)
                         2->-min
                         else->max(60.0,ceil((primary ?: 0.0)/10)*10)
                     }
-                    Dial(primary, if(page==1)0 else 1, listOf("km/h","W","%")[page], min,max,tone,
+                    val reading=if(page==2)gradeText(primary) else decimal(primary,if(page==1)0 else 1)
+                    Dial(primary,reading,listOf("km/h","W","%")[page],min,max,tone,labelColor,
                         Modifier.weight(1f,fill=false).height(dialHeight).fillMaxWidth())
                 }
                 Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(.94f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                    Text(listOf(l.power3sLabel,if(estimateTrend) thirtySecondPowerEstimateLabel else "本圈平均功率","累计爬升")[page],color=instrumentMuted,fontSize=16.sp,lineHeight=20.sp,fontWeight=FontWeight.Medium,maxLines=2)
-                    Row(Modifier.fillMaxWidth().height(((if(brief)60f else 84f)*scale).dp),verticalAlignment=Alignment.Bottom) {
-                        FittedRideNumeral(secondary,if(brief)60f else 78f,Color.White,Modifier.weight(1f).fillMaxHeight())
-                        Caption(if(page==2)"m" else "W",14,instrumentMuted,Modifier.padding(start=4.dp,bottom=(5f*scale).dp))
+                Column(Modifier.weight(.94f),verticalArrangement=Arrangement.spacedBy(4.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                    InstrumentLabel(when(page) {
+                        1->if(estimateTrend)thirtySecondPowerEstimateLabel else "本圈平均功率"
+                        2->"累计爬升"
+                        else->if(lapTraining)"本圈均速" else if(average)"平均速度" else l.power3sLabel
+                    },labelColor)
+                    Row(Modifier.fillMaxWidth().weight(1f,fill=false).height(((if(brief)60f else 84f)*scale).dp),
+                        verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.Center) {
+                        FittedRideNumeral(secondary,if(brief)60f else 78f,Color.White,Modifier.weight(1f,fill=false).fillMaxHeight())
+                        Caption(if(page==2)"m" else if(average)"km/h" else "W",14,labelColor,
+                            Modifier.padding(start=4.dp,bottom=(if(brief)5f*scale else 8f*scale).dp),bold=true)
                     }
-                    if(page!=2 && ftp>0 && waitNote.isEmpty()) {
+                    if(page!=2 && !average && percent!=null) {
                         ZoneRail(percent)
-                    } else Text(if(waitNote.isEmpty() && !showTrace && planned!=null) planned.title+" · "+planned.detail else details,color=instrumentMuted,fontSize=13.sp,lineHeight=16.sp,maxLines=2)
+                    } else {
+                        val note=if(waitNote.isEmpty() && !showTrace && planned!=null) planned.title+" · "+planned.detail else details
+                        if(note!=null)Text(note,color=labelColor,fontSize=13.sp,lineHeight=16.sp,maxLines=2,textAlign=TextAlign.Center)
+                    }
                 }
             }
             if(showTrace) {
@@ -100,7 +123,7 @@ internal fun powerZone(pct:Double) = listOf(55,75,90,105,120,150).count { pct>it
                 Spacer(Modifier.height(if(brief)3.dp else 6.dp))
                 if(planned!=null) {
                     TerrainChart(planned.profile,planned.startM,planned.endM,planned.currentM,
-                        ice,instrumentMuted,Modifier.fillMaxWidth().height(traceHeight),selected=planned.climbIndex,
+                        ice,labelColor,Modifier.fillMaxWidth().height(traceHeight),selected=planned.climbIndex,
                         instrument=true,inspectEnabled=inspectEnabled) {
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                             Caption(planned.title,12,Color.White,bold=true)
@@ -109,19 +132,21 @@ internal fun powerZone(pct:Double) = listOf(55,75,90,105,120,150).count { pct>it
                     }
                 } else {
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                        Caption(listOf("速度走势",if(estimateTrend) TrainingMetric.CYCLING_ESTIMATE.label else "实测功率走势","高度变化")[page],11,Color.White,bold=true)
+                        Caption(listOf("速度走势",if(estimateTrend) TrainingMetric.CYCLING_ESTIMATE.label else "实测功率走势","高度变化")[page],12,Color.White,bold=true)
                         Spacer(Modifier.weight(1f))
-                        val tail=when(page) {
-                            0->"均速  "+decimal(l.rideAvgSpeedKmh)+" km/h"
-                            1->if(estimateTrend) "最近 60 秒" else "全程平均功率  "+decimal(l.rideAvgPower,0)+" W"
-                            else->"高差  "+decimal(l.recentAltitude.takeIf{it.size>1}?.let{it.last()-it.first()},1)+" m"
+                        val tail=when {
+                            page==0 && !average -> l.rideAvgSpeedKmh?.let { "均速  "+decimal(it)+" km/h" }
+                            page==1 && !estimateTrend -> l.rideAvgPower?.let { "全程平均功率  "+decimal(it,0)+" W" }
+                            page==2 -> l.recentAltitude.takeIf { it.size>1 }?.let { "高差  "+decimal(it.last()-it.first(),1)+" m" }
+                            brief || availableTrace<=90.dp -> "最近 60 秒"
+                            else -> null
                         }
-                        Caption(tail,10,instrumentMuted)
+                        if(tail!=null)Caption(tail,12,labelColor)
                     }
-                    TrendWithScale(chart,tone,page,inspectEnabled,Modifier.fillMaxWidth().height(traceHeight))
+                    TrendWithScale(chart,tone,labelColor,page,inspectEnabled,Modifier.fillMaxWidth().height(traceHeight))
                     if(!brief && availableTrace>90.dp) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                        Caption(if(page==2)"较早" else "−60 s",10,instrumentMuted)
-                        Caption("现在",10,instrumentMuted)
+                        Caption(if(page==2)"较早" else "−60 s",11,labelColor)
+                        Caption("现在",11,labelColor)
                     }
                 }
             }
@@ -129,31 +154,36 @@ internal fun powerZone(pct:Double) = listOf(55,75,90,105,120,150).count { pct>it
     }
 }
 
-@Composable private fun ZoneRail(pct:Double?) {
-    val zone=pct?.let { powerZone(it) }
-    Column(verticalArrangement=Arrangement.spacedBy(3.dp)) {
+@Composable private fun InstrumentLabel(text:String,color:Color) {
+    Text(text,color=color,fontSize=16.sp,lineHeight=20.sp,fontWeight=FontWeight.SemiBold,
+        maxLines=2,textAlign=TextAlign.Center)
+}
+
+@Composable private fun ZoneRail(pct:Double) {
+    val zone=powerZone(pct)
+    Column(verticalArrangement=Arrangement.spacedBy(3.dp),horizontalAlignment=Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
             zoneColors.forEachIndexed { index,c ->
                 Box(Modifier.weight(1f).height(if(zone==index+1)6.dp else 4.dp)
                     .background(if(zone==index+1)c else c.copy(alpha=.38f),RoundedCornerShape(1.dp)))
             }
         }
-        Caption(if(pct==null)"等待功率" else "Z${zone}   ·   ${pct.roundToInt()}% FTP",11,
-            if(zone==null)instrumentMuted else zoneColors[zone-1],bold=true)
+        // The zone always refers to measured three-second power, even under the lap average.
+        Caption("当前 Z$zone · ${pct.roundToInt()}% FTP",12,zoneColors[zone-1],bold=true)
     }
 }
 
-@Composable private fun Dial(value:Double?,digits:Int,unit:String,low:Double,high:Double,tone:Color,modifier:Modifier) {
+@Composable private fun Dial(value:Double?,label:String,unit:String,low:Double,high:Double,tone:Color,labelColor:Color,modifier:Modifier) {
     BoxWithConstraints(modifier,contentAlignment=Alignment.Center) {
         val height=maxHeight.value
-        val label=decimal(value,digits)
+        val dialRadius=minOf(maxWidth*.46f,maxHeight*.575f)
         val scale=LocalDensity.current.fontScale
         val target=((value ?: low)-low).div(high-low).coerceIn(0.0,1.0).toFloat()
         val arcPosition=key(unit,value!=null) {
             animateFloatAsState(target,tween(RoadMotion.feedback),label="仪表指针")
         }
         Canvas(Modifier.fillMaxSize()) {
-            val radius=min(size.width*.46f,size.height*.575f)
+            val radius=dialRadius.toPx()
             val center=Offset(size.width/2,size.height*.63f)
             val start=156f
             val total=228f
@@ -177,18 +207,20 @@ internal fun powerZone(pct:Double) = listOf(55,75,90,105,120,150).count { pct>it
                     point(angle,radius*.99f),point(angle,radius*(if(i%4==0)1.07f else 1.025f)),1.dp.toPx())
             }
         }
-        Column(Modifier.offset(y=(height*.07f).dp).fillMaxWidth(.82f),horizontalAlignment=Alignment.CenterHorizontally) {
+        // Limit the italic figures to the inner arc, including when height constrains the dial.
+        val readingWidth=dialRadius*1.56f
+        Column(Modifier.offset(y=(height*.07f).dp).width(readingWidth),horizontalAlignment=Alignment.CenterHorizontally) {
             FittedRideNumeral(label,104f,Color.White,Modifier.fillMaxWidth().height((height*.62f).dp),Alignment.Center)
-            Caption(unit,if(height<66)11 else 14,instrumentMuted,bold=true)
+            Caption(unit,if(height<66)11 else 14,labelColor,bold=true)
         }
         if(height>=100f*scale)Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth(.92f),horizontalArrangement=Arrangement.SpaceBetween) {
-            Caption(low.roundToInt().toString(),9,instrumentMuted)
-            Caption(high.roundToInt().toString(),9,instrumentMuted)
+            Caption(low.roundToInt().toString(),10,labelColor)
+            Caption(high.roundToInt().toString(),10,labelColor)
         }
     }
 }
 
-@Composable private fun TrendWithScale(liveSeries:List<Double?>,color:Color,page:Int,inspectEnabled:Boolean,modifier:Modifier) {
+@Composable private fun TrendWithScale(liveSeries:List<Double?>,color:Color,labelColor:Color,page:Int,inspectEnabled:Boolean,modifier:Modifier) {
     var snapshot by remember(page,inspectEnabled) { mutableStateOf<List<Double?>?>(null) }
     var fraction by remember(page,inspectEnabled) { mutableStateOf<Float?>(null) }
     val series=snapshot ?: liveSeries
@@ -206,7 +238,7 @@ internal fun powerZone(pct:Double) = listOf(55,75,90,105,120,150).count { pct>it
         }
         Box(Modifier.weight(1f).fillMaxHeight().then(inspect)) {
             Trend(series,color,range,Modifier.fillMaxSize())
-            if(valid.isEmpty()) Caption("等待"+listOf("速度","功率","高度")[page]+"采样",10,instrumentMuted,Modifier.align(Alignment.Center))
+            if(valid.isEmpty()) Caption("等待"+listOf("速度","功率","高度")[page]+"采样",12,labelColor,Modifier.align(Alignment.Center))
             fraction?.takeIf { series.isNotEmpty() }?.let { at ->
                 val index=(at*series.lastIndex).roundToInt()
                 val x=index.toFloat()/series.lastIndex.coerceAtLeast(1)
@@ -221,8 +253,8 @@ internal fun powerZone(pct:Double) = listOf(55,75,90,105,120,150).count { pct>it
         }
         if(valid.isNotEmpty()) Column(Modifier.fillMaxHeight().padding(start=5.dp),
             horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.SpaceBetween) {
-            Caption(decimal(range.second,0),9,instrumentMuted)
-            Caption(decimal(range.first,0),9,instrumentMuted)
+            Caption(decimal(range.second,0),10,labelColor)
+            Caption(decimal(range.first,0),10,labelColor)
         }
     }
 }
@@ -246,7 +278,7 @@ internal fun powerZone(pct:Double) = listOf(55,75,90,105,120,150).count { pct>it
             if(count>1) {
                 val fill=Path().apply { addPath(line);lineTo(b.x,bottom);lineTo(a.x,bottom);close() }
                 drawPath(fill,Brush.verticalGradient(listOf(color.copy(alpha=.32f),color.copy(alpha=.02f)),top,bottom))
-                drawPath(line,color,style=Stroke(2.dp.toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round))
+                drawPath(line,color,style=Stroke(2.5.dp.toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round))
             } else drawCircle(color,2.dp.toPx(),a)
             first=null;last=null;count=0;line=Path()
         }

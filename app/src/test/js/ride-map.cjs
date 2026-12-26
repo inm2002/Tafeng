@@ -27,9 +27,10 @@ async function snapshot(page,name){
     await page.waitForFunction(()=>Array.from(document.querySelectorAll(".leaflet-tile-loaded")).every(tile=>Number(getComputedStyle(tile).opacity)===1));
     await page.screenshot({path:path.join(shotDir,name+".png")});
 }
-async function fixture(browser,query,{site=origin,packs=localPacks,track=[],routePoints=recorded,failRoute=false,noWebGL=false,terrainInfo={available:false,enabled:false},terrainCells=[[3414,1686,true],[3415,1686,false]],size={width:320,height:420},touch=false,onlineFailure=false,localFailure,vectorFixture=false,clock=false,offline=false}={}){
-    const page = await browser.newPage({viewport:size,hasTouch:touch,isMobile:touch});
+async function fixture(browser,query,{site=origin,packs=localPacks,landmarks={},track=[],routePoints=recorded,pauseLinks=[],failRoute=false,noWebGL=false,terrainInfo={available:false,enabled:false},terrainCells=[[3414,1686,true],[3415,1686,false]],size={width:320,height:420},deviceScaleFactor=1,touch=false,onlineFailure=false,localFailure,vectorFixture=false,clock=false,offline=false,liveStart={}}={}){
+    const page = await browser.newPage({viewport:size,deviceScaleFactor,hasTouch:touch,isMobile:touch});
     const state = {persisted:[],shadeTiles:0,onlineTiles:0,failTiles:onlineFailure,failRoute,track,packs,localTiles:[],onlineFailures:0,onlineSuccesses:0,onlineUrls:[],blockedTiles:0};
+    state.liveEvents=[];state.trimPicks=[];state.landmarkKeys=[];
     if(clock)await page.clock.install();
     if(offline)await page.addInitScript(()=>Object.defineProperty(navigator,"onLine",{configurable:true,get:()=>false}));
     const errors = [];
@@ -53,6 +54,14 @@ async function fixture(browser,query,{site=origin,packs=localPacks,track=[],rout
         if(file==="unavailable-tile"){state.blockedTiles++;return route.fulfill({status:503,headers:{"Cache-Control":"no-store"}});}
         if(file==="terrain.json")return route.fulfill({json:terrainInfo});
         if(file==="open-layers" || file==="update-layers")return route.abort("aborted");
+        if(file==="live-tap" || file==="live-detached"){
+            state.liveEvents.push(file);
+            return route.abort("aborted");
+        }
+        if(file==="trim-pick"){
+            state.trimPicks.push(u.searchParams.get("indices").split(",").map(Number));
+            return route.abort("aborted");
+        }
         if(file==="terrain-preference"){
             terrainInfo.enabled=u.searchParams.get("enabled")==="true";
             return route.abort("aborted");
@@ -64,10 +73,32 @@ async function fixture(browser,query,{site=origin,packs=localPacks,track=[],rout
             // Android consumes this navigation in shouldOverrideUrlLoading.
             return route.abort("aborted");
         }
-        if(file==="packs.json")return route.fulfill({json:state.packs});
+        if(file==="packs.json"){
+            if(liveStart.packs)await liveStart.packs;
+            return route.fulfill({json:state.packs});
+        }
+        if(file==="landmarks.json"){
+            const json={},keys=(u.searchParams.get("tiles")||"").split(",");
+            if(keys.length>32)return route.fulfill({status:400});
+            for(const key of keys){
+                state.landmarkKeys.push(key);
+                const [id,z,x,y]=key.split("/"), size=2**Number(z);
+                // Unlike the PNG request, tile keys never include theme or bitmap size.
+                json[key]=(landmarks[id]||[]).filter(([lat,lon])=>
+                    Math.floor((lon+180)/360*size)===Number(x) &&
+                    Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*size)===Number(y));
+            }
+            return route.fulfill({json});
+        }
         if(file==="route.json")return state.failRoute?route.fulfill({status:503}):route.fulfill({json:routePoints});
+        if(file==="pause-links.json")return route.fulfill({json:pauseLinks});
         if(file==="replay.json")return route.fulfill({json:[]});
-        if(file==="track.json")return route.fulfill({json:state.track.splice(0)});
+        if(file==="track.json"){
+            if(liveStart.track)await liveStart.track;
+            if(liveStart.cursors)liveStart.cursors.push(Number(u.searchParams.get("row")));
+            // Keep the same page size as Store.routeUpdates.
+            return liveStart.failTrack?route.fulfill({status:503}):route.fulfill({json:state.track.splice(0,1200)});
+        }
         if(file.startsWith("tiles/")){
             state.localTiles.push(file);
             const miss=localFailure && localFailure(file.split("/"));
@@ -89,13 +120,27 @@ async function fixture(browser,query,{site=origin,packs=localPacks,track=[],rout
         let body=fs.readFileSync(path.join(assets,file),"utf8");
         // Observe the actual Leaflet camera/renderers without exposing test hooks in the app.
         if(file==="leaflet.js")body+="\n;L.Map.addInitHook(function(){window.testMap=this;});";
+        if(file==="ride.js")body+="\n;window.testInitialTurn=document.body.style.getPropertyValue('--map-turn');";
         return route.fulfill({contentType:types[path.extname(file)],body});
     });
     await page.goto(site+"/map/index.html?"+query);
-    await page.waitForFunction(()=>typeof window.setMapBrowsing==="function" && document.querySelector("#source").textContent);
+    await page.waitForFunction(early=>(document.body.classList.contains("live") ?
+        typeof window.setLiveMapState==="function" : typeof window.setMapBrowsing==="function") &&
+        (early || document.querySelector("#source").textContent),!!liveStart.packs);
     return {page,state,errors};
 }
 const offlineFixture=(browser,query,options={})=>fixture(browser,query,{...options,offline:true});
+// Mirror RideMap.kt: initialize the native course-up camera before the first frame,
+// then enable gestures without waking the tools. No separate "browse" mode.
+async function liveFixture(browser,{offline=true,region="lake",source="vector",theme="light",bearing,...options}={}){
+    const query=new URLSearchParams({mode:"live",layerPicker:"native",courseUp:true,moving:bearing!=null,
+        source,priority:offline?"offline":"online",region,theme});
+    if(bearing!=null)query.set("bearing",bearing);
+    const result=await fixture(browser,query,{size:{width:393,height:790},offline,...options});
+    assert.ok(await result.page.evaluate(()=>document.body.classList.contains("direct-live")),"native camera initialized before host input");
+    await result.page.evaluate(()=>setLiveMapState(true,false,false));
+    return result;
+}
 async function selectTerrainByVisibleFrame(browser){
     const {page,errors}=await fixture(browser,"mode=terrain-select&source=street&lat=30.26&lon=120.16");
     const read=()=>page.evaluate(()=>window.selectedTerrainBounds());
@@ -113,6 +158,129 @@ async function selectTerrainByVisibleFrame(browser){
     const b=await page.locator(".terrain-select-frame").boundingBox();
     const expected=await page.evaluate(({x,y})=>testMap.containerPointToLatLng([x,y]).wrap(),b);
     const rotated=await read();assert.ok(Math.abs(expected.lat-rotated[3])<1e-6 && Math.abs(expected.lng-rotated[0])<1e-6);
+    assert.deepEqual(errors,[]);await page.close();
+}
+// Synthetic neighbouring downloads. The mock endpoint serves only the requested
+// package's features in the requested tile, without touching an actual map file.
+const landmarkMap={id:"a".repeat(64),name:"沿江区",credit:"沿江测试地图",mapsforge:true,min:0,max:21,bounds:[120.55,27.7,120.75,27.86]};
+const landmarkView={width:393,height:790};
+function visibleLandmarks(){
+    return Array.from(document.querySelectorAll(".map-landmark .landmark-line")).filter(el=>{
+        const r=el.getBoundingClientRect();
+        return r.width>0 && r.height>0 && r.right>0 && r.bottom>0 && r.left<innerWidth && r.top<innerHeight &&
+            getComputedStyle(el).visibility!=="hidden";
+    }).map(el=>el.textContent.trim());
+}
+async function offlineLandmarks(browser){
+    const west={...landmarkMap,id:"b".repeat(64),name:"江畔西区",bounds:[120.55,27.7,120.65,27.86]};
+    const east={...landmarkMap,id:"c".repeat(64),name:"江畔东区",bounds:[120.65,27.7,120.75,27.86]};
+    const {page,state,errors}=await fixture(browser,"mode=full&source=street&priority=offline&pixels=512&theme=dark&region="+west.id,{
+        packs:[west,east],size:landmarkView,routePoints:[[[27.777,120.65],[27.783,120.65]]],
+        landmarks:{
+            // Two exports of the same park straddle the z17 x-tile boundary.
+            [west.id]:[[27.781,120.649,"云桥公园","park",90],[27.78103,120.6492,"云桥公园","park",80],
+                // The western provider also knows a point outside its visible part of the shared tile.
+                [27.781,120.6509,"旧东站","station",94]],
+            [east.id]:[[27.779,120.651,"滨江中学","school",91]]
+        }
+    });
+    await page.evaluate(()=>{testMap.stop();testMap.setView([27.78,120.65],17,{animate:false});});
+    await page.waitForFunction(()=>document.querySelector("#source").textContent.includes("混合"));
+    await page.waitForFunction(()=>document.querySelectorAll(".map-landmark").length>=2,null,{timeout:5000});
+    await page.getByText("滨江中学",{exact:true}).first().waitFor({timeout:5000});
+    assert.deepEqual((await page.evaluate(visibleLandmarks)).sort(),["云桥公园","滨江中学"],"nearby area and point labels must merge");
+    // A WebView may accept SVG paint-order while drawing the HTML stroke over Chinese glyphs.
+    const legibleLabels = await page.locator(".landmark-line").evaluateAll(lines => lines.map(line => {
+        const style = getComputedStyle(line);
+        return parseFloat(style.webkitTextStrokeWidth) === 0 && style.textShadow !== "none";
+    }));
+    assert.ok(legibleLabels.length >= 2 && legibleLabels.every(Boolean), "use shadow without masking landmark text");
+    assert.ok(state.landmarkKeys.every(key=>/^[0-9a-f]{64}\/\d+\/\d+\/\d+$/.test(key)));
+    assert.equal(state.onlineTiles,0);
+    await page.evaluate(()=>setMapPolicy("street","online",""));
+    await page.waitForFunction(()=>document.querySelector("#source").textContent==="基础地图" &&
+        !document.querySelector(".map-landmark"),null,{timeout:5000});
+    assert.ok(state.onlineTiles>0);
+    assert.deepEqual(errors,[]);await page.close();
+}
+async function landmarkClearOfCrosshair(browser){
+    const {page,state,errors}=await fixture(browser,"mode=draw&priority=offline&lat=27.78&lon=120.65&pixels=512",{
+        size:landmarkView,packs:[landmarkMap],landmarks:{[landmarkMap.id]:[[27.78,120.65,"沿江学校","school",79]]}
+    });
+    const label=page.locator(".landmark-line",{hasText:"沿江学校"});
+    await label.waitFor({timeout:5000});
+    assert.ok(await label.evaluate(node=>{
+        const r=node.getBoundingClientRect(), y=innerHeight/2;
+        return r.bottom<y-10 || r.top>y+10;
+    }),"the selection point must stay visible even for a landmark at map centre");
+    assert.equal(state.onlineTiles,0);
+    assert.deepEqual(errors,[]);await page.close();
+}
+async function areaLandmarkDensity(browser){
+    const rows=[];
+    for(let i=-3;i<=3;i++)for(let j=-1;j<=1;j++){
+        rows.push([27.78+i*.00078,120.65+j*.001,"书院"+rows.length,"building",40]);
+    }
+    rows.push([27.78,120.65,"市医院","health",99]);
+    const {page,state,errors}=await offlineFixture(browser,"mode=area&pixels=768&pack="+landmarkMap.id,{
+        size:landmarkView,packs:[landmarkMap],landmarks:{[landmarkMap.id]:rows}
+    });
+    await page.evaluate(()=>{testMap.stop();testMap.setView([27.78,120.65],17,{animate:false});});
+    await page.getByText("市医院",{exact:true}).first().waitFor({timeout:5000});
+    const names=await page.evaluate(visibleLandmarks);
+    assert.ok(names.length>1 && names.length<=12,"the preview should thin out a crowded block: "+names);
+    assert.ok(!names.includes("书院10"),"a building must yield to the hospital at the same point");
+    assert.equal(new Set(names).size,names.length);
+    // The same road file can acquire a place index after its preview is already open.
+    rows.push([27.78,120.65,"新地名","station",101]);
+    state.packs=[{...landmarkMap,landmarks:2}];
+    await page.evaluate(()=>window.refreshMapCatalog());
+    await page.getByText("新地名",{exact:true}).first().waitFor({timeout:5000});
+    assert.equal((await page.evaluate(visibleLandmarks)).includes("市医院"),false);
+    rows.pop();
+    state.packs=[landmarkMap];
+    await page.evaluate(()=>window.refreshMapCatalog());
+    await page.getByText("市医院",{exact:true}).first().waitFor({timeout:5000});
+    await page.evaluate(()=>testMap.setZoom(13,{animate:false}));
+    await page.waitForFunction(()=>!document.querySelector(".map-landmark"),null,{timeout:5000});
+    // A region preview can finish loading while its WebView is in the background.
+    await page.evaluate(()=>{testMap.setZoom(17,{animate:false});setHostActive(false);});
+    await page.waitForFunction(()=>Object.values(testMap._layers).some(layer=>
+        layer._tileZoom===17 && !layer._loading && layer._tiles && Object.values(layer._tiles)
+            .some(t=>t.current && t.el.naturalWidth)));
+    await page.evaluate(()=>setHostActive(true));
+    assert.equal(await page.evaluate(()=>testMap.getZoom()),17);
+    await page.getByText("市医院",{exact:true}).first().waitFor({timeout:5000});
+    assert.equal(state.onlineTiles,0);
+    assert.deepEqual(errors,[]);await page.close();
+}
+async function liveLandmarkHeading(browser){
+    const rows=[[27.7793,120.6507,"沿江车站","station",98]];
+    for(let i=-2;i<=2;i++)for(const j of [-1,1])
+        rows.push([27.78+i*.00085,120.65+j*.0007,"绿地"+rows.length,"park",89]);
+    const {page,state,errors}=await liveFixture(browser,{source:"street",region:landmarkMap.id,bearing:0,
+        packs:[landmarkMap],track:[[Date.now(),1,1,27.78,120.65]],
+        landmarks:{[landmarkMap.id]:rows}
+    });
+    await page.locator(".rider-dot").waitFor();
+    const label=page.locator(".map-landmark .landmark-line",{hasText:"沿江车站"}).first();
+    await label.waitFor({timeout:5000});
+    await page.evaluate(()=>setRideDirection(true,true,180));
+    await page.waitForFunction(()=>Math.abs(parseFloat(document.body.style.getPropertyValue("--map-turn")))===180);
+    await label.waitFor({timeout:5000});
+    const names=await page.evaluate(visibleLandmarks);
+    assert.ok(names.includes("沿江车站") && names.length<=5,"a moving rider should see only the most useful places: "+names);
+    assert.ok(await label.evaluate(el=>{
+        // Measure glyphs on screen: a 180° camera turn must not turn the text upside down.
+        const tree=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),r=new Range();
+        let node;
+        while((node=tree.nextNode()) && !node.textContent.includes("沿江车站")){}
+        if(!node)return false;
+        function glyph(i){r.setStart(node,i);r.setEnd(node,i+1);return r.getBoundingClientRect();}
+        const a=glyph(0),b=glyph(node.length-1);
+        return b.left>a.left && Math.abs(b.top-a.top)<2 && getComputedStyle(el).pointerEvents==="none";
+    }),"landmark text stays upright and cannot intercept a map gesture");
+    assert.equal(state.onlineTiles,0);
     assert.deepEqual(errors,[]);await page.close();
 }
 async function offlineTileThemes(browser){
@@ -134,6 +302,7 @@ async function offlineTileThemes(browser){
         assert.ok(updated.every(url=>new URL(url).searchParams.get("pixels")===(mapsforge?"512":null) &&
             /^\/map\/tiles\/lake\/\d+\/\d+\/\d+$/.test(new URL(url).pathname)));
         assert.deepEqual(await page.evaluate(()=>[testMap.getCenter().lat,testMap.getCenter().lng,testMap.getZoom()]),view);
+        if(!mapsforge)assert.deepEqual(state.landmarkKeys,[],"raster archives already contain their own labels");
         assert.equal(state.onlineTiles,0);
         await page.close();
     }
@@ -165,7 +334,7 @@ async function sheetAndPacks(browser){
     assert.match(await page.locator("#creditText").innerText(),/日期变更线测试/);
     await page.getByRole("button",{name:"关闭",exact:true}).click();
     await move(34.6,111.4,15);
-    await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("没有可显示的离线地图"));
+    await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("地图可能不完整"));
     assert.equal(await page.locator(".local-map-cell img").count(),0);
     await move(30.24,120.115,16);
     await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("部分区域缺少离线地图"));
@@ -175,7 +344,7 @@ async function sheetAndPacks(browser){
     assert.deepEqual(state.persisted,[]);
     state.packs=[localPacks[0]];
     await page.getByRole("button",{name:"选择地图图层"}).click();
-    await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("没有可显示的离线地图"));
+    await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("地图可能不完整"));
     assert.equal(await page.locator(".base-group button").count(),3);
     assert.equal(await page.locator("#roads").inputValue(),"vector");
     assert.equal(state.onlineTiles,0);
@@ -201,31 +370,155 @@ async function retryAndEmpty(browser){
     assert.deepEqual(state.persisted,["street","cycle"]);
     assert.deepEqual(errors,[]);await page.close();
 }
+async function liveHighDensityOverlays(browser){
+    // Open the map after two hours of 1 Hz fixes. The last fix is in the seventh batch.
+    const cursors=[],track=Array.from({length:7201},(_,i)=>[(i+1)*1000,i+1,1,30.245,120.145-(7200-i)*.00005]);
+    const {page,errors}=await liveFixture(browser,{bearing:95,
+        size:{width:412,height:924},deviceScaleFactor:2.625,touch:true,track,liveStart:{cursors}});
+    await page.waitForSelector(".rider-dot.directed");
+    assert.deepEqual(cursors.slice(0,7),[0,1200,2400,3600,4800,6000,7200]);
+    assert.ok(await page.evaluate(()=>testMap.getCenter().distanceTo([30.245,120.145])<2),"centre on the latest fix");
+    const detail=await page.evaluate(()=>{
+        setCourseOverlay([[[30.245,120.145],[30.245,120.146],[30.246,120.146]]]);
+        setGuidePoint([30.245,120.146]);
+        const panes=[testMap.getPane("courseLines"),testMap.getPane("overlayPane")];
+        const canvases=panes.flatMap(p=>Array.from(p.querySelectorAll("canvas")));
+        return {initialTurn:window.testInitialTurn,pixels:canvases.reduce((total,c)=>total+c.width*c.height,0),
+            paths:panes.map(p=>Array.from(p.querySelectorAll("svg path")).filter(el=>el.getTotalLength()>1).length)};
+    });
+    assert.equal(detail.pixels,0,"rotating map should avoid full-size overlay bitmaps "+JSON.stringify(detail));
+    assert.equal(detail.initialTurn,"-95deg","use the known bearing before the first paint");
+    assert.ok(detail.paths[0]===3 && detail.paths[1]>=3,"course, trace and turn point should all be visible "+JSON.stringify(detail));
+    assert.deepEqual(errors,[]);await page.close();
+}
+async function liveMapStartup(browser){
+    const size={width:393,height:800}, fix=()=>[[10000,1,1,30.244,120.144],[11000,2,1,30.245,120.145]];
+    // A slow pack catalog must not delay the live trace or recenter it later.
+    let releasePacks;
+    const packs=new Promise(resolve=>{releasePacks=resolve;});
+    const fast=await liveFixture(browser,{region:"seaside",size,track:fix(),liveStart:{packs}});
+    try {
+        await fast.page.waitForSelector(".rider-dot",{timeout:3000});
+        assert.equal(await fast.page.locator("#source").textContent(),"");
+        assert.ok(await fast.page.evaluate(()=>testMap.getCenter().distanceTo([30.245,120.145])<2));
+    } finally {releasePacks();}
+    await fast.page.waitForSelector(".leaflet-tile-loaded",{state:"attached"});
+    assert.ok(fast.state.localTiles.every(file=>file.startsWith("tiles/lake/")));
+    assert.equal(fast.state.onlineTiles,0);
+    assert.deepEqual(fast.errors,[]);await fast.page.close();
+
+    // With a prompt fix the online layer must never fetch a default world view.
+    const online=await liveFixture(browser,{offline:false,source:"street",size,track:fix()});
+    await online.page.waitForSelector(".leaflet-tile-loaded",{state:"attached"});
+    assert.ok(online.state.onlineUrls.length && online.state.onlineUrls.every(url=>/^\/1[78]\//.test(new URL(url).pathname)));
+    assert.deepEqual(online.errors,[]);await online.page.close();
+
+    const native=await liveFixture(browser,{offline:false,source:"street",bearing:95,size,track:fix()});
+    await native.page.waitForSelector(".rider-dot.directed");
+    assert.equal(await native.page.locator("#tools").isVisible(),false);
+    const initial=await native.page.evaluate(()=>testMap.getSize().x);
+    await native.page.evaluate(()=>{setLiveMapState(true,false,true);setRideDirection(true,true,95);});
+    assert.equal(await native.page.evaluate(()=>testMap.getSize().x),initial);
+    assert.equal(await native.page.locator("#tools").isVisible(),true);
+    assert.deepEqual(native.errors,[]);await native.page.close();
+
+    // A stalled local read still opens a browsable offline map. Once the user
+    // has moved it, a late fix must wait for explicit recentering.
+    let releaseTrack;
+    const track=new Promise(resolve=>{releaseTrack=resolve;});
+    const slow=await liveFixture(browser,{region:"seaside",size,track:fix(),liveStart:{track}});
+    try {
+        assert.ok(await slow.page.evaluate(()=>testMap.getCenter().distanceTo([37.5,116.5])<2));
+        await slow.page.evaluate(()=>{
+            testMap.fire("dragstart");testMap.setView([37.4,116.6],15,{animate:false});
+        });
+    } finally {releaseTrack();}
+    await slow.page.waitForSelector(".rider-dot",{state:"attached"});
+    assert.ok(await slow.page.evaluate(()=>testMap.getCenter().distanceTo([37.4,116.6])<2));
+    await slow.page.evaluate(()=>setLiveMapState(true,false,false));
+    assert.ok(await slow.page.evaluate(()=>testMap.getCenter().distanceTo([30.245,120.145])<2));
+    assert.deepEqual(slow.errors,[]);await slow.page.close();
+
+    const liveStart={failTrack:true};
+    const retry=await liveFixture(browser,{size,track:fix(),liveStart});
+    assert.equal(await retry.page.locator(".rider-dot").count(),0);
+    await retry.page.evaluate(()=>setHostActive(false));
+    liveStart.failTrack=false;
+    await retry.page.evaluate(()=>setHostActive(true));
+    await retry.page.waitForSelector(".rider-dot");
+    assert.equal(retry.state.onlineTiles,0);
+    assert.deepEqual(retry.errors,[]);await retry.page.close();
+}
+async function livePauseJoins(browser){
+    // The last valid fix precedes an empty slot at the page boundary.
+    const cursors=[],track=Array.from({length:1199},(_,i)=>[(i+1)*1000,i+1,1,30.245,i?120.145:120.1449]);
+    track.push([1200000,1200,1],
+        [1260000,1201,2,30.245,120.14505,1199],[1261000,1202,2,30.245,120.1451],
+        [1262000,1203,3,30.245,120.146], // no approval
+        [1263000,1204,4,30.245,120.14605,1202], // stale predecessor
+        [1264000,1205,4,null],[1265000,1206,5,30.245,120.1461,1204], // invalid fix
+        [1275000,1207,5,30.245,120.14615]); // signal loss in the same segment
+    const {page,errors}=await liveFixture(browser,{track,liveStart:{cursors}});
+    await page.waitForSelector(".rider-dot");
+    assert.deepEqual(cursors.slice(0,2),[0,1200]);
+    const paths=await page.evaluate(()=>{
+        const lines=[];
+        testMap.eachLayer(l=>{
+            if(l instanceof L.Polyline && l.options.weight===4)lines.push(l.getLatLngs().map(p=>p.lng));
+        });
+        return lines;
+    });
+    assert.deepEqual(paths,[[120.1449,120.145,120.14505,120.1451],[120.146],[120.14605],[120.1461],[120.14615]]);
+    assert.deepEqual(errors,[]);await page.close();
+}
+async function savedPauseJoins(browser){
+    const runs=[[[30.245,120.144],[30.245,120.145]],[[30.245,120.1451],[30.245,120.146]]];
+    const pauseLinks=[[runs[0][1],runs[1][0]]];
+    const {page,errors}=await offlineFixture(browser,"mode=full&theme=dark&source=offline&pauseLinks=true",
+        {routePoints:runs,pauseLinks});
+    await page.waitForFunction(()=>{
+        let n=0;testMap.eachLayer(l=>{if(l instanceof L.Polyline)n++;});return n>=6;
+    });
+    const strokes=await page.evaluate(()=>{
+        const lines=[];
+        testMap.eachLayer(l=>{
+            if(l instanceof L.Polyline && l.options.weight===4)
+                lines.push({color:l.options.color,dash:l.options.dashArray || null,
+                    points:l.getLatLngs().flat().map(p=>[p.lat,p.lng])});
+        });
+        return lines;
+    });
+    assert.deepEqual(strokes,[...runs,...pauseLinks].map(points=>({color:"#b6d0a9",dash:null,points})));
+    // At this latitude the recorded edges total ~192 m. Counting the visual join would reach ~202 m.
+    await page.evaluate(()=>setTerrainClimbs([[196,200,"#EDB182"]],-1));
+    assert.equal(await page.locator(".hill-number").count(),0);
+    assert.deepEqual(errors,[]);await page.close();
+}
 async function liveAndCourse(browser){
-    const {page,state,errors}=await offlineFixture(browser,"mode=live&source=offline");
-    await page.evaluate(()=>{setMapBrowsing(false);setMapBrowsing(true);testMap.fire("dragstart");testMap.setView([37.4,116.6],12,{animate:false});});
+    const {page,state,errors}=await liveFixture(browser,{region:""});
+    await page.evaluate(()=>{testMap.fire("dragstart");testMap.setView([37.4,116.6],12,{animate:false});});
     state.track.push([10000,1,1,30.24,120.14],[11000,2,1,30.245,120.145]);
     await page.waitForSelector(".rider-dot",{state:"attached"});
     assert.ok((await page.evaluate(()=>testMap.getCenter().lat))>37);
     await page.waitForFunction(()=>document.querySelector("#source").textContent.startsWith("滨海地区"));
-    await page.evaluate(()=>setMapBrowsing(false));
+    await page.evaluate(()=>setLiveMapState(true,false,true));
     assert.equal(await page.locator("#follow").getAttribute("aria-pressed"),"true");
     assert.ok(Math.abs((await page.evaluate(()=>testMap.getCenter().lat))-30.245)<.001);
     await page.waitForFunction(()=>document.querySelector("#source").textContent.startsWith("西湖与周边"));
-    await page.evaluate(()=>{setMapBrowsing(true);setCourseOverlay([[[30.22,120.12],[30.23,120.13]],[[30.26,120.16],[30.27,120.17]]]);});
+    await page.evaluate(()=>{setCourseOverlay([[[30.22,120.12],[30.23,120.13]],[[30.26,120.16],[30.27,120.17]]]);});
     const paths=()=>page.evaluate(()=>{
-        const rows=[];testMap.eachLayer(l=>{if(l instanceof L.Polyline && l.options.renderer && l.options.renderer.options.pane==="courseLines")rows.push([l.getLatLngs().length,l.options.dashArray || null]);});
+        const rows=[];testMap.eachLayer(l=>{if(l instanceof L.Polyline && l.options.renderer && l.options.renderer.options.pane==="courseLines")rows.push([l.getLatLngs().length,l.options.weight,l.options.dashArray || null]);});
         return rows;
     });
-    assert.deepEqual(await paths(),[[2,null],[2,"8 6"]]);
+    assert.deepEqual(await paths(),[[2,12,null],[2,9,null],[2,6,null]]);
     await page.getByRole("button",{name:"查看全程"}).click();
     assert.equal(await page.evaluate(()=>testMap.getBounds().contains([30.22,120.12]) && testMap.getBounds().contains([30.27,120.17]) && testMap.getBounds().contains([30.245,120.145])),true);
     await page.waitForSelector(".leaflet-tile-loaded",{state:"attached"});
     await snapshot(page,"offline-course-light");
     await page.evaluate(()=>setCourseOverlay([]));assert.deepEqual(await paths(),[]);
     await page.evaluate(()=>setCourseOverlay([[[30.24,120.14],[30.25,120.15]]]));
-    assert.deepEqual(await paths(),[[1,null],[1,"8 6"]]);
-    await page.evaluate(()=>{setMapBrowsing(true);testMap.fire("dragstart");testMap.setView([37.4,116.6],12,{animate:false});setHostActive(false);setMapBrowsing(false);setHostActive(true);});
+    assert.deepEqual(await paths(),[[1,12,null],[1,9,null],[1,6,null]]);
+    await page.evaluate(()=>{testMap.fire("dragstart");testMap.setView([37.4,116.6],12,{animate:false});setHostActive(false);setLiveMapState(true,false,false);setHostActive(true);});
     assert.ok(Math.abs((await page.evaluate(()=>testMap.getCenter().lat))-30.245)<.001);
     assert.equal(state.onlineTiles,0);assert.deepEqual(errors,[]);await page.close();
 }
@@ -367,7 +660,7 @@ async function editorMapGestures(browser) {
             await page.getByRole("button",{name:"查看绘制路线"}).click();
             await page.waitForFunction(line=>line.every(point=>testMap.getBounds().contains(point)),sketch,{timeout:2500});
         } else if(mode==="trim"){
-            await page.getByRole("button",{name:"查看所选赛段"}).click();
+            await page.getByRole("button",{name:"查看所选路线"}).click();
             await page.waitForFunction(z=>testMap.getZoom()===z,original[2]);
             assert.deepEqual(await camera(),original);
             await page.evaluate(()=>setTrimRange(.25,.5,false));
@@ -406,7 +699,8 @@ async function nativePickerOpensWithoutRegionData(browser){
     await page.close();
 }
 async function layerChoicesAcrossMapScreens(browser){
-    for(const mode of ["full","live","replay","draw","trim","terrain"]){
+    // Live uses the native picker, exercised by directLiveNavigation and rideHeadingAndRotatedGestures.
+    for(const mode of ["full","replay","draw","trim","terrain"]){
         const {page,state,errors}=await offlineFixture(browser,"mode="+mode+"&source=pack-lake",{
             terrainInfo:{available:true,enabled:false}
         });
@@ -472,6 +766,64 @@ async function standaloneLayerChoicesStayOnMap(browser){
     assert.equal(page.url(),initial);
     assert.deepEqual(errors,[]);
     await page.close();
+}
+async function trimMapPicks(browser){
+    const size={width:380,height:260},query="mode=trim&layerPicker=native&source=pack-lake";
+    // A dense outbound pass and a single long GPX edge on the way back.
+    const routePoints=[[120.143,120.14498,120.145,120.14502,120.147,120.143].map(lng=>[30.245,lng])];
+    const {page,state,errors}=await offlineFixture(browser,query,{routePoints,size,touch:true});
+    const camera=()=>page.evaluate(()=>[testMap.getCenter().lat,testMap.getCenter().lng,testMap.getZoom()]);
+    await page.evaluate(()=>{setMapBrowsing(true);setTrimRange(0,5,true);});
+    await page.waitForSelector(".route-pin.finish",{state:"attached"});
+    assert.equal(await page.locator(".route-pin.start span").textContent(),"起");
+    assert.equal(await page.locator(".route-pin.finish span").textContent(),"终");
+    await page.evaluate(()=>setTrimRange(0,5,false,2,1));
+    await page.waitForFunction(()=>testMap.getZoom()>=17 && testMap.getCenter().distanceTo([30.245,120.145])<2);
+    await page.evaluate(()=>testMap.setZoom(18,{animate:false}));
+    const original=await camera();
+    await page.touchscreen.tap(190,130);
+    await page.waitForTimeout(450);
+    assert.equal(state.trimPicks.length,1);
+    const hits=state.trimPicks[0];
+    assert.equal(hits.length,2,"one choice per visit, not per nearby vertex");
+    assert.ok(Math.abs(hits[0]-2)<.4 && Math.abs(hits[1]-4.5)<.005,JSON.stringify(hits));
+    await page.evaluate(i=>setTrimRange(i,5,false,i,1),hits[0]);
+    await page.waitForFunction(()=>Object.values(testMap._layers).some(l=>l instanceof L.Marker &&
+        Math.abs(l.getLatLng().lng-120.145)<.00002));
+    assert.deepEqual(await camera(),original,"picking must preserve a manually enlarged view");
+    await page.touchscreen.tap(190,60);
+    await page.waitForFunction(()=>document.querySelector("#status").textContent==="请点在路线实线上");
+    await page.mouse.move(190,130);await page.mouse.down();
+    await page.mouse.move(260,130,{steps:12});await page.mouse.up();
+    await page.waitForTimeout(420);
+    assert.ok(await page.locator("#message").isHidden());
+    await page.evaluate(()=>{testMap.stop();testMap.setView([30.245,120.145],17,{animate:false});});
+    await page.touchscreen.tap(190,130);await page.touchscreen.tap(190,130);
+    await page.waitForFunction(()=>testMap.getZoom()>17 && !testMap._animatingZoom,null,{timeout:3000});
+    await page.waitForTimeout(420);
+    assert.equal(state.trimPicks.length,1,"miss, pan and double-tap zoom must not set an endpoint");
+    await page.evaluate(()=>setTrimRange(2,4.75,false,4.75,2));
+    await page.waitForFunction(()=>testMap.getCenter().distanceTo([30.245,120.144])<2);
+    assert.ok((await camera())[2]>=18,"refocusing must not zoom out");
+    await page.evaluate(()=>setTrimRange(0,5,true,null,2));
+    await page.waitForFunction(()=>testMap.getZoom()<18);
+    assert.deepEqual(errors,[]);await page.close();
+
+    const runs=[Array.from({length:8},(_,i)=>[30.245,i%2?120.145:120.143]),[[30.245,120.14524],[30.245,120.147]]];
+    const dark=await offlineFixture(browser,query+"&theme=dark",{routePoints:runs,size,touch:true});
+    await dark.page.evaluate(()=>{setMapBrowsing(true);setTrimRange(0,9,false,.5,1);});
+    await dark.page.waitForFunction(()=>testMap.getCenter().distanceTo([30.245,120.144])<2);
+    await dark.page.touchscreen.tap(190,130);
+    await dark.page.waitForTimeout(450);
+    assert.equal(dark.state.trimPicks[0].length,5);
+    assert.ok(dark.state.trimPicks[0].every((v,i,a)=>!i || a[i-1]<v));
+    await dark.page.evaluate(()=>testMap.setView([30.245,120.14512],18,{animate:false}));
+    await dark.page.touchscreen.tap(190,130);
+    await dark.page.waitForFunction(()=>document.querySelector("#status").textContent==="请点在路线实线上");
+    assert.equal(dark.state.trimPicks.length,1,"the dashed pause gap is not selectable");
+    assert.ok(await dark.page.evaluate(()=>Object.values(testMap._layers).some(l=>l instanceof L.Polyline &&
+        l.options.color==="#91d7ac" && !l.options.dashArray)));
+    assert.deepEqual(dark.errors,[]);await dark.page.close();
 }
 async function trimAcrossRecordedPause(browser){
     const routePoints=[[[30.24,120.14],[30.24,120.141]],[[30.24,120.1412],[30.24,120.1422]]];
@@ -549,9 +901,69 @@ async function cachedTerrainLibraryWithoutSavedCourses(browser){
     assert.equal(await empty.page.getByRole("button",{name:"查看覆盖范围"}).isDisabled(),true);
     await empty.page.close();
 }
+async function plannedCourseBeforeFirstFix(browser){
+    const course=[[30.243,120.1445],[30.245,120.1455],[30.247,120.145]];
+    for(const size of [{width:393,height:800},{width:872,height:342}]){
+        const wide=size.width>size.height;
+        const {page,state,errors}=await liveFixture(browser,{size,theme:wide?"light":"dark"});
+        await page.evaluate(course=>setCourseOverlay([course]),course);
+        await page.waitForFunction(()=>testMap.getZoom()>13,null,{timeout:4000});
+        const points=await page.evaluate(course=>course.map(p=>testMap.latLngToContainerPoint(p)),course);
+        for(const p of points) {
+            assert.ok(p.x>=(wide?419:29) && p.x<=size.width-79,"course should clear side controls");
+            assert.ok(p.y>=(wide?24:183) && p.y<=size.height-(wide?47:111),"course should clear native panels");
+        }
+        assert.equal(await page.locator(".rider-dot,.route-pin").count(),0,"a planned route is not a GPS fix");
+        assert.equal(await page.locator("#follow").getAttribute("aria-pressed"),"true");
+        state.track.push([Date.now(),1,1,30.249,120.15]);
+        await page.evaluate(()=>{setRideDirection(true,true,90);setHostActive(true);});
+        await page.waitForSelector(".rider-dot.directed");
+        await page.waitForFunction(()=>parseFloat(document.body.style.getPropertyValue("--map-turn"))===-90);
+        const compass=await page.locator("#mapNorth").boundingBox();
+        assert.ok(compass && compass.width<=32 && compass.height<=40 &&
+            (wide?compass.x>size.width-60:compass.x<20 && compass.y>=210 && compass.y+compass.height<size.height/2),
+            "the compass should stay clear of the native guidance panel and the centre of the road");
+        await page.evaluate(()=>setCourseOverlay([[[37.4,116.5],[37.45,116.55]]]));
+        assert.ok(await page.evaluate(()=>testMap.getCenter().distanceTo([30.249,120.15])<2 && testMap.getZoom()===17.5));
+        assert.deepEqual(errors,[]);await page.close();
+    }
+    const {page,errors}=await liveFixture(browser);
+    await page.evaluate(()=>{testMap.fire("dragstart");testMap.setView([30.25,120.15],16,{animate:false});});
+    assert.equal(await page.locator("#follow").getAttribute("aria-pressed"),"false");
+    await page.evaluate(course=>setCourseOverlay([course]),course);
+    assert.ok(await page.evaluate(()=>testMap.getCenter().distanceTo([30.25,120.15])<2 && testMap.getZoom()===16));
+    assert.deepEqual(errors,[]);await page.close();
+}
+async function cancelOverviewBeforeFirstFix(browser){
+    const {page,state,errors}=await liveFixture(browser,{size:{width:393,height:754}});
+    await page.evaluate(()=>{testMap.setView([30.245,120.145],16,{animate:false});showRecordedOverview();});
+    assert.equal(await page.locator("#follow").getAttribute("aria-pressed"),"false");
+    assert.equal(await page.locator("#message").isVisible(),false,"the WebView must not duplicate native GPS hints while detached");
+    await page.evaluate(()=>setLiveMapState(true,false,false));
+    assert.equal(await page.locator("#message").isVisible(),false,"native guidance owns the GPS hint when following");
+    state.track.push([10000,1,1,30.221,120.12],[11000,2,1,30.245,120.145]);
+    await page.waitForSelector(".rider-dot",{state:"attached"});
+    assert.equal(await page.locator("#follow").getAttribute("aria-pressed"),"true");
+    assert.ok(Math.abs((await page.evaluate(()=>testMap.getCenter().lat))-30.245)<.001);
+    assert.deepEqual(errors,[]);await page.close();
+}
+async function liveWarningClearsAttribution(browser){
+    // GPS hints are native. An offline coverage warning still renders inside the WebView.
+    const {page,state,errors}=await liveFixture(browser,{packs:[wideLake],localFailure:()=>true,
+        track:[[Date.now(),1,1,30.245,120.145]]});
+    await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("当前无网络"));
+    assert.ok(await page.evaluate(()=>{
+        const credit=document.querySelector(".leaflet-control-attribution");
+        credit.textContent="OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors";
+        const warning=document.querySelector("#message").getBoundingClientRect();
+        const attribution=credit.getBoundingClientRect();
+        return warning.height>0 && attribution.height>0 && warning.bottom<=attribution.top;
+    }),"an offline warning must leave room for the map attribution");
+    assert.equal(state.onlineTiles,0);assert.deepEqual(errors,[]);await page.close();
+}
 async function recordedOverviewExcludesDistantCourse(browser){
-    const {page,state,errors}=await offlineFixture(browser,"mode=live&source=offline");
-    await page.evaluate(()=>{setMapBrowsing(true);setCourseOverlay([[[37.4,116.5],[37.45,116.55]]]);showRecordedOverview();});
+    const {page,state,errors}=await liveFixture(browser,{region:""});
+    await page.evaluate(()=>{setCourseOverlay([[[37.4,116.5],[37.45,116.55]]]);showRecordedOverview();});
     state.track.push([10000,1,1,30.241,120.14],[11000,2,1,30.245,120.145]);
     await page.waitForSelector(".rider-dot",{state:"attached"});
     assert.deepEqual(await page.evaluate(()=>[testMap.getBounds().contains([30.241,120.14]),testMap.getBounds().contains([30.245,120.145]),testMap.getBounds().contains([37.45,116.55])]),[true,true,false]);
@@ -697,22 +1109,217 @@ async function vectorOfflinePanAndReconnectDrawsRoadsAtRest(browser){
 }
 async function disconnectedWithoutUsableLocalTile(browser){
     const {page,state,errors}=await fixture(browser,"mode=full&layerPicker=native&source=cycle&priority=offline&region=lake",
-        {packs:[wideLake],localFailure:()=>true,offline:true});
+        {packs:[wideLake],localFailure:()=>true,offline:true,size:{width:272,height:180},
+            routePoints:[[[30.5678,114.374],[30.5682,114.379],[30.5673,114.382],[30.5642,114.383],[30.5612,114.391]]]});
     await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("当前无网络"));
-    assert.match(await page.locator("#status").textContent(),/没有可显示的离线地图/);
+    assert.match(await page.locator("#status").textContent(),/当前无网络，地图可能不完整/);
     assert.doesNotMatch(await page.locator("#source").textContent(),/西湖/);assert.equal(state.onlineTiles,0);
+    await page.waitForSelector("#retry[data-reason='无网络']",{state:"visible"});
+    const message=await page.locator("#message").boundingBox();
+    assert.ok(message.height<=48 && message.width<=144 && message.y>90, JSON.stringify(message));
+    assert.ok((await page.locator("#retry").boundingBox()).height>=44);
+    await page.waitForSelector('[title="终点"]');
+    const finish=await page.locator('[title="终点"]').first().boundingBox();
+    const fit=await page.locator("#fit").boundingBox();
+    assert.ok(finish.x+finish.width<fit.x || finish.y+finish.height<fit.y, JSON.stringify({finish,fit}));
+    await page.setViewportSize({width:320,height:420});
     const [request]=await Promise.all([page.waitForRequest(q=>q.url().includes("/open-layers")),page.locator("#layers").click()]);
     const u=new URL(request.url());assert.equal(u.searchParams.get("covered"),"");assert.equal(u.searchParams.get("actual"),"");
     assert.deepEqual(errors,[]);await page.close();
 }
+async function navigationRiderPosition(browser){
+    const {page,errors}=await liveFixture(browser,{region:"",
+        size:{width:393,height:754},track:[[Date.now(),1,1,30.245,120.145]]});
+    await page.waitForSelector(".rider-dot");
+    const anchored=(x,y)=>page.waitForFunction(([x,y])=>{
+        const r=document.querySelector(".rider-dot span").getBoundingClientRect();
+        return Math.abs(r.x+r.width/2-innerWidth*x)<2 && Math.abs(r.y+r.height/2-innerHeight*y)<2;
+    },[x,y],{timeout:3000});
+    await anchored(.5,.65);
+    await page.evaluate(()=>setRideDirection(true,true,90));
+    await page.waitForFunction(()=>parseFloat(document.body.style.getPropertyValue("--map-turn"))===-90);
+    await anchored(.5,.65);
+    assert.ok(await page.evaluate(()=>{
+        const p=testMap.latLngToContainerPoint([30.245,120.145]);
+        const next=testMap.latLngToContainerPoint([30.245,120.14524]);
+        return next.distanceTo(p)>31;
+    }),"at 23 metres the next turn marker should clear the rider");
+    await page.setViewportSize({width:872,height:342});
+    await anchored(.65,.55);
+    // Detaching the camera must leave the same geographic point under the rider's finger.
+    await page.evaluate(()=>{testMap.fire("dragstart");setLiveMapState(true,true,false);});
+    await anchored(.65,.55);
+    assert.deepEqual(errors,[]);await page.close();
+}
+async function livePositionColors(browser){
+    for(const theme of ["light","dark"]){
+        const {page,state,errors}=await liveFixture(browser,{theme,clock:true,track:[[Date.now(),1,1,30.245,120.145]]});
+        await page.waitForSelector(".rider-dot:not(.stale)");
+        await page.evaluate(()=>setGuidePoint([30.245,120.1455]));
+        // Sample the composite of the position symbol, Leaflet overlays and compass.
+        async function verify(directed,stale){
+            await page.waitForSelector(".rider-dot"+(directed?".directed":":not(.directed)")+(stale?".stale":":not(.stale)"));
+            // Let the overlays and position marker settle before sampling.
+            await page.clock.runFor(80);
+            const png=await page.screenshot();
+            const colors=await page.evaluate(async data=>{
+                const img=new Image();
+                img.src="data:image/png;base64,"+data;
+                await img.decode();
+                const canvas=document.createElement("canvas");
+                canvas.width=img.width;canvas.height=img.height;
+                const ctx=canvas.getContext("2d");
+                ctx.drawImage(img,0,0);
+                const pixel=(x,y)=>Array.from(ctx.getImageData(Math.round(x),Math.round(y),1,1).data).slice(0,3);
+                const center=selector=>{
+                    const r=document.querySelector(selector).getBoundingClientRect();
+                    return pixel(r.x+r.width/2,r.y+r.height/2);
+                };
+                const turn=testMap.latLngToContainerPoint([30.245,120.1455]);
+                const marker=getComputedStyle(document.querySelector(".rider-dot span"));
+                return {rider:center(".rider-dot span"),turn:pixel(turn.x,turn.y),north:center("#mapNorth i"),
+                    backdrop:marker.backgroundColor,halo:marker.boxShadow};
+            },png.toString("base64"));
+            const context=JSON.stringify({theme,directed,stale,colors});
+            const [r,g,b]=colors.rider;
+            if(stale)assert.ok(Math.max(r,g,b)-Math.min(r,g,b)<40 && r>85 && b<180,"expired position must be gray "+context);
+            else assert.ok(b>175 && b>r+100 && b>g+45,"live position must be blue "+context);
+            const [tr,tg,tb]=colors.turn;
+            assert.ok(tr>215 && tg>65 && tg<160 && tg>tb+20,"turn point must stay orange "+context);
+            if(directed){
+                assert.equal(colors.backdrop,"rgba(0, 0, 0, 0)","the arrow should not cover the road with a disc");
+                assert.equal(colors.halo,"none","the position halo belongs to the undirected dot only");
+                const [nr,ng,nb]=colors.north;
+                assert.ok(nr>190 && ng<110 && Math.abs(ng-nb)<15,"north pointer must stay red "+context);
+            }
+        }
+        await verify(false,false);
+        await page.clock.fastForward(7500);
+        await verify(false,true);
+        state.track.push([await page.evaluate(()=>Date.now()),2,1,30.245,120.145]);
+        await page.evaluate(()=>{setRideDirection(false,true,90);setHostActive(true);});
+        await verify(true,false);
+        await page.clock.fastForward(7500);
+        await verify(true,true);
+        assert.deepEqual(errors,[]);await page.close();
+    }
+}
+async function directLiveNavigation(browser){
+    const {page,state,errors}=await liveFixture(browser,{touch:true,track:[[Date.now(),1,1,30.245,120.145]]});
+    const set=(enabled,detached,tools)=>page.evaluate(p=>setLiveMapState(...p),[enabled,detached,tools]);
+    const settled=angle=>page.waitForFunction(a=>!testMap._animatingZoom && parseFloat(document.body.style.getPropertyValue("--map-turn"))===a,angle,{timeout:3000});
+    const events=async expected=>{
+        await page.waitForTimeout(420);
+        assert.deepEqual(state.liveEvents.splice(0),expected);
+    };
+    const point=(x,y)=>page.evaluate(([x,y])=>{
+        const p=testMap.mouseEventToLatLng({clientX:x,clientY:y});return [p.lat,p.lng];
+    },[x,y]);
+    const near=(a,b)=>assert.ok(Math.hypot(a[0]-b[0],a[1]-b[1])<.00003,"gesture anchor "+a+" -> "+b);
+    const cdp=await page.context().newCDPSession(page);
+    const touch=(type,...points)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:points.map(([x,y],id)=>({x,y,id}))});
+    await page.waitForSelector(".rider-dot");
+    await page.evaluate(()=>setRideDirection(true,true,90));
+    await settled(-90);
+    assert.equal(await page.locator("#follow,#layers,#fit").filter({visible:true}).count(),0);
+    await page.evaluate(()=>{testMap.setZoom(16,{animate:false});testMap.setZoom(17.5,{animate:false});});
+    await page.touchscreen.tap(95,265);
+    await events(["live-tap"]);
+    await set(true,false,true);
+    const buttons=await page.locator("#layers,#fit").evaluateAll(nodes=>nodes.map(n=>{
+        const r=n.getBoundingClientRect();return [r.width,r.height,innerWidth-r.right,innerHeight-r.bottom];
+    }));
+    assert.deepEqual(buttons,[[48,48,12,94],[48,48,12,40]]);
+    assert.equal(await page.locator("#follow").isVisible(),false);
+    await Promise.all([page.waitForRequest(r=>r.url().includes("open-layers")),page.locator("#layers").tap()]);
+    await events([]);
+    await set(true,false,false);
+    await touch("touchStart",[110,270],[160,270]);
+    await touch("touchEnd");
+    await events([]);
+    const anchor=await point(100,270);
+    const detachRequest=page.waitForRequest(r=>new URL(r.url()).pathname==="/map/live-detached",{timeout:2500});
+    await touch("touchStart",[100,270]);
+    await touch("touchMove",[127,283]);
+    await detachRequest;
+    const beforeAck=await point(127,283);
+    await set(true,true,false);
+    near(beforeAck,await point(127,283));
+    await touch("touchMove",[166,304]);
+    await page.waitForTimeout(100);
+    await touch("touchEnd");
+    await events(["live-detached"]);
+    near(anchor,await point(166,304));
+    state.track.push([Date.now(),2,1,30.2452,120.1452]);
+    await page.evaluate(()=>{setRideDirection(true,true,150);setHostActive(true);});
+    await page.waitForFunction(()=>Object.values(testMap._layers).some(l=>l instanceof L.Marker && l.getLatLng().lat===30.2452));
+    near(anchor,await point(166,304));
+    await set(true,false,false);
+    await settled(-150);
+    const centered=()=>page.evaluate(()=>testMap.getCenter().distanceTo([30.2452,120.1452])<2 && testMap.getZoom()===17.5);
+    assert.ok(await centered());
+    const pinch=await point(135,300);
+    await touch("touchStart",[110,300],[160,300]);
+    for(const d of [31,39,46,50]){
+        await touch("touchMove",[135-d,300],[135+d,300]);
+        await page.waitForTimeout(32);
+    }
+    await touch("touchEnd");
+    await events(["live-detached"]);
+    await set(true,true,false);
+    assert.ok(await page.evaluate(()=>testMap.getZoom()>18.2));
+    near(pinch,await point(135,300));
+    await set(true,false,false);
+    assert.ok(await centered());
+    await page.touchscreen.tap(150,300);
+    await page.touchscreen.tap(150,300);
+    await events(["live-detached"]);
+    assert.ok(await page.evaluate(()=>testMap.getZoom()>18));
+    await set(true,false,true);
+    await page.locator("#fit").tap();
+    await events(["live-detached"]);
+    await set(true,false,false);
+    await settled(-150);
+    assert.ok(await centered());
+    await set(false,false,true);
+    await page.touchscreen.tap(125,300);
+    await events([]);
+    await page.evaluate(()=>{setRideDirection(true,true,150,18);setRideDirection(true,false,null,null);});
+    await page.waitForTimeout(650);
+    assert.ok(await centered(),"stopping cancels an upcoming scale change");
+    await page.evaluate(()=>setRideDirection(true,true,150,18));
+    await page.waitForFunction(()=>testMap.getZoom()===18 && !testMap._animatingZoom);
+    await set(true,true,false);
+    await page.evaluate(()=>{testMap.setZoom(15,{animate:false});setRideDirection(true,true,150,16.5);});
+    await page.waitForTimeout(3700);
+    assert.equal(await page.evaluate(()=>testMap.getZoom()),15,"a manual pan or zoom owns the viewport");
+    await set(true,false,false);
+    await page.waitForFunction(()=>testMap.getZoom()===16.5 && !testMap._animatingZoom);
+    assert.ok(await page.evaluate(()=>testMap.getCenter().distanceTo([30.2452,120.1452])<2));
+    assert.deepEqual(errors,[]);await page.close();
+    const waiting=await liveFixture(browser);
+    await waiting.page.evaluate(()=>setCourseOverlay([[[30.243,120.1445],[30.247,120.145]]]));
+    await waiting.page.waitForFunction(()=>testMap.getZoom()>13);
+    const detached=waiting.page.waitForRequest(r=>new URL(r.url()).pathname==="/map/live-detached",{timeout:2500});
+    assert.ok(await waiting.page.evaluate(()=>{
+        const center=testMap.getCenter(),zoom=testMap.getZoom();
+        testMap.fire("dragstart");
+        setLiveMapState(true,true,false);
+        testMap.setView([30.251,120.16],16,{animate:false});
+        setLiveMapState(true,false,false);
+        return testMap.getZoom()===zoom && testMap.getCenter().distanceTo(center)<2 && !document.querySelector(".rider-dot");
+    }),"before a GPS fix the recenter action restores the route preview");
+    await detached;
+    assert.deepEqual(waiting.errors,[]);await waiting.page.close();
+}
 async function rideHeadingAndRotatedGestures(browser){
-    const ride=await fixture(browser,"mode=live&source=vector&priority=online",{
+    const ride=await liveFixture(browser,{offline:false,bearing:90,
         vectorFixture:true,touch:true,track:[[Date.now(),1,1,30.245,120.145]]});
     const {page,errors}=ride;
     const angle=()=>page.evaluate(()=>parseFloat(document.body.style.getPropertyValue("--map-turn")));
     const settled=a=>page.waitForFunction(value=>parseFloat(document.body.style.getPropertyValue("--map-turn"))===value,a);
     await page.waitForSelector(".rider-dot");
-    await page.evaluate(()=>{setMapBrowsing(true);setRideDirection(true,true,90);});
+    await page.evaluate(()=>setLiveMapState(true,false,true));
     await settled(-90);
     await page.waitForFunction(()=>Object.values(testMap._layers).some(l=>l.getMaplibreMap && l.getMaplibreMap()?.getSource("openmaptiles")));
     await page.waitForFunction(()=>{
@@ -730,10 +1337,11 @@ async function rideHeadingAndRotatedGestures(browser){
     assert.equal(await page.locator(".rider-dot.directed").count(),1);
     assert.equal(await page.locator("#mapNorth").isVisible(),true);
     const handle=await page.locator("#layers").boundingBox();
-    assert.ok(handle.x>=0 && handle.x+handle.width<=320 && handle.y<50);
-    await page.getByRole("button",{name:"选择地图图层"}).click();
-    await page.getByRole("button",{name:/基础地图 街道与建筑/}).click();
-    await page.getByRole("button",{name:"完成",exact:true}).click();
+    const {width,height}=page.viewportSize();
+    assert.ok(handle.x>=0 && handle.x+handle.width<=width && handle.y>=90 && handle.y+handle.height<=height-32);
+    await Promise.all([page.waitForRequest(r=>new URL(r.url()).pathname==="/map/open-layers"),
+        page.getByRole("button",{name:"选择地图图层"}).click()]);
+    await page.evaluate(()=>{setMapPolicy("street","online","");closeNativeMapLayers();});
     await page.waitForSelector(".street-tiles .leaflet-tile-loaded",{state:"attached"});
     assert.equal(await angle(),-90);
     const pixel=(x,y)=>page.evaluate(([x,y])=>{
@@ -757,14 +1365,14 @@ async function rideHeadingAndRotatedGestures(browser){
     await page.waitForFunction(z=>!testMap._animatingZoom && testMap.getZoom()>=z+.7,zoom);
     const afterPinch=await pixel(125,145);
     assert.ok(Math.abs(anchor[0]-afterPinch[0])<.00009 && Math.abs(anchor[1]-afterPinch[1])<.00009,`pinch anchor ${anchor} → ${afterPinch}`);
-    await page.evaluate(()=>setMapBrowsing(false));
+    await page.evaluate(()=>setLiveMapState(true,false,false));
     await settled(-165);
     await page.evaluate(()=>{setRideDirection(true,false,30);setHostActive(false);setRideDirection(true,true,20);});
     assert.equal(await angle(),-165);
     await page.evaluate(()=>{setHostActive(true);setRideDirection(false,true,165);});
     await settled(0);
     assert.equal(await page.locator(".course-camera").count(),0);
-    await page.setViewportSize({width:520,height:290});
+    await page.setViewportSize({width:872,height:342});
     await page.evaluate(()=>setRideDirection(true,true,43));await settled(-43);
     assert.ok(await page.evaluate(()=>testMap.getSize().x>=Math.hypot(innerWidth,innerHeight)));
     await page.evaluate(()=>setRideDirection(true,true,45));
@@ -772,14 +1380,37 @@ async function rideHeadingAndRotatedGestures(browser){
     assert.deepEqual(errors,[]);await page.close();
     const history=await fixture(browser,"mode=full&source=street");
     assert.equal(await history.page.evaluate(()=>typeof window.setRideDirection),"undefined");
+    assert.equal(await history.page.evaluate(()=>typeof window.setLiveMapState),"undefined");
     assert.equal(await history.page.locator("#mapNorth").isVisible(),false);
     await history.page.close();
 }
 (async()=>{
     const browser=await chromium.launch(process.env.MAP_BROWSER?{executablePath:process.env.MAP_BROWSER}:{channel:"chrome"});
     try {
+        if(!process.env.MAP_TEST || process.env.MAP_TEST==="landmarks"){
+            for(const test of [offlineLandmarks,landmarkClearOfCrosshair,areaLandmarkDensity,liveLandmarkHeading]){
+                await test(browser);console.log("PASS",test.name);
+            }
+            if(process.env.MAP_TEST==="landmarks")return;
+        }
+        await trimMapPicks(browser);console.log("PASS",trimMapPicks.name);
+        if(process.env.MAP_TEST==="trim"){
+            for(const test of [trimAcrossRecordedPause,editorMapGestures]){await test(browser);console.log("PASS",test.name);}
+            return;
+        }
+        await liveHighDensityOverlays(browser);console.log("PASS",liveHighDensityOverlays.name);
+        await liveMapStartup(browser);console.log("PASS",liveMapStartup.name);
+        await livePauseJoins(browser);console.log("PASS",livePauseJoins.name);
+        await savedPauseJoins(browser);console.log("PASS",savedPauseJoins.name);
+        await livePositionColors(browser);console.log("PASS",livePositionColors.name);
+        await directLiveNavigation(browser);console.log("PASS",directLiveNavigation.name);
+        if(process.env.MAP_TEST==="direct")return;
+        await navigationRiderPosition(browser);console.log("PASS",navigationRiderPosition.name);
         await rideHeadingAndRotatedGestures(browser);console.log("PASS",rideHeadingAndRotatedGestures.name);
         if(process.env.MAP_TEST==="heading")return;
+        await plannedCourseBeforeFirstFix(browser);console.log("PASS",plannedCourseBeforeFirstFix.name);
+        await cancelOverviewBeforeFirstFix(browser);console.log("PASS",cancelOverviewBeforeFirstFix.name);
+        await liveWarningClearsAttribution(browser);console.log("PASS",liveWarningClearsAttribution.name);
         await selectTerrainByVisibleFrame(browser);console.log("PASS",selectTerrainByVisibleFrame.name);
         for(const test of [offlinePriorityUsesActualTilesAcrossPackages,rasterWeakNetworkFallbackAndRecovery,partialVectorCoverageRecoversWithoutDiscardingPreferredStyle,vectorOfflinePanAndReconnectDrawsRoadsAtRest,emptyVector404CannotHideDownloadedRoads,partialRasterFailuresKeepHealthyTilesAndRetryOnlyHoles,adjacentPackExtentsShareOneVisibleTile,sharedAttributionOnceWhenOnlineFillsTheEdge,disconnectedWithoutUsableLocalTile,numberedClimbsStayOnRecordedGeometry,cachedTerrainLibraryWithoutSavedCourses,recordedOverviewExcludesDistantCourse,layerChoicesAcrossMapScreens,standaloneLayerChoicesStayOnMap,nativePickerOpensWithoutRegionData,preferredRegionOnlyWinsWhereItHasCoverage,trimAcrossRecordedPause,editorMapGestures,optionalTerrainOverlay,coursePackPreview,drawingWithoutGps,offlineTileThemes,sheetAndPacks,retryAndEmpty,liveAndCourse,localRetryAndFallback,dateLineRoutes]){await test(browser);console.log("PASS",test.name);}
     } finally {await browser.close();}

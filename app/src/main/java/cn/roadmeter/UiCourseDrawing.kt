@@ -208,7 +208,7 @@ internal fun drawingPointIssue(count: Int, last: RoutePoint?, next: RoutePoint):
                 Label(when {
                     segment && distance < 60 -> "已绘制 ${courseDistanceLabel(distance)}，赛段至少需要 60 米。"
                     segment -> "${courseDistanceLabel(distance)} · 顺向经过时自动计时"
-                    else -> "${courseDistanceLabel(distance)} · 可用于骑行导航"
+                    else -> courseDistanceLabel(distance)
                 })
                 if(feedback.isNotBlank()) Label(feedback,color=rc.warning)
             }

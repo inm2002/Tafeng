@@ -33,6 +33,15 @@ class TrainingAnalysisTest {
         assertEquals(150.0,review.laps.single().power!!,0.0)
     }
 
+    @Test fun repeatingAfterRecoveryUsesTheReportGeometryAtLegacySegmentBoundaries() {
+        val ride = Ride(1,1000,5000,4,4,14.0,0.0,null,null,null,null,null,"saved")
+        val rows = listOf(sample(0,100),sample(1,150),sample(1,110,2),sample(2,195,2))
+            .mapIndexed { i, s -> s.copy(lat = 30.0 + i * .00005, lon = 120.0) }
+        val restored = historyObservations(rows)
+        assertEquals(listOf(rows[0],rows[2],rows[3]), restored)
+        assertEquals(trainingReview(ride,rows,emptyList(),200).route, routeSegments(restored))
+    }
+
     @Test fun effortRequiresCompleteUninterruptedWindowsAndIncludesCoasting() {
         val samples = listOf(sample(0,900),sample(1,null),sample(2,400),sample(3,400),
             sample(5,500),sample(6,500),sample(7,0,2),sample(8,120,2),sample(9,180,2))

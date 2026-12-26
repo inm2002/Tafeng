@@ -1,0 +1,5 @@
+out-*/
+runs/
+pending-appop.json
+*.apk*
+*.csv

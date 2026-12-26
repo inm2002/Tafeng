@@ -32,9 +32,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Compact report content; the page owns the single map behind the draggable sheet. */
-@Composable internal fun HistoryOverview(data:TrainingReview,cache:ReportTraceCache,attempt:HistoryAttempt?=null) {
+@OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun HistoryOverview(data:TrainingReview,cache:ReportTraceCache,attempt:HistoryAttempt?=null,
+                                        onScores:(()->Unit)?=null) {
     val ride=data.ride
     val distanceKm = if (attempt == null) ride.recordedDistanceKm else attempt.distanceKm
+    val showTimer = attempt == null && distanceKm == null
     val totals=rememberReportTotals(data.samples,cache)
     val cadence by produceState(cache.cachedMetric(data.samples,TrainingMetric.CADENCE,0,data.endSec),cache) {
         if(TrainingMetric.CADENCE in data.metrics)value=withContext(Dispatchers.Default) {
@@ -49,24 +52,31 @@ import kotlinx.coroutines.withContext
     val recorded=data.powerCoverage.recordedSlots
     val estimate=data.powerEstimate
     fun coverage(count:Int?)=count?.takeIf {it in 1 until recorded}?.let { "有效时长 "+clockText(it.toLong()) }
-    val missing=remember(data.metrics,ride.avgPower,ride.maxPower,ride.avgHr) {
-        listOfNotNull("功率".takeIf { TrainingMetric.POWER !in data.metrics && estimate==null && ride.avgPower==null && ride.maxPower==null },
-            "心率".takeIf { TrainingMetric.HEART !in data.metrics && ride.avgHr==null },
-            "踏频".takeIf { TrainingMetric.CADENCE !in data.metrics }).joinToString("、")
-    }
     val hasAltitude=TrainingMetric.ALTITUDE in data.metrics || TrainingMetric.GRADE in data.metrics
     Column(Modifier.fillMaxWidth().clip(RoadShape.card).background(rc.surface)) {
         Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
             Column(verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                    Text(if (attempt != null) "赛段距离" else "骑行距离",Modifier.weight(1f),color=rc.muted,fontSize=12.sp)
-                    Text("总用时 "+clockText(ride.elapsedSec),color=rc.muted,fontSize=11.sp)
+                    val label = when {
+                        showTimer -> "骑行计时"
+                        attempt != null -> if (attempt.route) "路线距离" else "赛段距离"
+                        else -> "骑行距离"
+                    }
+                    Text(label,Modifier.weight(1f),color=rc.muted,fontSize=12.sp)
+                    val elapsed = attempt?.result?.let { scoreTime(it.end - it.start) } ?: clockText(ride.elapsedSec)
+                    Text("总用时 "+elapsed,color=rc.muted,fontSize=11.sp)
                 }
-                Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                    if(distanceKm!=null) {
-                        ReportNumber(decimal(distanceKm,2),36,rc.ink,Modifier.weight(1f,fill=false))
-                        Text("km",Modifier.padding(bottom=7.dp),color=rc.muted,fontSize=13.sp)
-                    } else Text("距离未记录",color=rc.ink,fontSize=22.sp,fontWeight=FontWeight.SemiBold)
+                FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                    Row(Modifier.align(Alignment.CenterVertically),verticalAlignment=Alignment.Bottom,
+                        horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                        if(distanceKm!=null) {
+                            ReportNumber(decimal(distanceKm,2),36,rc.ink,Modifier.weight(1f,fill=false))
+                            Text("km",Modifier.padding(bottom=7.dp),color=rc.muted,fontSize=13.sp)
+                        } else if (showTimer) {
+                            ReportNumber(clockText(ride.movingSec),30,rc.ink)
+                        } else Text("距离未记录",color=rc.ink,fontSize=22.sp,fontWeight=FontWeight.SemiBold)
+                    }
+                    if(onScores!=null) ScoreShortcut("历次成绩",onScores)
                 }
             }
             if (attempt != null) {
@@ -75,7 +85,8 @@ import kotlinx.coroutines.withContext
             }
             HorizontalDivider(color=rc.line)
             val values=listOfNotNull(
-                OverviewValue("骑行计时",clockText(ride.movingSec),"",true),
+                if(showTimer) null else OverviewValue("骑行计时",
+                    if(attempt!=null) scoreTime(ride.timerMs) else clockText(ride.movingSec),"",true),
                 OverviewValue("平均速度",decimal(ride.avgSpeedKmh.takeIf { distanceKm != null }),"km/h"),
                 OverviewValue("最高速度",decimal(ride.maxSpeedKmh),"km/h"),
                 OverviewValue("平均实测功率",decimal(ride.avgPower,0),"W",note=coverage(data.powerCoverage.measuredSlots)),
@@ -88,32 +99,40 @@ import kotlinx.coroutines.withContext
                 OverviewValue("踩踏热量估算",decimal(totals?.energy?.kcal,0),"kcal",
                     note=totals?.energy?.let { "有效时长 "+clockText(it.coveredSeconds) })
             ).filter {it.value != "—"}
-            val scale=LocalDensity.current.fontScale
-            val density=LocalDensity.current
-            val measurer=rememberTextMeasurer()
-            val requiredWidth=remember(values,measurer,density) {values.maxOf {value->
-                val number=measurer.measure(value.value,style=TextStyle(fontSize=(if(value.duration)18 else 21).sp,
-                    fontWeight=FontWeight.SemiBold,fontFamily=FontFamily.SansSerif,fontFeatureSettings="tnum",letterSpacing=(-.5).sp)).size.width
-                val unit=if(value.unit.isEmpty())0f else measurer.measure(value.unit,style=TextStyle(fontSize=10.sp)).size.width+with(density) {4.dp.toPx()}
-                maxOf(number+unit,measurer.measure(value.label,style=TextStyle(fontSize=11.sp)).size.width.toFloat())
-            }}
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val threeFit=with(density) {((maxWidth-24.dp)/3).toPx()>=requiredWidth+2.dp.toPx()}
-                val twoFit=with(density) {((maxWidth-12.dp)/2).toPx()>=requiredWidth+2.dp.toPx()}
-                val columns=if(threeFit && scale<=1.2f)3 else if(twoFit)2 else 1
-                Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                    values.chunked(columns).forEachIndexed {index,row->
-                        if(index>0)HorizontalDivider(color=rc.line.copy(alpha=.55f))
-                        Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                            row.forEach {value->HistoryOverviewValue(value,Modifier.weight(1f))}
-                            repeat(columns-row.size) {Spacer(Modifier.weight(1f))}
-                        }
-                    }
+            if (values.isNotEmpty()) HistoryOverviewGrid(values)
+            val note = when {
+                showTimer && data.route.isEmpty() -> "本次未记录距离和轨迹。户外骑行前，请确认卫星定位。"
+                showTimer -> "定位数据不足，未记录距离。"
+                data.route.isEmpty() -> "没有有效定位点，未记录轨迹。"
+                else -> null
+            }
+            if (note!=null) Text(note,color=rc.muted,fontSize=12.sp,lineHeight=18.sp)
+        }
+    }
+}
+
+@Composable private fun HistoryOverviewGrid(values:List<OverviewValue>) {
+    val scale=LocalDensity.current.fontScale
+    val density=LocalDensity.current
+    val measurer=rememberTextMeasurer()
+    val requiredWidth=remember(values,measurer,density) {values.maxOf {value->
+        val number=measurer.measure(value.value,style=TextStyle(fontSize=(if(value.duration)18 else 21).sp,
+            fontWeight=FontWeight.SemiBold,fontFamily=FontFamily.SansSerif,fontFeatureSettings="tnum",letterSpacing=(-.5).sp)).size.width
+        val unit=if(value.unit.isEmpty())0f else measurer.measure(value.unit,style=TextStyle(fontSize=10.sp)).size.width+with(density) {4.dp.toPx()}
+        maxOf(number+unit,measurer.measure(value.label,style=TextStyle(fontSize=11.sp)).size.width.toFloat())
+    }}
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val threeFit=with(density) {((maxWidth-24.dp)/3).toPx()>=requiredWidth+2.dp.toPx()}
+        val twoFit=with(density) {((maxWidth-12.dp)/2).toPx()>=requiredWidth+2.dp.toPx()}
+        val columns=if(threeFit && scale<=1.2f)3 else if(twoFit)2 else 1
+        Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
+            values.chunked(columns).forEachIndexed {index,row->
+                if(index>0)HorizontalDivider(color=rc.line.copy(alpha=.55f))
+                Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                    row.forEach {value->HistoryOverviewValue(value,Modifier.weight(1f))}
+                    repeat(columns-row.size) {Spacer(Modifier.weight(1f))}
                 }
             }
-            if(missing.isNotEmpty()) Text("未记录"+missing,color=rc.muted,fontSize=12.sp)
-            if(data.route.isEmpty()) Text("本次没有有效定位点",color=rc.muted,fontSize=12.sp)
-            if(data.metrics.isEmpty()) Text("本次没有可绘制的数据",color=rc.muted,fontSize=12.sp)
         }
     }
 }
@@ -201,35 +220,35 @@ internal fun selectedAnalysisSeconds(from:Float,to:Float,start:Long,end:Long):Lo
     return first..to.roundToLong().coerceIn(first,end)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun HistoryRangeSelection(rideId:Long,start:Long,end:Long,
-    initialFrom:Long=start,initialTo:Long=end,originLabel:String="从骑行开始计时",open:(Long,Long)->Unit) {
-    var from by rememberSaveable(rideId,start,end,initialFrom) {mutableFloatStateOf(initialFrom.toFloat())}
-    var to by rememberSaveable(rideId,start,end,initialTo) {mutableFloatStateOf(initialTo.toFloat())}
+    initialFrom:Long=start,initialTo:Long=end,recordedSeconds:LongRange=start..end,
+    originLabel:String="骑行总用时",samples:List<Sample> = emptyList(),open:(Long,Long)->Unit) {
     var fixed by rememberSaveable(rideId,start,end) {mutableStateOf(false)}
-    val latestStart=end-ftpTestSeconds+1
-    val first=if(fixed)from.roundToLong().coerceIn(start,latestStart) else from.roundToLong()
-    val seconds=if(fixed)first..(first+ftpTestSeconds-1) else selectedAnalysisSeconds(from,to,start,end)
+    val bounds=start..end
+    val overview=rememberTimeOverview(samples,bounds)
+    val recorded=maxOf(start,recordedSeconds.first)..minOf(end,recordedSeconds.last)
+    val available=recorded.last-recorded.first>=ftpTestSeconds-1
+    // The report owns the range. A restored toggle must never silently narrow a reopened full ride.
+    val seconds=selectedAnalysisSeconds(initialFrom.toFloat(),initialTo.toFloat(),start,end)
+    val locked=fixed && seconds.isFtpWindowIn(recorded)
+    if(fixed && !locked) SideEffect { fixed=false }
     Panel {
-        Text("选择分析时段",color=rc.ink,fontSize=16.sp,fontWeight=FontWeight.SemiBold)
-        Text(clockText(seconds.first)+" – "+clockText(seconds.last)+" · "+originLabel+"，含暂停",color=rc.muted,fontSize=12.sp)
-        if(latestStart>=start) Choices(listOf("自由选段","固定 20 分钟"),if(fixed)1 else 0,{
-            fixed=it==1
-            if(fixed){
-                from=from.coerceAtMost(latestStart.toFloat())
-                open(from.roundToLong(),from.roundToLong()+ftpTestSeconds-1)
-            } else {
-                to=maxOf(to,from)
-                val next=selectedAnalysisSeconds(from,to,start,end)
-                open(next.first,next.last)
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Text("选择分析时段",Modifier.weight(1f),color=rc.ink,fontSize=16.sp,fontWeight=FontWeight.SemiBold)
+            Label(originLabel+" "+clockText(end-start))
+        }
+        if(available) Choices(listOf("自由选段","固定 20 分钟"),if(locked)1 else 0,{ index ->
+            if(fixed!=(index==1)) {
+                fixed=index==1
+                if(fixed) {
+                    val window=ftpWindow(recorded,seconds.first)
+                    open(window.first,window.last)
+                }
             }
         })
-        if(fixed) {
-            if(latestStart>start) Slider(value=first.toFloat(),onValueChange={from=it},valueRange=start.toFloat()..latestStart.toFloat(),
-                onValueChangeFinished={val value=from.roundToLong().coerceIn(start,latestStart);open(value,value+ftpTestSeconds-1)},
-                modifier=Modifier.fillMaxWidth().semantics {contentDescription="20 分钟片段起点"})
-        } else if(end>start) RangeSlider(value=from..to,onValueChange={from=it.start;to=it.endInclusive},valueRange=start.toFloat()..end.toFloat(),
-            onValueChangeFinished={val next=selectedAnalysisSeconds(from,to,start,end);open(next.first,next.last)},
-            modifier=Modifier.fillMaxWidth().semantics {contentDescription="分析时间范围"})
+        TimeSelection(if(locked) recorded else bounds,seconds,if(locked) TimeEdit.Fixed else TimeEdit.Free,
+            overview=overview) {
+            open(it.first,it.last)
+        }
     }
 }

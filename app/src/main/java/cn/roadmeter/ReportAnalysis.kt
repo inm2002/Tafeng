@@ -39,8 +39,7 @@ internal data class WeatherPeriod(
 internal fun weatherPeriods(samples: List<Sample>, start: Long, end: Long): List<WeatherPeriod> {
     val periods = mutableListOf<WeatherPeriod>()
     samples.forEachIndexed { index, s ->
-        if (s.elapsedSec !in start..end ||
-            (index < samples.lastIndex && samples[index + 1].elapsedSec == s.elapsedSec)) return@forEachIndexed
+        if (s.elapsedSec !in start..end || !samples.sensorSlot(index)) return@forEachIndexed
         val wind = s.windSpeedMps?.takeIf { it.isFinite() && it >= 0 }
         val direction = if (wind == 0.0) "静风" else windDirectionText(s.windFromDegrees)
         if (wind == null && s.weatherCode == null && s.weatherText == null && direction == "—") return@forEachIndexed
@@ -65,7 +64,7 @@ internal fun recordedSecondCount(samples: List<Sample>, start: Long, end: Long):
 internal fun heartDistribution(samples: List<Sample>): List<HeartBand> {
     val counts = sortedMapOf<Int, Int>()
     samples.forEachIndexed { index, sample ->
-        if (index < samples.lastIndex && samples[index + 1].elapsedSec == sample.elapsedSec) return@forEachIndexed
+        if (!samples.sensorSlot(index)) return@forEachIndexed
         val heart = sample.hr?.takeIf { it > 0 } ?: return@forEachIndexed
         val lower = heart / 20 * 20
         counts[lower] = (counts[lower] ?: 0) + 1

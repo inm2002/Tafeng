@@ -39,7 +39,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
@@ -154,7 +153,7 @@ internal fun RideLockControl(
                 }
             }
             .then(interaction)
-            .padding(horizontal = 6.dp, vertical = 3.dp),
+            .padding(horizontal = if(compact && !locked) 0.dp else 6.dp, vertical = 3.dp),
         contentAlignment = Alignment.Center
     ) {
         val compactWidth = maxWidth < 140.dp
@@ -169,14 +168,7 @@ internal fun RideLockControl(
             else -> "锁触控"
         }
         if(compact && !locked) {
-            val inline=maxWidth.value>=32f+28f*LocalDensity.current.fontScale
-            if(inline)Row(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
-                LockGlyph(false,colors.ink)
-                Text("锁定",color=colors.ink,fontSize=14.sp,lineHeight=17.sp,fontWeight=FontWeight.Bold,maxLines=1)
-            } else Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(2.dp)) {
-                RoadSymbol(RoadIcon.Lock,colors.ink,Modifier.size(16.dp))
-                Text("锁定",color=colors.ink,fontSize=14.sp,lineHeight=17.sp,fontWeight=FontWeight.Bold,maxLines=1)
-            }
+            RideControlLabel("锁定",RoadIcon.Lock,colors.ink,maxWidth)
         } else {
         Row(
             horizontalArrangement = Arrangement.spacedBy(if (narrow) 3.dp else 6.dp),

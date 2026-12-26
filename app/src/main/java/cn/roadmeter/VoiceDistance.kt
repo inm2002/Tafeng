@@ -30,7 +30,7 @@ internal fun formatVoiceDistanceKm(meters:Int):String = BigDecimal.valueOf(meter
 internal fun voiceDistanceLabel(meters:Int):String = if(meters==0) "关闭" else "每 ${formatVoiceDistanceKm(meters)} 公里"
 
 /** One latest milestone per update. Recovery, interval changes and pauses never enqueue old speech. */
-internal class DistanceAnnouncementsV2 {
+internal class DistanceAnnouncements {
     private var rideId:Long?=null
     private var lastBucket=0L
     private var configured=0

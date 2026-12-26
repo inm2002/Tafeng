@@ -1,0 +1,11 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="cn.roadmeter.preview.gpswatch" android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION"/>
+    <application android:debuggable="true" android:testOnly="true"
+        android:allowBackup="false" android:label="Tafeng GPS QA"/>
+    <instrumentation android:name=".Passive"
+        android:targetPackage="cn.roadmeter.preview.gpswatch" android:functionalTest="true"/>
+</manifest>

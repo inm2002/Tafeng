@@ -5,9 +5,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SegmentSectionsTest {
+    @Test fun editorStartsOnFirstUsableContinuousSection() {
+        val short=BikeCourse("short",listOf(listOf(p(0),p(20))))
+        val long=BikeCourse("long",listOf(listOf(p(0),p(100))))
+        val joined=BikeCourse("joined",listOf(listOf(p(0),p(35)),listOf(p(40),p(75))),pauseJoins=mapOf(1 to 1000L))
+        assertEquals(1,initialSegmentSection(listOf(short,long,long)))
+        assertEquals(0,initialSegmentSection(listOf(joined,long)))
+        assertEquals(0,initialSegmentSection(listOf(short)))
+    }
     private fun p(m:Int)=RoutePoint(0.0,Math.toDegrees(m/6371000.0))
     private fun sample(ms:Long,block:Int,m:Int)=Sample(ms,ms/1000,0.0,0.0,null,null,null,null,null,p(m).lat,p(m).lon,block)
-    private val pauses=listOf(ReplayPause(3200,22200,true))
+    private val pauses=listOf(ReplayPause(3200,22200,"auto"))
     private val rows=listOf(sample(1000,1,0),sample(2000,1,60),sample(3000,1,60),
         sample(23000,2,84),sample(24000,2,144))
     private fun course(samples:List<Sample> = rows,stops:List<ReplayPause> = pauses)=recordedSegmentCourse("测试",samples,stops)
@@ -32,14 +40,14 @@ class SegmentSectionsTest {
 
     @Test fun incompleteStaleMovingOrUnexplainedStopsRemainIndependent() {
         val variants=listOf(
-            course(stops=emptyList()),course(stops=listOf(pauses.single().copy(automatic=false))),
-            course(stops=listOf(ReplayPause(3200,null,true))),course(stops=listOf(ReplayPause(3200,15000,true))),
-            course(stops=listOf(ReplayPause(10100,22200,true))),
-            course(rows.mapIndexed {i,s->if(i>2)s.copy(timeMs=s.timeMs+240000) else s},listOf(ReplayPause(3200,262200,true))),
+            course(stops=emptyList()),course(stops=listOf(pauses.single().copy(reason=null))),
+            course(stops=listOf(ReplayPause(3200,null,"auto"))),course(stops=listOf(ReplayPause(3200,15000,"auto"))),
+            course(stops=listOf(ReplayPause(10100,22200,"auto"))),
+            course(rows.mapIndexed {i,s->if(i>2)s.copy(timeMs=s.timeMs+240000) else s},listOf(ReplayPause(3200,262200,"auto"))),
             course(rows.mapIndexed {i,s->if(i==3)s.copy(lon=p(89).lon) else s}),
             course(rows.mapIndexed {i,s->if(i==2)s.copy(speedKmh=20.0) else s}),
             course(rows.take(3)+sample(13000,1,61).copy(lat=99.0)+rows.drop(3)),
-            course(stops=listOf(ReplayPause(3200,20000,true),ReplayPause(21000,22200,false))),
+            course(stops=listOf(ReplayPause(3200,20000,"auto"),ReplayPause(21000,22200,null))),
             course(rows.map { it.copy(segment=1) })
         )
         variants.forEach { assertEquals(2,it.segmentSections().size);assertTrue(it.pauseJoins.isEmpty()) }
@@ -53,7 +61,7 @@ class SegmentSectionsTest {
         for(reason in listOf("manual","interrupted")) {
             val changes=listOf(RideEvent(3200,false,"auto"),RideEvent(18000,false,reason),RideEvent(22200,true))
             val stops=replayPauses(ride,changes)
-            assertEquals(listOf(ReplayPause(3200,22200,false)),stops)
+            assertEquals(listOf(ReplayPause(3200,22200,reason)),stops)
             assertEquals(2,course(stops=stops).segmentSections().size)
         }
     }

@@ -82,8 +82,9 @@ internal data class PhoneBatteryNow(val level:Int?,val temperature:Double?,val p
 
 @Composable internal fun BatteryAnalysisScreen(store:Store,onBack:()->Unit) {
     var selected by rememberSaveable {mutableStateOf<Long?>(null)}
-    var failure by remember {mutableStateOf(false)}
-    val records by produceState<List<BatteryRideAnalysis>?>(null,store) {
+    var load by remember {mutableIntStateOf(0)}
+    var failure by remember(store,load) {mutableStateOf(false)}
+    val records by produceState<List<BatteryRideAnalysis>?>(null,store,load) {
         try {value=withContext(Dispatchers.IO) {
             val summaries=store.savedBatterySummaries()
             store.history().filterNot {it.isSimulated}.map {BatteryRideAnalysis(it,summaries[it.id] ?: summarizeBattery(emptyList()))}
@@ -98,7 +99,7 @@ internal data class PhoneBatteryNow(val level:Int?,val temperature:Double?,val p
     AnimatedContent(targetState=selected,transitionSpec={hierarchyMotion(targetState!=null)},label="电量分析层级") {id->
       pageStates.SaveableStateProvider(id?.let {"ride:$it"} ?: "overview") {
         if(id==null) {
-            BatteryAnalysisContent(records,phone,onBack,select={selected=it},failure=failure,
+            BatteryAnalysisContent(records,phone,onBack,select={selected=it},failure=failure,retry={load++},
                 systemMessage=systemMessage,onSystem={
                     // Some OEMs expose the summary, others only the public battery settings page.
                     val opened=listOf("android.intent.action.POWER_USAGE_SUMMARY",Settings.ACTION_BATTERY_SAVER_SETTINGS).any {action->
@@ -109,15 +110,16 @@ internal data class PhoneBatteryNow(val level:Int?,val temperature:Double?,val p
                     if(!opened)systemMessage="请在手机设置中打开「电池」，查看系统用电详情。"
                 })
         } else {
-            var detailFailed by remember(id) {mutableStateOf(false)}
-            val readings by produceState<List<BatterySample>?>(null,id) {
+            var attempt by remember(id) {mutableIntStateOf(0)}
+            var detailFailed by remember(id,attempt) {mutableStateOf(false)}
+            val readings by produceState<List<BatterySample>?>(null,id,attempt) {
                 try {value=withContext(Dispatchers.IO) {store.batterySamples(id)}}
                 catch(_:android.database.SQLException) {detailFailed=true}
             }
             SettingsFrame("单次骑行用电",back) { LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(18.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
                 item {records?.firstOrNull {it.ride.id==id}?.let {Head(rideDisplayTitle(it.ride),dateText(it.ride.startMs))}}
                 item {val samples=readings
-                    if(detailFailed)Panel {Section("暂时无法读取电池记录");Label("请返回后重试，骑行记录仍保存在手机中。")}
+                    if(detailFailed) BatteryReadError {attempt++}
                     else if(samples==null)Label("正在读取…") else BatteryUsageCard(samples)
                 }
             } }
@@ -126,8 +128,31 @@ internal data class PhoneBatteryNow(val level:Int?,val temperature:Double?,val p
     }
 }
 
+@Composable private fun BatteryReadError(retry:()->Unit) {
+    Panel {
+        Section("暂时无法读取电量记录")
+        TextButton(onClick=retry) {Text("重试")}
+    }
+}
+
+@Composable private fun BatterySummaryRow(primary:@Composable ()->Unit,secondary:@Composable ColumnScope.()->Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if(maxWidth.value / LocalDensity.current.fontScale < 272) {
+            Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                primary()
+                Column(content=secondary)
+            }
+        } else {
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.weight(1f)) {primary()}
+                Column(horizontalAlignment=Alignment.End,content=secondary)
+            }
+        }
+    }
+}
+
 @Composable internal fun BatteryAnalysisContent(records:List<BatteryRideAnalysis>?,phone:PhoneBatteryNow?,
-    onBack:()->Unit,select:(Long)->Unit,failure:Boolean=false,systemMessage:String?=null,onSystem:()->Unit={}) {
+    onBack:()->Unit,select:(Long)->Unit,failure:Boolean=false,systemMessage:String?=null,retry:()->Unit={},onSystem:()->Unit={}) {
     var period by rememberSaveable {mutableIntStateOf(1)}
     val today=LocalDate.now()
     val since=remember(period,today) {if(period==2)Long.MIN_VALUE else today.minusDays(if(period==0)6 else 29)
@@ -138,17 +163,18 @@ internal data class PhoneBatteryNow(val level:Int?,val temperature:Double?,val p
     SettingsFrame("电量分析",onBack) { LazyColumn(Modifier.fillMaxSize().semantics {contentDescription="电量分析内容"},contentPadding=PaddingValues(18.dp),
         verticalArrangement=Arrangement.spacedBy(14.dp)) {
         item {Panel {
-            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                RoadSymbol(RoadIcon.Battery,rc.green,Modifier.size(28.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("当前手机",color=rc.muted,fontSize=13.sp)
-                    Text(phone?.level?.let {"$it%"} ?: "—",color=rc.ink,fontSize=32.sp,fontWeight=FontWeight.SemiBold)
+            BatterySummaryRow(primary={
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    RoadSymbol(RoadIcon.Battery,rc.green,Modifier.size(26.dp))
+                    Column {
+                        Label("当前手机")
+                        Text(phone?.level?.let {"$it%"} ?: "—",color=rc.ink,fontSize=30.sp,fontWeight=FontWeight.SemiBold)
+                    }
                 }
-                Column(horizontalAlignment=Alignment.End) {
-                    Text(if(phone?.plugged==true)"外接电源" else "使用电池",color=rc.ink,fontSize=14.sp)
-                    phone?.temperature?.let {Label("电池温度 "+decimal(it)+" °C")}
-                    if(phone?.saver==true)Label("系统省电模式已开启",color=rc.warning)
-                }
+            }) {
+                Text(when(phone?.plugged){true->"外接电源";false->"使用电池";null->"正在读取…"},color=rc.ink,fontSize=14.sp)
+                phone?.temperature?.let {Label("电池温度 "+decimal(it)+" °C")}
+                if(phone?.saver==true)Label("系统省电模式已开启",color=rc.warning)
             }
             HorizontalDivider(color=rc.line)
             TextButton(onClick=onSystem,modifier=Modifier.fillMaxWidth(),contentPadding=PaddingValues(0.dp)) {
@@ -160,36 +186,40 @@ internal data class PhoneBatteryNow(val level:Int?,val temperature:Double?,val p
         item {Section("骑行用电分析")}
         item {Choices(listOf("近 7 天","近 30 天","全部"),period,{period=it})}
         when {
-            failure -> item {Panel {Section("暂时无法读取记录");Label("请返回后重新打开电量分析。")}}
+            failure -> item {BatteryReadError(retry)}
             records==null -> item {LinearProgressIndicator(Modifier.fillMaxWidth())}
             observed.isEmpty() -> item {Panel {
                 RoadSymbol(RoadIcon.Route,rc.green,Modifier.size(28.dp))
-                Section("从下一次骑行开始积累")
+                val showAll=period!=2 && records.any { it.summary.sampleCount>0 }
+                Section(if(showAll) "这段时间还没有电量记录" else "从下一次骑行开始积累")
                 Label(if(window.isEmpty())"这段时间还没有已保存的骑行。" else "这段时间的骑行未记录电池数据，旧记录不会补算。")
-                Label("开骑后自动记录；保存后可在这里比较用电情况。")
+                if(showAll) {
+                    TextButton(onClick={period=2}) {Text("查看全部骑行")}
+                } else Label("开骑后自动记录，保存后可在这里比较用电情况。")
             }}
             else -> {
                 item {Panel {
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
+                    BatterySummaryRow(primary={
+                        Column {
                             Label("平均电量下降")
                             Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
                                 Text(decimal(overview.rate),color=rc.green,fontSize=34.sp,fontWeight=FontWeight.SemiBold)
                                 Text("% / h",Modifier.padding(bottom=6.dp),color=rc.muted,fontSize=14.sp)
                             }
                         }
-                        Column(horizontalAlignment=Alignment.End) {
-                            Text("${overview.rides} 次骑行",color=rc.ink,fontSize=16.sp,fontWeight=FontWeight.SemiBold)
-                            Label("观测 "+clockText(overview.observedMs/1000))
-                        }
+                    }) {
+                        Text("${overview.rides} 次骑行",color=rc.ink,fontSize=16.sp,fontWeight=FontWeight.SemiBold)
+                        Label("观测 "+clockText(overview.observedMs/1000))
                     }
-                    Label(if(overview.qualifiedRides>0)"按 ${overview.qualifiedRides} 次有效骑行的放电时长加权。" else "积累至少 30 分钟且下降 3 个百分点后，单次骑行才参与速率统计。")
+                    if(overview.qualifiedRides==0) Label("单次骑行满 30 分钟且电量下降至少 3 个百分点后显示")
+                    else if(overview.qualifiedRides<overview.rides) Label("有效骑行 ${overview.qualifiedRides} 次")
                     val fraction=if(overview.observedMs>0)(overview.screenOnMs.toFloat()/overview.observedMs).coerceIn(0f,1f) else 0f
                     Row(Modifier.fillMaxWidth().height(7.dp).clip(RoadShape.small).background(rc.line)) {
                         if(fraction>0)Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(rc.green))
                     }
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                    BatterySummaryRow(primary={
                         Label("亮屏 "+clockText(overview.screenOnMs/1000))
+                    }) {
                         Label("熄屏 "+clockText((overview.observedMs-overview.screenOnMs).coerceAtLeast(0)/1000))
                     }
                     if(overview.pluggedMs>0)ValueRow("外接电源",clockText(overview.pluggedMs/1000))
@@ -214,12 +244,13 @@ internal data class PhoneBatteryNow(val level:Int?,val temperature:Double?,val p
                 if(window.size>observed.size)item {Label("另有 ${window.size-observed.size} 次骑行未采集电池数据。")}
             }
         }
-        item {Panel {
-            Section("如何更省电")
-            Label("长途可调低亮度，或按电源键熄屏，用语音听取里程。记录会继续；先确认手机允许踏风在后台运行。")
-            Label("地图页按需查看，出发前准备离线地图。系统用电详情可查看其他应用的影响。")
-            Label("这里不采集全天用电，也不把整机下降量算作踏风独占耗电。",Modifier.semantics {contentDescription="电量分析底部说明"})
-        }}
+        item {
+            var tips by rememberSaveable { mutableStateOf(false) }
+            TextButton(onClick={tips=true}) { Text("统计说明与省电建议") }
+            if(tips) AlertDialog(onDismissRequest={tips=false},title={Text("骑行用电")},
+                text={Text("统计骑行期间的整机用电，平均值按有效放电时长加权。\n\n长途骑行可调低屏幕亮度、预先下载离线地图。熄屏前请确认手机允许踏风在后台运行。")},
+                confirmButton={TextButton(onClick={tips=false}) {Text("知道了")}})
+        }
     } }
 }
 

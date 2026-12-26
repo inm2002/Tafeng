@@ -33,6 +33,19 @@ class MapResourceUiTest {
         assertEquals("覆盖待核实",routeMapCoverageLabel(listOf(RouteTileCoverage.UNVERIFIED),false))
     }
 
+    @Test fun departureOffersOnlyConfirmedDownloadableGapsAndNeverRedownloadsInstalledRegions() {
+        val (first,second)=mapRegions
+        val roads=RouteRoadInspection(emptyMap(),false,listOf(first,first,second),installedRegions=setOf(first))
+        assertEquals(RouteOfflineOptions(listOf(second),null),departureRoads(roads))
+        assertNull(departureRoads(null))
+        assertNull(departureRoads(roads.copy(complete=true)))
+        assertNull(departureRoads(roads.copy(catalogUnavailable=true)))
+        assertNull(departureRoads(roads.copy(error="检查失败")))
+        assertNull(departureRoads(roads.copy(coverage=mapOf("local" to RouteTileCoverage.UNVERIFIED))))
+        assertNull(departureRoads(roads.copy(missingRegions=emptyList(),outsideCatalog=true)))
+        assertNull(departureRoads(roads.copy(installedRegions=setOf(first,second))))
+    }
+
     @Test fun elevationSummaryUsesItsOwnDownloadCoverage() {
         val manifest=TerrainManifest(emptyList(),setOf(TerrainTile(0,0),TerrainTile(1,0)),null)
         fun summary(missing:Int)=TerrainInspection(TerrainPlan(manifest,missing,0L,1024L)).label

@@ -7,6 +7,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -26,17 +28,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.collect
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -56,7 +57,9 @@ import java.util.Locale
     history: List<Ride>, devices: () -> Unit, start: () -> Unit, view: (Long) -> Unit,
     onGnss: () -> Unit, onWeather: () -> Unit, energyKcal: Map<Long, Double> = emptyMap(),
     nowMs: Long = System.currentTimeMillis(), onConnectSaved: (() -> Unit)? = null, energyStore:Store?=null, allHistory:(()->Unit)?=null,
-    onDevice:(String)->Unit, lowBatteryThreshold:Int=20
+    onDevice:(String)->Unit, lowBatteryThreshold:Int=20,
+    course:CourseEntry?=null,hasTarget:Boolean=false,onCourses:(()->Unit)?=null,
+    onClearSelection:(()->Unit)?=null,historyAvailable:Boolean=true,supportsSensors:Boolean=true
 ) {
     ObserveUiComposition("home")
     val monitor=rememberCompositionMonitor()
@@ -84,7 +87,9 @@ import java.util.Locale
     LaunchedEffect(energyStore,visibleRides) {
         if(energyStore!=null) visibleEnergy=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             visibleRides.mapNotNull { ride ->
-                val value=ride.storedKcal ?: ride.avgPower?.let { energyStore.energyForSavedRide(ride.id) }
+                val value=ride.storedKcal ?: ride.avgPower?.let {
+                    try {energyStore.energyForSavedRide(ride.id)} catch(_:android.database.SQLException) { null }
+                }
                 value?.takeIf { it>=0.0 }?.let { ride.id to it }
             }.toMap()
         }
@@ -118,62 +123,53 @@ import java.util.Locale
             monitor.homeScroll(scrolling,visible.firstOrNull()?.index,visible.lastOrNull()?.index,visible.size)
         }
     }
-    LazyColumn(state=state,modifier=Modifier.fillMaxSize().background(rc.bg),contentPadding=PaddingValues(bottom=18.dp)) {
-        item("start") { DepartureCover(dateLabel,week,start) {showCalendar=true} }
-        item("readiness") {
-            val sensors = listOfNotNull(
-                HomeSensorInfo("功率计", RoadIcon.Power, powerName, powerStatus, readings.watts, "W", readings.powerBatteryPercent)
-                    .takeIf { it.name != null || it.value != null },
-                HomeSensorInfo("心率", RoadIcon.Heart, hrName, hrStatus, readings.heart?.takeIf { it > 0 }, "bpm", readings.heartBatteryPercent)
-                    .takeIf { it.name != null || it.value != null }
-            )
-            val connect = onConnectSaved?.takeIf { sensors.any { it.name != null && it.value == null } }
-            Column(Modifier.fillMaxWidth().padding(horizontal=20.dp)) {
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f).clickable(role=Role.Button,onClick=onGnss).heightIn(min=55.dp),
-                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-                        RoadSymbol(RoadIcon.Location,rc.muted,Modifier.size(18.dp))
-                        Text(readings.gpsStatus.replace("卫星定位 ±0 m","定位已就绪"),color=rc.ink,fontSize=13.sp)
-                    }
-                    if(sensors.isEmpty() || connect!=null) TextButton(onClick=connect ?: devices) {
-                        RoadSymbol(RoadIcon.Bluetooth,rc.muted,Modifier.size(17.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if(sensors.isEmpty()) "添加设备" else "连接我的设备",color=rc.ink,fontSize=13.sp)
-                    }
-                }
-                if (sensors.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom=12.dp)) {
-                    // Leave room for the title and a three-digit battery percentage at the actual text scale.
-                    val minCardWidth = 72.dp + with(LocalDensity.current) { 12.sp.toDp() } * 6
-                    if (sensors.size > 1 && maxWidth < minCardWidth * 2 + 8.dp) {
-                        Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                            sensors.forEach { HomeSensor(it, lowBatteryThreshold, { onDevice(if(it.icon==RoadIcon.Power) "power" else "hr") }, Modifier.fillMaxWidth()) }
-                        }
-                    } else {
-                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                            sensors.forEach { HomeSensor(it, lowBatteryThreshold, { onDevice(if(it.icon==RoadIcon.Power) "power" else "hr") }, Modifier.weight(1f)) }
-                        }
-                    }
-                }
-                HorizontalDivider(color=rc.line)
-            }
+    val openCalendar: (LocalDate) -> Unit = remember {
+        { date ->
+            monthValue=YearMonth.from(date).toString()
+            selectedEpoch=date.toEpochDay()
+            showCalendar=true
         }
-        item("weather") {
-            Box(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=6.dp)) { HomeWeather(readings.weatherDisplay(),onWeather) }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(rc.bg)) {
+    val wide=maxWidth>maxHeight && maxWidth.value/LocalDensity.current.fontScale>=660
+    val cover:@Composable ()->Unit={
+        DepartureCover(dateLabel,week,start,course,hasTarget,onCourses,onClearSelection,historyAvailable) {showCalendar=true}
+    }
+    Row(Modifier.fillMaxSize()) {
+    if(wide) {
+        Column(Modifier.weight(.95f).verticalScroll(rememberScrollState()).padding(bottom=12.dp)) { cover() }
+        VerticalDivider(Modifier.padding(vertical=16.dp),color=rc.line)
+    }
+    LazyColumn(state=state,modifier=Modifier.weight(1.05f).fillMaxHeight(),contentPadding=PaddingValues(top=if(wide)12.dp else 0.dp,bottom=18.dp)) {
+        if(!wide)item("start") { cover() }
+        item("readiness") {
+            HomeReadiness(readings, lowBatteryThreshold, devices, onDevice, onConnectSaved, onGnss, onWeather, supportsSensors)
         }
         if(recent.isNotEmpty()) {
             item("recent_header") {
                 Row(Modifier.padding(horizontal=20.dp).fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text("最近骑行",Modifier.weight(1f),color=rc.ink,fontSize=21.sp,fontWeight=FontWeight.Bold)
-                    if(allHistory!=null) TextButton(onClick=allHistory) {Text("全部",color=rc.muted);RoadSymbol(RoadIcon.ChevronRight,rc.muted,Modifier.size(15.dp))}
+                    if(allHistory!=null) TextButton(onClick=allHistory,contentPadding=PaddingValues(horizontal=0.dp)) {
+                        Text("全部",color=rc.green)
+                        RoadSymbol(RoadIcon.ChevronRight,rc.green,Modifier.size(16.dp))
+                    }
                 }
             }
             items(recent,key={"recent_${it.id}"}) {ride->
                 Column(Modifier.padding(horizontal=20.dp)) { FieldRideRow(ride,energyStore,view,energy[ride.id]);HorizontalDivider(color=rc.line) }
             }
         }
-        item("week") {Box(Modifier.fillMaxWidth().padding(16.dp)){HomeWeekCard(weekModel,today.toEpochDay(),{showEnergyInfo=true})}}
+        if(historyAvailable) {
+            item("week") {
+                Box(Modifier.fillMaxWidth().padding(16.dp)){
+                    HomeWeekCard(weekModel,today.toEpochDay(),openCalendar) {showEnergyInfo=true}
+                }
+            }
+        }
     }
-    if(showCalendar) ModalBottomSheet(onDismissRequest={showCalendar=false},
+    }
+    }
+    if(showCalendar && historyAvailable) ModalBottomSheet(onDismissRequest={showCalendar=false},
         sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
         containerColor=rc.bg,shape=RoadShape.sheet) {
         LazyColumn(Modifier.fillMaxWidth().fillMaxHeight(.88f),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom=32.dp)) {
@@ -207,36 +203,49 @@ import java.util.Locale
 
 }
 
-@Composable private fun DepartureCover(date: String, week: HomePeriod, start: () -> Unit, calendar: () -> Unit) {
+@Composable private fun DepartureCover(date: String, week: HomePeriod, start: () -> Unit,
+    course:CourseEntry?,hasTarget:Boolean,onCourses:(()->Unit)?,onClearSelection:(()->Unit)?,historyAvailable:Boolean,
+    calendar: () -> Unit) {
     Column(Modifier.fillMaxWidth().background(rc.bg).padding(horizontal = 20.dp)) {
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("踏风", Modifier.weight(1f), color = rc.ink, fontSize = 30.sp, fontWeight = FontWeight.Black)
-            Row(Modifier.clip(RoadShape.control).clickable(role = Role.Button, onClickLabel = "查看骑行日历", onClick = calendar)
-                .heightIn(min = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Text(date, color = rc.muted, fontSize = 12.sp)
-                RoadSymbol(RoadIcon.Calendar, rc.ink, Modifier.size(17.dp))
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(top=8.dp)) {
+            val compact=maxWidth.value / LocalDensity.current.fontScale < 202f
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("踏风", color = rc.ink, fontSize = 30.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.weight(1f))
+                Row(Modifier.clip(RoadShape.control).clickable(enabled=historyAvailable,role=Role.Button,onClickLabel="查看骑行日历",onClick=calendar)
+                    .heightIn(min=48.dp).padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+                    Text(if(compact)date.substringBefore("  ") else date, color=rc.muted, fontSize=12.sp)
+                    RoadSymbol(RoadIcon.Calendar,if(historyAvailable)rc.ink else rc.muted,Modifier.size(17.dp))
+                }
             }
         }
         BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 14.dp)) {
             val fontScale = LocalDensity.current.fontScale
             // Reserve space for the actual reading and touch target before allocating room to artwork.
-            val readingWidth = (158.dp * fontScale).coerceAtLeast(134.dp)
+            val totals=remember(week){JournalTotals(week.days)}
+            val km=if(week.count==0)"0.0" else totals.distanceKm?.let {decimal(it)}
+            val readingWidth = ((if((km?.length ?: 0)>5) 178.dp else 158.dp) * fontScale).coerceAtLeast(134.dp)
             val artWidth = (maxWidth - readingWidth).coerceIn(0.dp, 300.dp)
+            val width=if(artWidth>=76.dp) readingWidth else maxWidth
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("本周骑行", color = rc.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(decimal(week.distanceM / 1000), color = rc.ink, fontFamily = RaceFont,
-                            fontSize = 46.sp, lineHeight = 48.sp, modifier = Modifier.weight(1f, fill = false))
+                    if(!historyAvailable) Numeral("—",46f,rc.muted)
+                    else if(km==null)Text("距离未记录",color=rc.ink,fontWeight=FontWeight.Bold,fontSize=20.sp)
+                    else Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val size=((width.value/fontScale-26f)/(km.length*.49f)).coerceIn(20f,46f)
+                        Text(km,color=rc.ink,fontFamily=RaceFont,fontSize=size.sp,lineHeight=48.sp,
+                            maxLines=1,softWrap=false,modifier=Modifier.weight(1f,fill=false))
                         Text("km", Modifier.padding(bottom = 4.dp), color = rc.muted, fontSize = 13.sp)
                     }
-                    Text("${week.count} 次  ·  ${clockText(week.activeMs / 1000)}", color = rc.muted, fontSize = 12.sp)
+                    Text(if(historyAvailable)"${week.count} 次  ·  ${clockText(week.activeMs / 1000)}" else "暂无可用统计", color = rc.muted, fontSize = 12.sp)
+                    if(totals.missing in 1 until totals.count)Text("${totals.missing} 次未记录距离",color=rc.muted,fontSize=12.sp)
                     Spacer(Modifier.height(6.dp))
                     Row(Modifier.clip(RoadShape.control).background(fieldOrange)
                         .clickable(role = Role.Button, onClick = start).heightIn(min = 48.dp).padding(horizontal = 14.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("开始骑行", color = onFieldOrange, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text("准备出发", color = onFieldOrange, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         RoadSymbol(RoadIcon.ArrowRight, onFieldOrange, Modifier.size(16.dp))
                     }
                 }
@@ -247,42 +256,90 @@ import java.util.Locale
                 }
             }
         }
-        HorizontalDivider(color = rc.line)
+        if(course!=null || hasTarget) {
+            Row(Modifier.fillMaxWidth().padding(bottom=8.dp).clip(RoadShape.control).background(rc.surface),
+                verticalAlignment=Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).clip(RoadShape.control)
+                    .clickable(enabled=onCourses!=null,role=Role.Button,onClickLabel="查看本次路线") { onCourses?.invoke() }
+                    .heightIn(min=48.dp).padding(start=14.dp,end=8.dp,top=8.dp,bottom=8.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    RoadSymbol(if(course==null)RoadIcon.Flag else RoadIcon.Route,rc.green,Modifier.size(20.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(course?.name ?: "已选目标赛段",color=rc.ink,fontSize=15.sp,
+                            fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        if(course!=null)Text("本次路书 · "+courseDistanceLabel(course.distanceM)+
+                            (if(hasTarget)" · 已选目标赛段" else ""),color=rc.green,fontSize=12.sp,lineHeight=18.sp)
+                    }
+                    RoadSymbol(RoadIcon.ChevronRight,rc.muted,Modifier.size(16.dp))
+                }
+                if(onClearSelection!=null) {
+                    VerticalDivider(Modifier.height(24.dp),color=rc.line)
+                    IconButton(onClick=onClearSelection) {
+                        RoadSymbol(RoadIcon.Close,rc.muted,Modifier.size(18.dp),if(course==null)"取消目标赛段" else "取消本次路书")
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color=rc.line)
     }
 }
 
-@Composable private fun HomeWeekCard(model:HomeWeekModel,todayEpoch:Long,energyInfo:()->Unit) {
+@Composable private fun HomeWeekCard(model:HomeWeekModel,todayEpoch:Long,openDay:(LocalDate)->Unit,energyInfo:()->Unit) {
     ObserveUiComposition("home_week")
     val week=model.value
     val today=remember(todayEpoch) {LocalDate.ofEpochDay(todayEpoch)}
+    val totals=remember(model){JournalTotals(week.days)}
+    val byTime=totals.missing>0
     Panel {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Text("一周分布",Modifier.weight(1f),fontSize=15.sp,fontWeight=FontWeight.SemiBold,color=rc.ink)
+            Text(if(byTime)"本周时长分布" else "一周分布",Modifier.weight(1f),fontSize=15.sp,fontWeight=FontWeight.SemiBold,color=rc.ink)
             Text("${week.count} 次 · ${week.activeDays} 天",fontSize=12.sp,color=rc.muted)
         }
         if(week.count==0) {
             Text("本周还没有骑行记录",fontSize=13.sp,color=rc.muted,lineHeight=20.sp)
         } else {
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-                HomeStat("距离",decimal(week.distanceM/1000),"km",Modifier.weight(1f))
-                HomeStat("骑行时间",clockText(week.activeMs/1000),"",Modifier.weight(1f))
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stack=maxWidth.value/LocalDensity.current.fontScale<236f
+                val distance:@Composable (Modifier)->Unit={placement ->
+                    val km=totals.distanceKm
+                    if(km==null)Text("距离未记录",placement,color=rc.muted,fontSize=14.sp)
+                    else HomeStat(if(byTime)"已记录距离" else "距离",decimal(km),"km",placement)
+                }
+                if(stack)Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    distance(Modifier.fillMaxWidth())
+                    HomeStat("骑行时间",clockText(totals.seconds),"",Modifier.fillMaxWidth())
+                } else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
+                    distance(Modifier.weight(1f))
+                    HomeStat("骑行时间",clockText(totals.seconds),"",Modifier.weight(1f))
+                }
             }
-            val max=week.days.maxOfOrNull {it.distanceM}?.coerceAtLeast(1.0) ?: 1.0
-            Row(Modifier.fillMaxWidth().height(40.dp),horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+            // Each column uses the same metric. Timed-only activities have no meaningful distance.
+            fun value(day:HomeDay)=if(byTime)day.activeMs.toDouble() else day.distanceM
+            val peak=week.days.maxOf {value(it)}.coerceAtLeast(1.0)
+            Row(Modifier.fillMaxWidth()) {
                 week.days.forEach {day->
-                    Column(Modifier.weight(1f).semantics {
-                        contentDescription="${day.date.monthValue}月${day.date.dayOfMonth}日，${day.rides.size}次骑行，${decimal(day.distanceM/1000)}公里"
-                    },horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                        Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.BottomCenter) {
-                            Box(Modifier.fillMaxWidth().height(2.dp).clip(CircleShape).background(rc.line))
-                            if(day.rides.isNotEmpty())Box(Modifier.fillMaxWidth(.65f).fillMaxHeight((day.distanceM/max).toFloat().coerceIn(.1f,1f))
-                                .clip(RoundedCornerShape(topStart=3.dp,topEnd=3.dp)).background(if(day.date==today)rc.green else rc.green.copy(alpha=.4f)))
+                    val current=day.date==today
+                    val active=day.rides.isNotEmpty()
+                    val caption=if(byTime)clockText(day.activeMs/1000) else "${decimal(day.distanceM/1000)}公里"
+                    Column(Modifier.weight(1f).clip(RoadShape.small)
+                        .background(if(current)rc.tint else Color.Transparent)
+                        .clickable(enabled=day.date<=today || active,role=Role.Button,onClickLabel="查看当天骑行"){openDay(day.date)}
+                        .semantics {
+                            contentDescription="${day.date.monthValue}月${day.date.dayOfMonth}日，"+
+                                if(active)"${day.rides.size}次骑行，$caption" else "无骑行"
+                        }.padding(vertical=6.dp),
+                        horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                        Box(Modifier.height(42.dp).fillMaxWidth(),contentAlignment=Alignment.BottomCenter) {
+                            Box(Modifier.fillMaxWidth(.65f).height(2.dp).clip(CircleShape).background(rc.line))
+                            if(active)Box(Modifier.fillMaxWidth(.57f).fillMaxHeight((value(day)/peak).toFloat().coerceIn(.08f,1f))
+                                .clip(RoundedCornerShape(topStart=4.dp,topEnd=4.dp)).background(if(current)rc.green else rc.green.copy(alpha=.64f)))
                         }
-                        Text(listOf("一","二","三","四","五","六","日")[day.date.dayOfWeek.value-1],fontSize=10.sp,color=rc.muted)
+                        Text(if(current)"今" else "一二三四五六日"[day.date.dayOfWeek.value-1].toString(),
+                            fontSize=12.sp,color=if(current)rc.green else rc.muted,fontWeight=if(current)FontWeight.Bold else FontWeight.Medium)
                     }
                 }
             }
-            if(week.energyKcal!=null)Row(Modifier.fillMaxWidth().heightIn(min=44.dp).clip(RoadShape.small)
+            if(week.energyKcal!=null)Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clip(RoadShape.small)
                 .clickable(role=Role.Button,onClick=energyInfo),verticalAlignment=Alignment.CenterVertically) {
                 Text("踩踏热量估算",Modifier.weight(1f),fontSize=12.sp,color=rc.muted)
                 HomeNumber(decimal(week.energyKcal,0),18)
@@ -296,11 +353,17 @@ import java.util.Locale
 @Composable private fun HomeWeather(readings:HomeWeatherDisplay,open:()->Unit) {
     ObserveUiComposition("home_weather")
     val fetched=readings.weatherFetchedAt
-    Column(Modifier.fillMaxWidth().clickable(role=Role.Button,onClick=open).padding(vertical=7.dp),
-        verticalArrangement=Arrangement.spacedBy(3.dp)) {
+    val condition=readings.weatherCondition.orEmpty()
+    val icon=when {
+        "雨" in condition -> RoadIcon.Rain
+        "晴" in condition -> RoadIcon.Sun
+        else -> RoadIcon.Cloud
+    }
+    Column(Modifier.fillMaxWidth().clickable(role=Role.Button,onClickLabel="查看骑行天气",onClick=open)
+        .padding(vertical=7.dp).heightIn(min=48.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min=36.dp),verticalAlignment=Alignment.CenterVertically,
             horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            RoadSymbol(RoadIcon.Cloud,rc.muted,Modifier.size(20.dp))
+            RoadSymbol(icon,rc.muted,Modifier.size(20.dp))
             Column(Modifier.weight(1f)) {
                 Text(readings.weatherPlace ?: "骑行天气",color=rc.ink,fontSize=14.sp,fontWeight=FontWeight.Medium,
                     maxLines=2,overflow=TextOverflow.Ellipsis)
@@ -308,40 +371,123 @@ import java.util.Locale
                     readings.lastWeatherTime!=null -> "上次天气 · "+dateText(readings.lastWeatherTime,"M/d HH:mm")
                     fetched==null -> readings.weatherStatus
                     else -> listOfNotNull(readings.weatherCondition,readings.windSpeed?.let {
-                        (homeWindFrom(readings.windFrom) ?: "风速")+" "+decimal(it)+" m/s"
+                        (homeWindFrom(readings.windFrom) ?: "风速")+" "+decimal(it)+"\u00A0m/s"
                     }).joinToString("  ·  ")
                 }
-                if(subtitle.isNotBlank()) Text(subtitle,color=rc.muted,fontSize=12.sp)
+                if(subtitle.isNotBlank()) Text(subtitle,color=rc.muted,fontSize=12.sp,lineHeight=18.sp)
             }
             if(readings.lastWeatherTime==null && readings.temperature!=null) {
                 Text(decimal(readings.temperature,0)+"°C",color=rc.ink,fontSize=19.sp,fontWeight=FontWeight.SemiBold)
             }
             RoadSymbol(RoadIcon.ChevronRight,rc.muted,Modifier.size(16.dp))
         }
-        if(fetched!=null) Row(Modifier.fillMaxWidth().padding(start=28.dp),verticalAlignment=Alignment.CenterVertically) {
-            Text(dateText(fetched,if(readings.weatherOlderThanDay)"M/d HH:mm" else "HH:mm")+" 更新",Modifier.weight(1f),
-                color=rc.muted,fontSize=11.sp)
-            readings.weatherSource?.let {WeatherProviderCredit(it)}
+        if(fetched!=null) BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact=maxWidth.value / LocalDensity.current.fontScale < (if(readings.weatherOlderThanDay)302f else 264f)
+            val updated=dateText(fetched,if(readings.weatherOlderThanDay)"M/d HH:mm" else "HH:mm")+" 更新"
+            if(compact) Column {
+                Text(updated,color=rc.muted,fontSize=11.sp)
+                readings.weatherSource?.let {WeatherProviderCredit(it)}
+            } else Row(Modifier.fillMaxWidth().padding(start=28.dp),verticalAlignment=Alignment.CenterVertically) {
+                Text(updated,Modifier.weight(1f),color=rc.muted,fontSize=11.sp)
+                readings.weatherSource?.let {WeatherProviderCredit(it)}
+            }
         }
         readings.weatherQuotaNotice?.let {Text(it,color=rc.warning,fontSize=12.sp)}
     }
 }
 
 private data class HomeSensorInfo(
-    val title: String, val icon: RoadIcon, val name: String?, val status: String,
+    val kind: String, val title: String, val icon: RoadIcon, val name: String?, val status: String,
     val value: Int?, val unit: String, val batteryPercent: Int?
-)
+) {
+    val empty get() = name == null && value == null
+}
 
-@Composable private fun HomeSensor(sensor: HomeSensorInfo, lowThreshold: Int, open: () -> Unit, modifier: Modifier) {
+@Composable private fun HomeReadiness(
+    readings: HomeDisplayKey, lowBatteryThreshold: Int, manage: () -> Unit, onDevice: (String) -> Unit,
+    connect: (() -> Unit)?, onGnss: () -> Unit, onWeather: () -> Unit, supportsSensors: Boolean
+) {
+    val power = HomeSensorInfo("power", "功率计", RoadIcon.Power, readings.powerName, readings.powerStatus,
+        readings.watts, "W", readings.powerBatteryPercent)
+    val heart = HomeSensorInfo("hr", "心率", RoadIcon.Heart, readings.heartName, readings.heartStatus,
+        readings.heart?.takeIf { it > 0 }, "bpm", readings.heartBatteryPercent)
+    val sensors=listOf(power,heart).filterNot {it.empty}
+    val reconnect=connect?.takeIf { supportsSensors && sensors.isNotEmpty() }
+    val missing=when {
+        power.empty && !heart.empty -> power
+        heart.empty && !power.empty -> heart
+        else -> null
+    }
+    // A saved sensor owns its place even before its first packet.
+    Column(Modifier.fillMaxWidth().padding(horizontal=20.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val showAction=reconnect!=null || sensors.size<2
+            val stacked=showAction && maxWidth.value/LocalDensity.current.fontScale<245f
+            val gps=readings.gps.label
+            val issue=readings.gps.needsAttention
+            val location:@Composable (Modifier)->Unit={ placement ->
+                Row(placement.clip(RoadShape.control).clickable(role=Role.Button,onClickLabel="查看卫星定位",onClick=onGnss)
+                    .heightIn(min=55.dp),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+                    RoadSymbol(RoadIcon.Location,if(issue)rc.warning else rc.muted,Modifier.size(18.dp))
+                    Text(gps,color=if(issue)rc.warning else rc.ink,fontSize=13.sp,lineHeight=19.sp)
+                }
+            }
+            val action:@Composable ()->Unit={
+                if(showAction) TextButton(onClick={
+                    when {
+                        reconnect!=null -> reconnect()
+                        supportsSensors && missing!=null -> onDevice(missing.kind)
+                        else -> manage()
+                    }
+                }) {
+                    RoadSymbol(RoadIcon.Bluetooth,rc.muted,Modifier.size(17.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(when {
+                        reconnect!=null -> "一键连接"
+                        !supportsSensors -> "设备状态"
+                        missing!=null -> "添加"+missing.title
+                        else -> "添加设备"
+                    },color=rc.ink,fontSize=13.sp)
+                }
+            }
+            if(stacked)Column {location(Modifier.fillMaxWidth());action()}
+            else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                location(Modifier.weight(1f));action()
+            }
+        }
+        if(sensors.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom=12.dp)) {
+            val gap=8.dp
+            val minWidth=72.dp + with(LocalDensity.current) { 12.sp.toDp() } * 6
+            if(sensors.size>1 && maxWidth < minWidth * 2 + gap) {
+                Column(verticalArrangement=Arrangement.spacedBy(gap)) {
+                    sensors.forEach { HomeSensor(it,lowBatteryThreshold,onDevice,Modifier.fillMaxWidth()) }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(gap)) {
+                    sensors.forEach { HomeSensor(it,lowBatteryThreshold,onDevice,Modifier.weight(1f)) }
+                }
+            }
+        }
+        HorizontalDivider(color=rc.line)
+        Box(Modifier.fillMaxWidth().padding(vertical=6.dp)) {HomeWeather(readings.weatherDisplay(),onWeather)}
+    }
+}
+
+@Composable internal fun sensorAccent(icon:RoadIcon) =
+    if(icon!=RoadIcon.Heart) rc.green else if(rc.dark) Color(0xFFFFAA9E) else Color(0xFFA03D38)
+
+@Composable private fun HomeSensor(sensor: HomeSensorInfo, lowThreshold: Int, open: (String) -> Unit, modifier: Modifier) {
     val name = sensor.name?.takeIf { it.isNotBlank() }
-    val status = sensor.status.substringBefore(" · ").ifBlank { "等待数据" }
+    val status = if(sensor.status.startsWith("已连接，")) "等待数据"
+        else sensor.status.substringBefore(" · ").ifBlank { "等待数据" }
     val density = LocalDensity.current
     val muted = rc.muted
     Column(modifier.clip(RoadShape.inset).background(rc.surface)
-        .clickable(role=Role.Button, onClickLabel="管理设备", onClick=open)
+        .clickable(role=Role.Button, onClickLabel="查看${sensor.title}详情", onClick={open(sensor.kind)})
         .padding(horizontal=12.dp, vertical=11.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
-            RoadSymbol(sensor.icon, muted, Modifier.size(15.dp))
+            RoadSymbol(sensor.icon, sensorAccent(sensor.icon), Modifier.size(16.dp))
             Spacer(Modifier.width(5.dp))
             Text(sensor.title, Modifier.weight(1f), color=muted, fontSize=12.sp, lineHeight=17.sp,
                 maxLines=1, overflow=TextOverflow.Ellipsis)
@@ -358,7 +504,8 @@ private data class HomeSensorInfo(
             }
         }
         Text(readout, Modifier.paddingFromBaseline(top=with(density) { 31.sp.toDp() }, bottom=with(density) { 8.sp.toDp() }),
-            fontSize=25.sp, fontWeight=FontWeight.SemiBold, color=rc.ink, maxLines=1, overflow=TextOverflow.Ellipsis,
+            fontSize=25.sp, fontWeight=FontWeight.SemiBold, color=if(sensor.value==null && status!="等待数据" && !status.startsWith("正在")) rc.warning else rc.ink,
+            maxLines=1, overflow=TextOverflow.Ellipsis,
             style=TextStyle(fontFeatureSettings="tnum"))
         Text(name ?: status, color=muted, fontSize=12.sp, lineHeight=17.sp,
             maxLines=1, overflow=TextOverflow.Ellipsis)
@@ -397,7 +544,7 @@ private data class HomeSensorInfo(
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart=20.dp,topEnd=20.dp))
         .background(rc.surface).padding(top=12.dp,bottom=4.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically) {
-            Text("按日期查看活动",Modifier.weight(1f),fontSize=12.sp,color=rc.muted)
+            Text("骑行日历",Modifier.weight(1f),fontSize=12.sp,color=rc.muted)
             if(month!=YearMonth.from(today))TextButton(onClick=thisMonth) {Text("回到本月",fontSize=12.sp)}
         }
         Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -450,13 +597,16 @@ private data class HomeSensorInfo(
 
 @Composable private fun HomeCalendarFooter(model:HomeCalendarModel) {
     ObserveUiComposition("home_calendar_footer")
+    val totals=remember(model){JournalTotals(model.summary.days)}
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(bottomStart=20.dp,bottomEnd=20.dp))
         .background(rc.surface).padding(horizontal=16.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         HorizontalDivider(color=rc.line)
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-            Text("本月 ${model.summary.activeDays} 天骑行",fontSize=12.sp,color=rc.muted)
-            Text("${decimal(model.summary.distanceM/1000)} km",fontSize=13.sp,color=rc.ink,fontWeight=FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            Text("${model.month.monthValue} 月骑行 ${model.summary.activeDays} 天",Modifier.weight(1f),fontSize=12.sp,color=rc.muted)
+            val distance=if(totals.count==0)"0.0 km" else totals.distanceKm?.let {"${decimal(it)} km"} ?: "距离未记录"
+            Text(distance,fontSize=13.sp,color=rc.ink,fontWeight=FontWeight.SemiBold)
         }
+        if(totals.missing in 1 until totals.count)Text("其中 ${totals.missing} 次未记录距离",fontSize=12.sp,color=rc.muted)
     }
 }
 
@@ -468,8 +618,10 @@ private data class HomeSensorInfo(
             Text(rideDisplayTitle(ride),fontSize=15.sp,fontWeight=FontWeight.SemiBold,color=rc.ink,
                 maxLines=1,overflow=TextOverflow.Ellipsis)
             Text(dateText(ride.startMs,if(showDate) "M月d日  HH:mm" else "HH:mm"),fontSize=12.sp,color=rc.muted)
-            Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-                HomeNumber(decimal(ride.distanceM/1000,2),26)
+            val distance=ride.recordedDistanceKm
+            if(distance==null)Text("距离未记录",fontSize=14.sp,color=rc.muted)
+            else Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+                HomeNumber(decimal(distance,2),26)
                 Text("km",fontSize=11.sp,color=rc.muted,modifier=Modifier.padding(bottom=4.dp))
             }
             Text(clockText(ride.timerMs/1000)+(kcal?.takeIf { it.isFinite() && it>=0 }?.let { "  ·  踩踏热量估算 ${decimal(it,0)} kcal" } ?: ""),

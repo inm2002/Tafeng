@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="cn.roadmeter.preview.intent" android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+    <application android:debuggable="true" android:allowBackup="false" android:label="Tafeng preview Intent QA"/>
+    <instrumentation android:name="cn.roadmeter.preview.intent.IntentProbe"
+        android:targetPackage="cn.roadmeter.preview" android:functionalTest="true"/>
+</manifest>

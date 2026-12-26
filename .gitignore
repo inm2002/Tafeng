@@ -24,6 +24,7 @@
 /app/src/testShowcase/
 /tools/*
 !/tools/build.ps1
+!/tools/android-qa/
 !/tools/test_voice_picker.py
 !/tools/ble/
 !/tools/voicepack/

@@ -4,7 +4,9 @@ import android.content.SharedPreferences
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -13,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -58,19 +61,20 @@ internal fun SpokenExample.needsRecording(source: SampleSource?) =
     !needsSystem && (source == SampleSource.FALLBACK || source == SampleSource.ABSENT)
 
 @Composable internal fun VoiceExamples(p:SharedPreferences,selected:Pair<String,String?>,voice:RideVoice,
-    catalog:VoiceCatalog,loading:Boolean,navigationEnabled:Boolean,systemSettings:()->Unit,close:()->Unit) {
+    catalog:VoiceCatalog,loading:Boolean,packs:List<VoicePackInfo>,systemSettings:()->String?,close:()->Unit) {
     val ctx=LocalContext.current
     val store=remember(ctx){VoicePackStore(ctx.applicationContext)}
-    val packs by produceState<List<VoicePackInfo>>(emptyList(),store){value=store.list()}
+    val navigationEnabled by remember(ctx.applicationContext) {Engine.get(ctx.applicationContext).course.spoken}.collectAsState()
     var packId by rememberSaveable(selected.first,selected.second) {mutableStateOf(selected.second.takeIf {selected.first=="pack"})}
     var menu by remember {mutableStateOf(false)}
     var gapsOnly by rememberSaveable {mutableStateOf(false)}
-    var groupsOpen by remember {mutableStateOf(false)}
     var group by rememberSaveable {mutableStateOf("全部")}
+    val categories=rememberLazyListState()
     var active by remember {mutableStateOf<SpokenExample?>(null)}
     var feedback by remember {mutableStateOf("")}
+    var feedbackFor by remember {mutableStateOf<SpokenExample?>(null)}
     var token by remember {mutableLongStateOf(0L)}
-    fun stop() {token++;active=null;feedback="";voice.stop()}
+    fun stop() {token++;active=null;feedbackFor=null;feedback="";voice.stop()}
     val life=LocalLifecycleOwner.current.lifecycle
     DisposableEffect(life,voice) {
         val observer=LifecycleEventObserver {_,event -> if(event==Lifecycle.Event.ON_STOP)stop()}
@@ -113,20 +117,25 @@ internal fun SpokenExample.needsRecording(source: SampleSource?) =
             }
         }
     }
-    val groups=remember {spokenExamples.map {it.group}.distinct()}
+    val groups=remember {listOf("全部")+spokenExamples.map {it.group}.distinct()}
+    LaunchedEffect(group) {
+        val index=groups.indexOf(group)
+        if(index>=0 && categories.layoutInfo.visibleItemsInfo.none {it.index==index}) categories.scrollToItem(index)
+    }
     val ready=sources.values.none {it==SampleSource.LOADING}
     val covered=sources.values.count {it==SampleSource.PACK}
     val playable=sources.values.count {it.enabled}
     val recordable = spokenExamples.count { !it.needsSystem }
     val missing = sources.count { (ex, source) -> ex.needsRecording(source) }
+    val filterGaps=manifest!=null && gapsOnly
     val filtered=spokenExamples.filter { (group=="全部" || group==it.group) &&
-        (packId==null || !gapsOnly || it.needsRecording(sources[it])) }
+        (!filterGaps || it.needsRecording(sources[it])) }
     fun audition(ex:SpokenExample) {
         val cancel=active==ex
         stop()
         if(cancel)return
         val request=token
-        active=ex
+        active=ex;feedbackFor=ex
         voice.auditionFeature(packId,ex.text,ex.navigation,{if(token==request)feedback=it}) {state ->
             if(token==request && state!=VoicePlayback.Preparing && state!=VoicePlayback.Speaking) active=null
         }
@@ -134,25 +143,34 @@ internal fun SpokenExample.needsRecording(source: SampleSource?) =
     val activity=checkNotNull(LocalActivity.current)
     ActivityFullscreenLayer(activity,onDismiss=close,screenName="voice_examples",immersive=false) {
         Column(Modifier.fillMaxSize().background(rc.bg).safeDrawingPadding()) {
-            SettingsFrame("播报清单",close) {
+            SettingsFrame("播报清单",close,action={
+                if(manifest!=null) FilterChip(selected=gapsOnly,onClick={stop();gapsOnly=!gapsOnly},
+                    label={Text("待补录 · $missing")})
+            }) {
                 key(group,gapsOnly,packId) { SettingsFilteredList(contentPadding=PaddingValues(bottom=16.dp),filters={
                     Box(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp)) {
-                        Row(Modifier.fillMaxWidth().clickable(role=Role.Button){menu=true}.heightIn(min=52.dp),
+                        val canSwitch=packs.isNotEmpty() || packId!=null
+                        Row(Modifier.fillMaxWidth().then(if(canSwitch)Modifier.clickable(role=Role.Button,
+                            onClickLabel="切换试听声音"){stop();menu=true} else Modifier).heightIn(min=52.dp),
                             verticalAlignment=Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Label(if(packId==selected.second.takeIf { selected.first=="pack" }) "试听 · 当前骑行声音" else "临时试听 · 仅本页生效")
-                                Text(pack?.name ?: if(packId==null) "系统语音" else "语音包",color=rc.ink,fontSize=21.sp,fontWeight=FontWeight.SemiBold)
+                                Text(pack?.name ?: if(packId==null) "系统声音" else "语音包",color=rc.ink,fontSize=17.sp,
+                                    fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
                             }
-                            RoadSymbol(RoadIcon.ChevronDown,rc.green)
+                            if(canSwitch) RoadSymbol(RoadIcon.ChevronDown,rc.green)
                         }
                         DropdownMenu(menu,{menu=false}) {
-                            (listOf(null to "系统语音")+packs.map {it.id to it.name}).forEach { (id,name)->
-                                DropdownMenuItem(text={Text(name)},onClick={stop();packId=id;gapsOnly=false;menu=false})
+                            (listOf(null to "系统声音")+packs.map {it.id to it.name}).forEach { (id,name)->
+                                DropdownMenuItem(text={Text(name)},trailingIcon={
+                                    if(id==packId) RoadSymbol(RoadIcon.Check,rc.green,Modifier.size(18.dp))
+                                },onClick={stop();packId=id;gapsOnly=false;menu=false})
                             }
                         }
                     }
                     val coverage=when {
                         reading || (packId==null && !ready) -> "正在检查声音…"
+                        packId==null && playable==0 -> "尚无可用的中文声线"
                         packId==null -> "系统可播 $playable / ${spokenExamples.size} 项"
                         manifest==null -> "无法读取语音包"
                         else -> "语音包固定提示 $covered / $recordable 项"
@@ -163,40 +181,39 @@ internal fun SpokenExample.needsRecording(source: SampleSource?) =
                             Text(coverage,color=rc.ink,fontSize=13.sp)
                             Text(when {
                                 loading -> "正在检测系统语音…"
+                                packId==null && playable==0 -> "请在系统设置中添加中文语音，或导入语音包"
                                 localChinese -> "路名和地标由系统中文声线朗读"
                                 sources.containsValue(SampleSource.DIRECTION_ONLY) -> "语音包可播方向，朗读地名需本机中文声线"
                                 else -> "朗读地名需要本机中文声线"
                             },color=rc.muted,fontSize=13.sp)
                         }
                         if(!loading && (!localChinese || sources.containsValue(SampleSource.NO_SYSTEM)))
-                            TextButton(onClick={stop();systemSettings()}) {Text("设置系统语音")}
+                            TextButton(onClick={stop();feedback=systemSettings().orEmpty()}) {Text("系统语音设置")}
                     }
-                    Row(Modifier.fillMaxWidth().padding(horizontal=12.dp), verticalAlignment=Alignment.CenterVertically,
-                        horizontalArrangement=Arrangement.SpaceBetween) {
-                        Box {
-                            TextButton(onClick={ groupsOpen=true }) {
-                                Text(if (group == "全部") "全部分类" else group)
-                                RoadSymbol(RoadIcon.ChevronDown, rc.green, Modifier.padding(start=4.dp).size(14.dp))
-                            }
-                            DropdownMenu(groupsOpen, {groupsOpen=false}) {
-                                (listOf("全部")+groups).forEach { g -> DropdownMenuItem(
-                                    text={Text(if(g=="全部") "全部分类" else g)}, onClick={stop();group=g;groupsOpen=false}) }
-                            }
+                    if(feedback.isNotBlank() && feedbackFor==null) Box(Modifier.padding(horizontal=16.dp)) {
+                        VoiceFeedback(feedback)
+                    }
+                    LazyRow(Modifier.fillMaxWidth(),state=categories,contentPadding=PaddingValues(horizontal=16.dp),
+                        horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        items(groups,key={it}) {name ->
+                            FilterChip(selected=group==name,onClick={stop();group=name},label={Text(name)})
                         }
-                        if(packId!=null && manifest!=null)
-                            FilterChip(selected=gapsOnly,onClick={stop();gapsOnly=!gapsOnly},label={Text("待补录 · $missing")})
                     }
                 }) {
-                    if(feedback.isNotBlank()) item(key="feedback") {Text(feedback,Modifier.padding(horizontal=16.dp),color=rc.muted,fontSize=13.sp)}
-                        if(filtered.isEmpty()) item { Label(if (ready) "此分类没有待补录的示例。" else "正在读取声音…",Modifier.padding(horizontal=16.dp)) }
+                        if(filtered.isEmpty()) item {
+                            Column(Modifier.fillMaxWidth().padding(16.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                                Label(if (ready) "此分类没有待补录的示例。" else "正在读取声音…")
+                                TextButton(onClick={stop();group="全部";gapsOnly=false}) {Text("清除筛选")}
+                            }
+                        }
                         filtered.map {it.group}.distinct().forEach {g ->
                             item(key="header-$g") {
                                 val detail=when(g) {
                                     "路书导航" -> if(navigationEnabled) "跟随路书时播报" else "导航播报已关闭"
                                     "个人赛段" -> if(p.getBoolean("segmentVoiceEnabled",true)) "自动匹配时播报" else "赛段语音已关闭"
-                                    "里程播报" -> if(readVoiceDistanceMeters(p)>0) "到达设定里程时播报有效读数" else "里程播报已关闭"
+                                    "里程播报" -> if(readVoiceDistanceMeters(p)>0) voiceDistanceLabel(readVoiceDistanceMeters(p))+"播报一次" else "里程播报已关闭"
                                     "踏频提醒" -> if(p.getBoolean("cadenceAlertEnabled",false)) "超出目标区间时播报" else "踏频提醒已关闭"
-                                    "设备电量" -> if(p.getInt("peripheralBatteryLimit",20)>0) "设备达到电量阈值时播报" else "低电量提醒已关闭"
+                                    "设备电量" -> if(p.getInt("peripheralBatteryLimit",20)>0) "电量降至 ${p.getInt("peripheralBatteryLimit",20)}% 时提醒" else "低电量提醒已关闭"
                                     "骑行状态" -> if(p.getBoolean(RideVoiceEvent.Start.setting,true)) "开始、暂停、继续、结束和计圈时播报" else "骑行状态播报已关闭"
                                     "设备断开" -> if(p.getBoolean(RideVoiceEvent.PowerDisconnected.setting,true)) "骑行中已连接的设备意外断开时播报" else "设备断开播报已关闭"
                                     else -> ""
@@ -207,7 +224,7 @@ internal fun SpokenExample.needsRecording(source: SampleSource?) =
                                 val source=sources.getValue(ex)
                                 val playing=active==ex
                                 Surface(modifier=Modifier.padding(horizontal=16.dp),shape=RoadShape.small,color=rc.surface) {
-                                    Row(Modifier.fillMaxWidth().clickable(enabled=source.enabled,role=Role.Button,
+                                    Row(Modifier.fillMaxWidth().clickable(enabled=source.enabled || playing,role=Role.Button,
                                         onClickLabel=if(playing)"停止试听" else "试听${ex.title}"){audition(ex)}
                                         .padding(horizontal=12.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
@@ -217,9 +234,10 @@ internal fun SpokenExample.needsRecording(source: SampleSource?) =
                                         }
                                         Text(if(playing)"停止" else source.label,color=if(source.enabled)rc.green else rc.muted,fontSize=12.sp)
                                         Spacer(Modifier.width(6.dp))
-                                        if(source.enabled)RoadSymbol(if(playing) RoadIcon.Stop else RoadIcon.Play,rc.green,Modifier.size(17.dp))
+                                        if(source.enabled || playing)RoadSymbol(if(playing) RoadIcon.Stop else RoadIcon.Play,rc.green,Modifier.size(17.dp))
                                     }
                                 }
+                                if(feedbackFor==ex && feedback.isNotBlank()) Box(Modifier.padding(horizontal=16.dp)){VoiceFeedback(feedback)}
                             }
                         }
                     }}

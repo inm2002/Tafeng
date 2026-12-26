@@ -17,7 +17,8 @@ internal enum class RoadIcon {
     Speed, Bluetooth, History, Settings, Heart, Power, Location, Flag, Pause, Play, Stop, Check,
     Cadence, Route, OffRoute, Grade, Ascent, Mountain, ChevronLeft, ChevronRight, ChevronUp, ChevronDown,
     ArrowRight, Straight, TurnLeft, TurnRight, SharpLeft, SharpRight, BendLeft, BendRight, UTurn, ForkLeft, ForkRight, Roundabout, LeaveRoundabout,
-    Calendar, Layers, Expand, Collapse, More, Close, Plus, Minus, Info, Diagnostics, Battery,
+    Calendar, Layers, Expand, Collapse, More, Close, Plus, Minus, Info, Diagnostics, Battery, Search,
+    Trophy, Stopwatch, Shop, Basket, Water, Bicycle, Swap, Edit, Trash,
     Temperature, Pressure, Wind, Sun, Cloud, Rain, Lock, Unlock, Download, Share, Refresh, Speaker, Microphone;
 
     internal val vector:ImageVector by lazy(LazyThreadSafetyMode.PUBLICATION) { buildRoadIcon(this) }
@@ -69,6 +70,70 @@ private fun buildRoadIcon(icon:RoadIcon):ImageVector {
         viewportWidth=24f,viewportHeight=24f
     )
     when(icon) {
+        RoadIcon.Trophy -> {
+            b.outline {
+                moveTo(6f,3.5f);lineTo(18f,3.5f);lineTo(18f,8f)
+                curveTo(18f,12.1f,15.7f,15f,12f,15f)
+                curveTo(8.3f,15f,6f,12.1f,6f,8f);close()
+                moveTo(6f,5.5f);lineTo(2.5f,5.5f);quadTo(2.5f,12f,7.3f,12f)
+                moveTo(18f,5.5f);lineTo(21.5f,5.5f);quadTo(21.5f,12f,16.7f,12f)
+                moveTo(12f,15.2f);lineTo(12f,18.5f)
+                moveTo(7.5f,20.5f);lineTo(9.4f,18.8f);lineTo(14.6f,18.8f);lineTo(16.5f,20.5f);close()
+            }
+            b.solid {
+                moveTo(12f,5.6f);lineTo(13.1f,7.7f);lineTo(15.4f,8.1f);lineTo(13.7f,9.8f)
+                lineTo(14.1f,12f);lineTo(12f,10.9f);lineTo(9.9f,12f);lineTo(10.3f,9.8f)
+                lineTo(8.6f,8.1f);lineTo(10.9f,7.7f);close()
+            }
+        }
+        RoadIcon.Stopwatch -> b.outline {
+            circle(12f,13.5f,8f)
+            moveTo(9.8f,2.5f);lineTo(14.2f,2.5f)
+            moveTo(12f,2.5f);lineTo(12f,5.5f)
+            moveTo(18f,7.8f);lineTo(19.8f,5.8f)
+            moveTo(12f,13.5f);lineTo(15.2f,10.2f)
+        }
+        RoadIcon.Shop -> b.outline {
+            moveTo(2.8f,9.5f);lineTo(5f,4f);lineTo(19f,4f);lineTo(21.2f,9.5f)
+            for (x in listOf(18.1f,12f,5.9f)) {
+                quadTo(x+3f,12f,x,12f);quadTo(x-3f,12f,x-3.05f,9.5f)
+            }
+            moveTo(4.5f,12f);lineTo(4.5f,20f);lineTo(19.5f,20f);lineTo(19.5f,12f)
+            moveTo(10f,20f);lineTo(10f,15f);lineTo(14f,15f);lineTo(14f,20f)
+        }
+        RoadIcon.Basket -> b.outline {
+            moveTo(2.5f,9f);lineTo(21.5f,9f);lineTo(19f,19f);quadTo(18.8f,20f,17.5f,20f)
+            lineTo(6.5f,20f);quadTo(5.2f,20f,5f,19f);close()
+            moveTo(6.5f,9f);lineTo(10f,3.8f);moveTo(17.5f,9f);lineTo(14f,3.8f)
+            moveTo(9.5f,13f);lineTo(10f,16.5f);moveTo(14.5f,13f);lineTo(14f,16.5f)
+        }
+        RoadIcon.Water -> b.outline {
+            moveTo(12f,2.6f);curveTo(9.8f,5.8f,5.2f,10.1f,5.2f,14.3f)
+            arcTo(6.8f,6.8f,0f,false,false,18.8f,14.3f)
+            curveTo(18.8f,10.1f,14.2f,5.8f,12f,2.6f);close()
+            moveTo(8.7f,14.3f);quadTo(8.9f,17.1f,11.4f,17.6f)
+        }
+        RoadIcon.Bicycle -> b.outline {
+            circle(5.4f,15.9f,3.8f);circle(18.6f,15.9f,3.8f)
+            moveTo(5.4f,15.9f);lineTo(9f,9f);lineTo(16f,9f);lineTo(11.3f,15.9f);close()
+            moveTo(11.3f,15.9f);lineTo(8.4f,6.7f);moveTo(6.6f,6.7f);lineTo(10f,6.7f)
+            moveTo(18.6f,15.9f);lineTo(14.7f,4.5f);lineTo(18.5f,4.5f)
+        }
+        RoadIcon.Swap -> b.outline {
+            moveTo(3.5f,8f);lineTo(20.5f,8f);lineTo(16.5f,4f)
+            moveTo(20.5f,16f);lineTo(3.5f,16f);lineTo(7.5f,20f)
+        }
+        RoadIcon.Edit -> b.outline {
+            moveTo(3.5f,20.5f);lineTo(4.7f,15.2f);lineTo(16.2f,3.7f)
+            quadTo(17.5f,2.4f,18.8f,3.7f);lineTo(20.3f,5.2f);quadTo(21.6f,6.5f,20.3f,7.8f)
+            lineTo(8.8f,19.3f);close();moveTo(13.9f,6f);lineTo(18f,10.1f)
+        }
+        RoadIcon.Trash -> b.outline {
+            moveTo(3.5f,6f);lineTo(20.5f,6f);moveTo(9f,6f);lineTo(9f,3f);lineTo(15f,3f);lineTo(15f,6f)
+            moveTo(5.5f,6f);lineTo(6.5f,19f);quadTo(6.6f,21f,8.5f,21f)
+            lineTo(15.5f,21f);quadTo(17.4f,21f,17.5f,19f);lineTo(18.5f,6f)
+            moveTo(10f,10.5f);lineTo(10.4f,16.5f);moveTo(14f,10.5f);lineTo(13.6f,16.5f)
+        }
         RoadIcon.Speaker -> b.outline {
             moveTo(3.5f,9f);lineTo(7.5f,9f);lineTo(13f,4.5f);lineTo(13f,19.5f)
             lineTo(7.5f,15f);lineTo(3.5f,15f);close()
@@ -265,6 +330,7 @@ private fun buildRoadIcon(icon:RoadIcon):ImageVector {
         }
         RoadIcon.More -> b.solid {circle(5f,12f,1.7f);circle(12f,12f,1.7f);circle(19f,12f,1.7f)}
         RoadIcon.Close -> b.outline {moveTo(6f,6f);lineTo(18f,18f);moveTo(18f,6f);lineTo(6f,18f)}
+        RoadIcon.Search -> b.outline {circle(10.3f,10.3f,7.1f);moveTo(15.5f,15.5f);lineTo(21f,21f)}
         RoadIcon.Plus -> b.outline {moveTo(5f,12f);lineTo(19f,12f);moveTo(12f,5f);lineTo(12f,19f)}
         RoadIcon.Minus -> b.outline {moveTo(5f,12f);lineTo(19f,12f)}
         RoadIcon.Info -> {

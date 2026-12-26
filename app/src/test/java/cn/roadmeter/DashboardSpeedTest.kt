@@ -46,6 +46,56 @@ class DashboardSpeedTest {
         assertEquals(0.0, m.speedMps(9500)!!, 0.0)
     }
 
+    @Test fun confirmedStopDoesNotReplayApproachSpeedOrBlinkBlank() {
+        for (period in listOf(100L, 500L, 1000L)) {
+            val m = DashboardSpeed()
+            for (t in 0L..10_000L step period) m.fix(t, t * 0.0063, 6.3, 0.5, 5.0)
+            for (i in 1..(9000L / period).toInt()) {
+                val now = 10_000 + period * i
+                m.fix(now, 63.0 + if (i % 2 == 0) 0.1 else 0.0, 0.0, 0.5, 5.0)
+                if ((i - 1) * period >= 1000) {
+                    assertEquals(0.0, m.speedMps(now)!!, 0.0)
+                    assertEquals(now, m.observedMs)
+                }
+            }
+            m.fix(20_000, 64.1, 1.2, 0.5, 5.0)
+            assertEquals(1.2, m.speedMps(20_000)!!, 0.0)
+        }
+    }
+
+    @Test fun moderateZeroDoesNotErasePositionEvidenceOfSlowClimbing() {
+        val m = DashboardSpeed()
+        for (t in 0L..20_000L step 500) {
+            m.fix(t, t * 0.0016, 0.0, 0.5, 5.0)
+            assertNotEquals("native_checked", m.source)
+        }
+        assertEquals(1.6, m.speedMps(20_000)!!, 0.1)
+    }
+
+    @Test fun interleavedRepeatedCoordinatesDoNotFlashZeroOnASlowClimb() {
+        val m = DashboardSpeed()
+        for (t in 0L..20_500L step 500) {
+            m.fix(t, (t / 1000) * 1.6, 0.0, 0.5, 5.0)
+            assertNotEquals("native_checked", m.source)
+            if (t >= 12_000) assertEquals(1.6, m.speedMps(t)!!, 0.25)
+        }
+    }
+
+    @Test fun stopConfirmationNeedsFreshUninterruptedEvidence() {
+        val m = DashboardSpeed()
+        m.fix(0, 10.0, 0.0, 0.5)
+        m.fix(100, 10.0, 0.0, 0.5)
+        assertNull(m.speedMps(100))
+        m.fix(500, 10.0, null)
+        m.fix(700, 10.0, 0.0, 0.5)
+        assertNull(m.speedMps(700))
+        m.fix(2500, 10.0, 0.0, 0.5)
+        assertNotEquals("native_checked", m.source)
+        m.reset()
+        m.fix(2600, 10.0, 0.0, 0.5)
+        assertNull(m.speedMps(2600))
+    }
+
     @Test fun expiryUsesObservationTimeAndIgnoredPacketsCannotExtendIt() {
         val m = DashboardSpeed()
         for (t in 1000L..8500L step 250) m.fix(t, t / 200.0, 5.0)

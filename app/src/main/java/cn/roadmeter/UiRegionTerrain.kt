@@ -42,6 +42,7 @@ private fun TerrainTile.centerPoint() = RoutePoint(
 private fun Throwable.areaError(fallback: String): String =
     message?.takeIf { it.any { c -> c.code in 0x4e00..0x9fff } } ?: fallback
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun RegionTerrainPanel(region:MapRegion?, title:String, center:RoutePoint?,
     tiles:Set<TerrainTile>, inventory:TerrainInventory, library:CourseLibrary,
     areaRegionId:String?=region?.slug, centerLabel:String?=null, visibleAreas:List<TerrainArea>?=null) {
@@ -68,14 +69,13 @@ private fun Throwable.areaError(fallback: String): String =
         error=""
     }
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment=Alignment.CenterVertically) {
-            Section("地形高程")
-            Spacer(Modifier.weight(1f))
+        FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+            Box(Modifier.align(Alignment.CenterVertically)) { Section("地形高程") }
             if(usable.isNotEmpty())TextButton(onClick={preview=usable}) { Text("查看覆盖") }
         }
         Label(if(usable.isEmpty()) "未下载" else "已有部分覆盖 · ${mapSize(usable.sumOf { inventory.sizes[it] ?: 0L })}")
         Label("可在地图上选择常骑范围，用于查看地形和预计爬升。")
-        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick={picking=true},enabled=!removing && !transfer.running) { Text("地图框选") }
             if(center!=null && !centerLabel.isNullOrBlank()) TextButton(onClick={
                 select(cityTerrainBounds(center),"${centerLabel}周边")
@@ -97,7 +97,7 @@ private fun Throwable.areaError(fallback: String): String =
                 }
                 TextButton(onClick={preview=area.tiles}) { Text("查看范围") }
             }
-            Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                 if(ours && transfer.running)TextButton(onClick=terrainTransfers::cancel) {Text("取消下载")}
                 else {
                     TextButton(onClick={refreshRequested=missing==0;draft=area},enabled=!transfer.running && !removing) {
@@ -203,10 +203,7 @@ private fun Throwable.areaError(fallback: String): String =
     var waiting by remember {mutableStateOf(false)}
     Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
         Column(Modifier.fillMaxSize().background(rc.bg).safeDrawingPadding()) {
-            Row(Modifier.fillMaxWidth().heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically) {
-                IconButton(onClick=close){RoadSymbol(RoadIcon.ChevronLeft,contentDescription="返回地区详情")}
-                Section(title)
-            }
+            SettingsHeader(title,close)
             MapSurface(if(selecting)"terrain-select" else "terrain-library",emptyList(),
                 Modifier.fillMaxWidth().weight(1f),focus=center,terrainSelection=if(selecting)controller else null,
                 terrainCoverage=coverage)

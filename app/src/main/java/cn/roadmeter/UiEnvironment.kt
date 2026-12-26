@@ -7,6 +7,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -43,6 +44,7 @@ import kotlin.math.sin
 ) {
     var settings by rememberSaveable { mutableStateOf(false) }
     var sourceInfo by rememberSaveable { mutableStateOf(false) }
+    val environmentScroll=rememberLazyListState()
     if(settings) {
         WeatherSettingsScreen(onBack={settings=false})
         return
@@ -61,7 +63,7 @@ import kotlin.math.sin
             Text(if(live.weatherRefreshing) "更新中" else "刷新")
         }
     }) {
-        LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(18.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+        LazyColumn(Modifier.fillMaxSize(),state=environmentScroll,contentPadding=PaddingValues(18.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
         item(key="current") { EnvironmentCurrent(live) }
         item(key="source") {
             Column(Modifier.padding(horizontal=2.dp)) {
@@ -151,33 +153,32 @@ import kotlin.math.sin
 
 @Composable private fun EnvironmentCurrent(live: Live) {
     val current=live.weather?.current
-    val light=instrumentMuted
     Column(Modifier.fillMaxWidth().clip(RoadShape.card).background(rc.hero).padding(20.dp),
         verticalArrangement=Arrangement.spacedBy(17.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-            if(current?.weatherCode!=null) EnvironmentWeatherMark(current.weatherCode,ice,Modifier.size(34.dp))
-            else RoadSymbol(RoadIcon.Temperature,ice,Modifier.size(34.dp))
+            if(current?.weatherCode!=null) EnvironmentWeatherMark(current.weatherCode,rc.green,Modifier.size(34.dp))
+            else RoadSymbol(RoadIcon.Temperature,rc.green,Modifier.size(34.dp))
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Text(when { current==null -> "等待天气数据"
                     !live.weatherApplicable -> "上次天气 · "+dateText(current.timeMs,"M月d日 HH:mm")
-                    else -> current.weatherText ?: weatherDescription(current.weatherCode) },color=Color.White,fontSize=20.sp,
+                    else -> current.weatherText ?: weatherDescription(current.weatherCode) },color=rc.ink,fontSize=20.sp,
                     fontWeight=FontWeight.SemiBold)
-                Text(live.weather?.let { weatherPlaceTitle(it) } ?: "定位后查看附近天气",fontSize=13.sp,color=light,
+                Text(live.weather?.let { weatherPlaceTitle(it) } ?: "定位后查看附近天气",fontSize=13.sp,color=rc.muted,
                     maxLines=2,overflow=TextOverflow.Ellipsis,lineHeight=19.sp)
             }
         }
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(18.dp)) {
-            EnvironmentMetric("气温",decimal(current?.temperatureC,1),"°C",Modifier.weight(1f),Color.White,light,34)
+            EnvironmentMetric("气温",decimal(current?.temperatureC,1),"°C",Modifier.weight(1f),size=34)
             EnvironmentMetric(windDirectionText(current?.windFromDegrees).takeUnless { it=="—" } ?: "风速",
-                decimal(current?.windSpeedMps,1),"m/s",Modifier.weight(1f),Color.White,light,34)
+                decimal(current?.windSpeedMps,1),"m/s",Modifier.weight(1f),size=34)
         }
-        if(current!=null) EnvironmentCurrentDetails(current,light)
+        if(current!=null) EnvironmentCurrentDetails(current)
     }
 }
 
 private data class WeatherReading(val label:String,val value:String,val unit:String)
 
-@Composable private fun EnvironmentCurrentDetails(hour:WeatherHour,muted:Color) {
+@Composable private fun EnvironmentCurrentDetails(hour:WeatherHour) {
     val readings=remember(hour) {
         listOfNotNull(
             hour.apparentTemperatureC?.let { WeatherReading("体感",decimal(it,0),"°C") },
@@ -193,20 +194,20 @@ private data class WeatherReading(val label:String,val value:String,val unit:Str
     }
     if(readings.isEmpty()) return
     var expanded by rememberSaveable {mutableStateOf(false)}
-    HorizontalDivider(color=Color.White.copy(alpha=.13f))
+    HorizontalDivider(color=rc.line)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val columns=if(maxWidth/LocalDensity.current.fontScale<300.dp) 2 else 3
         Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
             val visible=if(expanded) readings else readings.take(columns)
             visible.chunked(columns).forEach {row ->
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    row.forEach { EnvironmentMetric(it.label,it.value,it.unit,Modifier.weight(1f),Color.White,muted,19) }
+                    row.forEach { EnvironmentMetric(it.label,it.value,it.unit,Modifier.weight(1f),size=19) }
                     repeat(columns-row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
             if(readings.size>columns) TextButton(onClick={expanded=!expanded},contentPadding=PaddingValues(horizontal=4.dp)) {
-                Text(if(expanded) "收起详情" else "更多天气",color=muted,fontSize=13.sp)
-                RoadSymbol(if(expanded) RoadIcon.ChevronUp else RoadIcon.ChevronDown,muted,Modifier.size(16.dp))
+                Text(if(expanded) "收起详情" else "更多天气",color=rc.green,fontSize=13.sp)
+                RoadSymbol(if(expanded) RoadIcon.ChevronUp else RoadIcon.ChevronDown,rc.green,Modifier.size(16.dp))
             }
         }
     }
@@ -220,8 +221,8 @@ private data class WeatherReading(val label:String,val value:String,val unit:Str
             EnvironmentMetric(altitudeLabel,decimal(live.altitudeM,0),"m",Modifier.weight(1f))
             EnvironmentMetric("实测气压",decimal(live.pressureHpa,1),"hPa",Modifier.weight(1f))
         }
-        Text("高度来源：${live.altitudeSource}。"+(if(live.hasBarometer) "气压来自手机气压计。" else "这台手机没有可用的气压计。"),
-            color=rc.muted,fontSize=12.sp,lineHeight=19.sp)
+        if(live.altitudeM!=null) Label(live.altitudeSource)
+        if(!live.hasBarometer) Label("手机无气压计")
         if(live.altitudeM==null) Text(live.gpsStatus,color=rc.muted,fontSize=12.sp)
     }
 }
@@ -245,16 +246,16 @@ private data class WeatherReading(val label:String,val value:String,val unit:Str
                 EnvironmentMetric(threeSecondPowerEstimateLabel,decimal(live.estimate3,0),"W",Modifier.weight(1f))
                 EnvironmentMetric(thirtySecondPowerEstimateLabel,decimal(live.estimate30,0),"W",Modifier.weight(1f))
             }
-            Label(if(live.estimate3==null)live.estimateNote(3)
-                else if(live.personalFactor)"已采用本机实骑校准参数" else "使用通用骑行模型")
+            if(live.estimate3==null) Label(live.estimateNote(3))
+            else if(live.personalFactor) Label("已校准")
         }
         HorizontalDivider(color=rc.line)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             EnvironmentWindArrow(live.weather?.takeIf {live.weatherApplicable}?.current?.windFromDegrees,rc.green,Modifier.size(34.dp))
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                Text(if(headwind==null) TrainingMetric.HEADWIND.label else if(abs(headwind)<.05) "沿骑行方向的风速接近零" else if(headwind>0) "当前迎风" else "当前顺风",
+                Text(if(headwind==null) TrainingMetric.HEADWIND.label else if(abs(headwind)<.05) "迎风分量接近零" else if(headwind>0) "当前迎风" else "当前顺风",
                     color=rc.ink,fontSize=14.sp,fontWeight=FontWeight.Medium)
-                Text(if(headwind==null) "需要有效速度、行进方向与天气" else "根据附近风况和骑行方向估算",color=rc.muted,fontSize=11.sp)
+                if(headwind==null) Label("等待速度、航向和天气数据")
             }
             Text(if(headwind==null) "—" else "${decimal(abs(headwind))} m/s",color=rc.ink,fontSize=16.sp,
                 fontWeight=FontWeight.SemiBold,style=TextStyle(fontFeatureSettings="tnum"))
@@ -263,13 +264,9 @@ private data class WeatherReading(val label:String,val value:String,val unit:Str
             color=rc.muted,fontSize=12.sp,lineHeight=19.sp)
         else if(live.estimatedPowerW==null) Text("阻力功率估算 · "+live.resistanceNote,
             color=rc.muted,fontSize=12.sp,lineHeight=19.sp)
-        if(profile!=null) Text("已用参数：骑手 ${decimal(profile.riderMassKg)} kg · 车辆 ${decimal(profile.bikeMassKg)} kg · CdA ${decimal(profile.cdaM2,2)} m²",
-            color=rc.muted,fontSize=11.sp,lineHeight=18.sp)
-        if(riding) Text("修改后的参数从下次骑行起生效。",color=rc.muted,fontSize=11.sp,lineHeight=18.sp)
-        if(live.estimatedPowerW!=null && live.estimatedWithStandardDensity)
-            Text("温压数据不足，空气密度按标准值 1.225 kg/m³ 估算。",color=rc.muted,fontSize=11.sp,lineHeight=18.sp)
-        Text("阻力功率结合附近风况估算。骑行功率估算还考虑加减速，缺少可用风况时按静风计算。",
-            color=rc.muted,fontSize=12.sp,lineHeight=19.sp)
+        if(riding && profile!=null) Label("修改参数后下次骑行生效")
+        if(live.estimatedPowerW!=null && live.estimatedWithStandardDensity) Label("温压数据不足，按标准空气密度估算")
+        if(live.estimate3!=null && headwind==null) Label("缺少风况，按静风估算")
     }
 }
 

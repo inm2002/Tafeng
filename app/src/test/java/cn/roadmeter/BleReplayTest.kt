@@ -248,6 +248,74 @@ class BleReplayTest {
         assertFalse("readBattery" in second.commands)
     }
 
+    @Test fun restoringASavedDeviceRequestDoesNotScanOrWakeTheOtherSensor() {
+        for (reconnect in listOf(false, true)) {
+            val radio = VirtualRadio()
+            radio.saved["hr"] = BleDevice("COROS", heartMac, "hr")
+            radio.saved["power"] = BleDevice("4iiii", powerMac, "power")
+            val client = Ble(radio) {}
+            val nav = PairNavigation()
+            nav.openDevice("hr")
+            nav.request(PairAction.Test(heartMac, reconnect), showPhone = true)
+            val restored = PairNavigation.restore(nav.saved())
+            for (ready in listOf(false, true, true)) {
+                restored.takeIfReady(ready)?.executeOn(client, restored.role)
+            }
+            assertEquals(listOf(heartMac), radio.attempts.map { it.address })
+            assertNull(radio.onAd)
+            assertFalse(client.scanning)
+        }
+    }
+
+    @Test fun reconnectIsOfferedOnlyWhenASavedLinkCanActuallyStart() {
+        assertFalse(ble.hasReconnectableDevice)
+        platform.saved["hr"]=BleDevice("COROS",heartMac,"hr")
+        val changes=mutableListOf<Boolean>()
+        lateinit var client:Ble
+        client=Ble(platform) { changes+=client.hasReconnectableDevice }
+        assertTrue(client.hasReconnectableDevice)
+        val lease=client.prepareScoped()
+        val heart=platform.last("hr")
+        assertFalse(changes.last())
+        heart.events.connected()
+        heart.events.services(true)
+        heart.events.subscribed(true)
+        heart.events.notification(bytes(4,145)) // Worn incorrectly, but the link is up.
+        assertNull(client.hr)
+        assertEquals("已连接，等待有效心率",client.hrStatus)
+        heart.events.notification(bytes(6,145))
+        platform.advance(8_001)
+        assertEquals("数据中断",client.hrStatus)
+        assertTrue(changes.none {it})
+        heart.events.disconnected()
+        assertTrue(changes.last())
+        lease.retry()
+        assertFalse(changes.last())
+        assertEquals(2,platform.attempts.size)
+        lease.cancel()
+        assertTrue(changes.last())
+        client.forget("hr")
+        assertFalse(changes.last())
+    }
+
+    @Test fun permissionAndRadioFailuresLeaveAnActionAfterTheUserFixesThem() {
+        platform.saved["power"]=BleDevice("4iiii",powerMac,"power")
+        val client=Ble(platform) {}
+        platform.denial["power"]=BleIssue("需要附近设备权限",false)
+        client.prepare()
+        assertTrue(client.hasReconnectableDevice)
+        platform.denial["power"]=BleIssue("蓝牙已关闭")
+        client.prepare()
+        assertTrue(client.hasReconnectableDevice)
+        platform.advance(60_000)
+        assertTrue(client.hasReconnectableDevice)
+        platform.denial.clear()
+        client.prepare()
+        assertFalse(client.hasReconnectableDevice)
+        platform.last("power").ready()
+        assertFalse(client.hasReconnectableDevice)
+    }
+
     @Test fun preparationCancellationReleasesOnlyNewLinksAndKeepsSavedDevices() {
         platform.saved["power"]=BleDevice("4iiii",powerMac,"power")
         platform.saved["hr"]=BleDevice("COROS",heartMac,"hr")
@@ -600,7 +668,13 @@ class BleReplayTest {
         assertEquals(1,platform.attempts.count {it.profile.role=="hr"})
         assertEquals(145,ble.hr)
         assertFalse(heart.commands.contains("close"))
+        assertTrue(ble.hasReconnectableDevice)
+        ble.prepareSensor("hr")
+        assertEquals(3,platform.attempts.count {it.profile.role=="power"})
+        assertEquals(1,platform.attempts.count {it.profile.role=="hr"})
+        assertTrue(ble.hasReconnectableDevice)
         ble.prepare() // User retries only the unavailable role; the good GATT link is kept.
+        assertFalse(ble.hasReconnectableDevice)
         assertEquals(1,platform.attempts.count {it.profile.role=="hr"})
     }
 }

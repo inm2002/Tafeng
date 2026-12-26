@@ -39,7 +39,8 @@ internal data class OfflineMapPack(
     val id: String, val name: String, val attribution: String,
     val minZoom: Int, val maxZoom: Int,
     val west: Double, val south: Double, val east: Double, val north: Double,
-    val bytes: Long, val xyz: Boolean, val mapsforge: Boolean = false
+    val bytes: Long, val xyz: Boolean, val mapsforge: Boolean = false,
+    val landmarkRevision: Long = 0L
 ) : java.io.Serializable {
     fun contains(lat: Double, lon: Double): Boolean {
         if (!lon.isFinite() || lat !in south..north) return false
@@ -91,13 +92,16 @@ internal enum class MapClarity(val label:String) {
     }
 }
 private data class ReaderKey(val id:String,val dark:Boolean,val pixels:Int)
-internal data class OfflineMapTile(val mime: String, val bytes: ByteArray)
+internal data class OfflineMapTile(
+    val mime: String, val bytes: ByteArray, val landmarks: List<MapLandmark>? = null
+)
 internal interface OfflineTileReader : Closeable {
     fun tile(z: Int, x: Int, y: Int): OfflineMapTile?
 }
 internal data class MapImportState(val running: Boolean = false, val read: Long = 0, val total: Long? = null,
     val result: String = "", val revision: Long = 0, val phase: String = "", val readyId: String? = null,
-    val retryRegion:MapRegion?=null, val usedMirror:Boolean=false, val retryInstall:Boolean=false)
+    val retryRegion:MapRegion?=null, val usedMirror:Boolean=false, val retryInstall:Boolean=false,
+    val importTicket:String?=null, val cancelled:Boolean=false)
 
 private val onlineMaps = setOf("vector", "street", "cycle")
 private val packSource = Regex("pack-[0-9a-f]{64}")
@@ -194,9 +198,10 @@ internal class OfflineMaps private constructor(private val app: Context) {
         }
         private fun readInfo(dir: File): OfflineMapPack {
             val j = JSONObject(File(dir, "info.json").readText())
+            val poi = File(dir, MapsforgePoi.FILE_NAME)
             return OfflineMapPack(dir.name, j.getString("name"), j.getString("credit"), j.getInt("min"), j.getInt("max"),
-                j.getDouble("west"), j.getDouble("south"), j.getDouble("east"), j.getDouble("north"), j.getLong("size"),
-                j.getBoolean("xyz"), j.optBoolean("mapsforge", false))
+                j.getDouble("west"), j.getDouble("south"), j.getDouble("east"), j.getDouble("north"), j.getLong("size") + poi.length(),
+                j.getBoolean("xyz"), j.optBoolean("mapsforge", false), poi.lastModified())
         }
         @Volatile private var instance: OfflineMaps? = null
         fun get(context: Context): OfflineMaps = instance ?: synchronized(this) {
@@ -430,8 +435,15 @@ internal class OfflineMaps private constructor(private val app: Context) {
         return installed.firstOrNull { it.id == id }
     }
 
-    fun beginImport(uri: Uri) { startOperation(uri, null) }
-    fun beginDownload(region: MapRegion, mirror: Boolean) { startOperation(null, region, mirror) }
+    // A picker can outlive the screen that opened it. Check admission again when the URI arrives.
+    fun beginImport(uri: Uri, ticket:String):Boolean = startOperation(uri,null,importTicket=ticket)!=null
+    fun beginDownload(region: MapRegion, mirror: Boolean):Boolean = startOperation(null, region, mirror)!=null
+
+    @Synchronized fun retryLandmarks(region: MapRegion, id: String): Boolean {
+        val last = status.value
+        if (last.retryRegion != region || last.readyId != id || downloads.pendingRegion != null) return false
+        return startOperation(null, region, landmarkOwner=id) != null
+    }
 
     /** An itinerary owns only the operation it started; an unrelated retained file stays available. */
     @Synchronized fun startRouteDownload(region: MapRegion, mirror:Boolean): Deferred<MapImportState> {
@@ -455,12 +467,13 @@ internal class OfflineMaps private constructor(private val app: Context) {
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    @Synchronized private fun startOperation(uri: Uri?, region: MapRegion?, mirror: Boolean = false): Deferred<MapImportState>? {
+    @Synchronized private fun startOperation(uri: Uri?, region: MapRegion?, mirror: Boolean = false,
+        importTicket:String?=null, landmarkOwner: String?=null): Deferred<MapImportState>? {
         if (job?.isCompleted == false) return null
         val revision = status.value.revision
         fun report(n: Long, total: Long?, stage: String) {
             status.value = MapImportState(true, n, total, revision = revision,
-                phase = listOfNotNull(stage, region?.name).joinToString(" · "))
+                phase = listOfNotNull(stage, region?.name).joinToString(" · "),importTicket=importTicket)
         }
         report(0, null, if (region == null) "正在导入" else "准备下载")
         // Even an immediate cancel must enter the cleanup below. All file and download work runs on IO.
@@ -472,31 +485,52 @@ internal class OfflineMaps private constructor(private val app: Context) {
             var failure:Exception?=null
             val message = try {
                 currentCoroutineContext().ensureActive()
-                val downloaded = if (region != null) {
-                    if (!ownsDownload) {
-                        // A killed process can leave its partial install copy using the space needed for this download.
-                        importLock.withLock { cleanImportStages() }
-                        downloads.enqueue(region, mirror)
-                        ownsDownload=true
-                    }
-                    downloads.awaitFile(::report).also { completeFile=true }
-                } else null
                 val previous=region?.let { settings.getString("downloadedMap.${it.slug}",null) }
-                val pack = importPack(downloaded?.uri ?: requireNotNull(uri), region, downloaded?.bytes) { n, total ->
-                    report(n, total, "正在安装地图")
+                val owner=landmarkOwner ?: if (ownsDownload) downloads.poiOwner else null
+                val pack = if (owner != null) {
+                    // The .map is already usable. Never bring back a region removed during a transfer.
+                    if (previous != owner) throw UnavailableMapDownload("地区地图已移除")
+                    packs().firstOrNull { it.id == owner && it.mapsforge }
+                        ?: throw UnavailableMapDownload("地区地图已移除")
+                } else {
+                    val downloaded = if (region != null) {
+                        if (!ownsDownload) {
+                            // A killed process can leave its partial install copy using the space needed for this download.
+                            importLock.withLock { cleanImportStages() }
+                            downloads.enqueue(region, mirror)
+                            ownsDownload=true
+                        }
+                        downloads.awaitFile(::report).also { completeFile=true }
+                    } else null
+                    importPack(downloaded?.uri ?: requireNotNull(uri), region, downloaded?.bytes) { n, total ->
+                        report(n, total, "正在安装地图")
+                    }
                 }
                 readyId = pack.id
+                if (region != null && region.poiBytes > 0L) {
+                    currentCoroutineContext().ensureActive()
+                    ownsDownload=true
+                    val part = downloads.fetchLandmarks(region, mirror, pack, ::report)
+                    report(0, null, "正在安装地名")
+                    importLock.withLock {
+                        cleanImportStages()
+                        stageLandmarks(root, part.bytes, { app.contentResolver.openInputStream(part.uri) },
+                            { MapsforgePoi.validate(it, pack) }, { publishLandmarks(region, pack, it) })
+                    }
+                }
                 when {
-                    previous==pack.id -> "与已安装的${pack.name}地图相同"
+                    previous==pack.id && region.poiBytes == 0L -> "与已安装的${pack.name}地图相同"
                     previous!=null -> "已更新 · " + pack.name
                     else -> "已就绪 · " + pack.name
                 }
             } catch (e:Exception) {
                 failure=e
-                when(e) {
-                    is CancellationException -> { cancelled=true;"已取消" }
-                    is IOException -> e.localizedMessage ?: "无法读取文件，请检查可用空间后重试。"
-                    is SecurityException -> "文件访问权限已失效，请重新选择文件。"
+                cancelled=e is CancellationException
+                when {
+                    readyId!=null -> "${region?.name.orEmpty()}地图可用，地名未更新"
+                    cancelled -> "已取消"
+                    e is IOException -> e.localizedMessage ?: "无法读取文件，请检查可用空间后重试。"
+                    e is SecurityException -> "文件访问权限已失效，请重新选择文件。"
                     else -> "无法打开地图，请检查下载服务或重新选择完整的地图文件。"
                 }
             } finally {
@@ -506,14 +540,26 @@ internal class OfflineMaps private constructor(private val app: Context) {
                 }
             }
             val retained=downloads.pendingRegion
-            val retry=retained ?: region.takeIf { readyId==null && !cancelled }
+            val retry=retained ?: region.takeIf { failure!=null && !cancelled }
             MapImportState(result=message,revision=revision+1,readyId=readyId,
                 retryRegion=retry,usedMirror=if(retained!=null) downloads.pendingMirror else mirror,
-                retryInstall=retained!=null && downloads.cachedForInstall).also { status.value=it }
+                retryInstall=retained!=null && downloads.cachedForInstall,importTicket=importTicket,
+                cancelled=cancelled).also { status.value=it }
         }.also { job=it }
     }
 
     @Synchronized fun cancelImport() { job?.cancel() }
+
+    @Synchronized private fun publishLandmarks(region: MapRegion, pack: OfflineMapPack, file: File) {
+        if (settings.getString("downloadedMap.${region.slug}", null) != pack.id)
+            throw IOException("地区地图已更换")
+        synchronized(tileLock) {
+            val target = File(File(root, pack.id), MapsforgePoi.FILE_NAME)
+            closeReaders(pack.id)
+            if (!file.renameTo(target)) throw IOException("无法保存地名")
+        }
+        synchronized(mapChoiceLock) { inventoryChanges.value += 1 }
+    }
 
     private fun cleanImportStages() {
         root.listFiles().orEmpty().filter { it.name.startsWith(".import-") }.forEach { it.deleteRecursively() }
@@ -534,8 +580,10 @@ internal class OfflineMaps private constructor(private val app: Context) {
                 var total = downloadedBytes
                 resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
                     if (it.moveToFirst()) {
-                        fallbackName = it.getString(0)?.substringBeforeLast('.')?.take(120) ?: fallbackName
-                        if(total==null) total = it.getLong(1).takeIf { n -> n > 0L }
+                        val nameColumn=it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeColumn=it.getColumnIndex(OpenableColumns.SIZE)
+                        if(nameColumn>=0) fallbackName = it.getString(nameColumn)?.substringBeforeLast('.')?.take(120) ?: fallbackName
+                        if(total==null && sizeColumn>=0 && !it.isNull(sizeColumn)) total = it.getLong(sizeColumn).takeIf { n -> n > 0L }
                     }
                 }
                 val reserve = mapSpaceReserve
@@ -585,16 +633,30 @@ internal class OfflineMaps private constructor(private val app: Context) {
     /** The complete content-addressed file exists before the province and its priority switch together.
      * Old copies scheduled by that same commit can be safely reclaimed after process death. */
     @Synchronized private fun publishMap(stage: File, target: File, pack: OfflineMapPack, region: MapRegion?): OfflineMapPack {
+        var retired: String? = null
         val installed=publishMapDirectory(stage,target) { existed ->
             val result=if(existed) readInfo(target) else pack
-            recordInstalledMap(result.id,target,region,existed)
+            retired=recordInstalledMap(result.id,target,region,existed)
             result
+        }
+        // Only a successfully retired, unshared map can donate its index. Rename on the
+        // same private volume, after commit, so a failed map update never touches the old file.
+        retired?.takeIf(idPattern::matches)?.let { old ->
+            val from = File(File(root, old), MapsforgePoi.FILE_NAME)
+            val to = File(target, MapsforgePoi.FILE_NAME)
+            if (!to.exists() && from.isFile && MapsforgePoi.validate(from, installed)) {
+                synchronized(tileLock) {
+                    closeReaders(old)
+                    closeReaders(installed.id)
+                    from.renameTo(to)
+                }
+            }
         }
         cleanupReplacedCopies()
         return installed
     }
 
-    private fun recordInstalledMap(id:String, target:File, region:MapRegion?, existed:Boolean) {
+    private fun recordInstalledMap(id:String, target:File, region:MapRegion?, existed:Boolean): String? =
         synchronized(mapChoiceLock) {
             val key=region?.let { "downloadedMap.${it.slug}" }
             val previous=key?.let { settings.getString(it,null) }
@@ -623,8 +685,8 @@ internal class OfflineMaps private constructor(private val app: Context) {
                 throw IOException("未能保存安装状态，请释放空间后重试。")
             }
             installedIds=(installedIds-newRetired)+id
+            retire
         }
-    }
 
     private fun cleanupReplacedCopies() {
         val retired=settings.getStringSet(obsoleteCopies,emptySet()).orEmpty()
@@ -633,10 +695,14 @@ internal class OfflineMaps private constructor(private val app: Context) {
         if(remaining!=retired) settings.edit().putStringSet(obsoleteCopies,remaining).apply()
     }
 
+    private fun closeReaders(id: String) {
+        handles.keys.filter {it.id==id}.forEach {handles.remove(it)?.second?.close()}
+    }
+
     private fun discardFiles(id: String): Boolean {
         val dir=File(root,id)
         synchronized(tileLock) {
-            handles.keys.filter {it.id==id}.forEach {handles.remove(it)?.second?.close()}
+            closeReaders(id)
             if(!dir.exists()) return true
             // Hide it from the catalogue before deleting its files.
             val discarded=File(root,".removed-"+UUID.randomUUID())
@@ -649,14 +715,15 @@ internal class OfflineMaps private constructor(private val app: Context) {
     @Synchronized fun remove(id: String): Boolean {
         if (!idPattern.matches(id)) return false
         if(!discardFiles(id)) return false
+        if (status.value.readyId == id) status.value=MapImportState(revision=status.value.revision+1)
         synchronized(mapChoiceLock) {
             installedIds=installedIds-id
             updateMapSources(settings) { it.removed(id) }
             val edit=settings.edit().remove("importedMap.$id")
             mapRegions.map { "downloadedMap.${it.slug}" }.filter { settings.getString(it,null)==id }.forEach(edit::remove)
-            edit.apply()
+            // Removal runs on IO. Persist the ownership change before the caller can exit.
+            return edit.commit()
         }
-        return true
     }
 
     private fun inspect(file: File, id: String, fallbackName: String): OfflineMapPack {

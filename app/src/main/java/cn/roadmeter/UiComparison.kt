@@ -1,6 +1,5 @@
 package cn.roadmeter
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,9 +37,9 @@ internal fun comparisonReadout(metrics:List<TrainingMetric>,sample:Sample?):List
     }
 
 /** Shared elapsed-time cursor. Units stay explicit; normalized visual ranges are never called absolute values. */
-@OptIn(ExperimentalLayoutApi::class,ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun ComparisonCanvas(data:TrainingReview,samples:List<Sample>,start:Long,end:Long,
-    cache:ReportTraceCache,selectedNames:List<String>,selectMetrics:(List<String>)->Unit,onRange:((Long,Long)->Unit)?=null) {
+    cache:ReportTraceCache,selectedNames:List<String>,selectMetrics:(List<String>)->Unit) {
     val selected=remember(selectedNames,data.metrics) {selectedNames.distinct().mapNotNull {n->data.metrics.find {it.name==n}}.take(4)}
     var cursor by remember(data.ride.id,start,end,selectedNames) {mutableStateOf<Long?>(null)}
     var sameUnits by rememberSaveable {mutableStateOf(true)}
@@ -49,9 +48,6 @@ internal fun comparisonReadout(metrics:List<TrainingMetric>,sample:Sample?):List
     val openFullscreen=LocalComparisonFullscreenOpen.current
     var highlighted by rememberSaveable(data.ride.id) {mutableStateOf(selectedNames.firstOrNull().orEmpty())}
     val emphasized=selected.find {it.name==highlighted} ?: selected.firstOrNull()
-    var choosingRange by rememberSaveable(start,end) {mutableStateOf(false)}
-    var rangeStart by rememberSaveable(start,end) {mutableFloatStateOf(start.toFloat())}
-    var rangeEnd by rememberSaveable(start,end) {mutableFloatStateOf(end.toFloat())}
     val prepared by produceState<Map<TrainingMetric,TrainingTrace>?>(null,cache,selectedNames,start to end) {
         value=withContext(Dispatchers.Default) {selected.associateWith {cache.metric(samples,it,start,end).trace}}
     }
@@ -67,10 +63,7 @@ internal fun comparisonReadout(metrics:List<TrainingMetric>,sample:Sample?):List
     val current=remember(samples,cursor) {cursor?.let {replaySampleAt(samples,it)}}
     Panel {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Section("曲线对比")
-                Label("同步查看趋势")
-            }
+            Box(Modifier.weight(1f)) { Section("曲线对比") }
             IconButton(onClick={
                 cursor=null
                 if(openFullscreen==null)expanded=true
@@ -83,6 +76,10 @@ internal fun comparisonReadout(metrics:List<TrainingMetric>,sample:Sample?):List
                 ComparisonExpandIcon(rc.ink,Modifier.size(22.dp))
             }
             TextButton(onClick={choosingMetrics=true},shape=RoadShape.control,modifier=Modifier.semantics {contentDescription="选择对比指标"}) {Text("指标")}
+        }
+        if (prepared != null && bounds.isEmpty()) {
+            Label(if (selected.isEmpty()) "请选择对比指标" else "所选指标在这段时间没有读数")
+            return@Panel
         }
         val span=(end-start).coerceAtLeast(1)
         val readings = cursor?.let { comparisonReadout(selected,current) }
@@ -103,7 +100,6 @@ internal fun comparisonReadout(metrics:List<TrainingMetric>,sample:Sample?):List
         }
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
             Caption(clockText(start),11,rc.muted)
-            Caption("按住查看读数",12,rc.muted)
             Caption(clockText(end),11,rc.muted)
         }
         selected.chunked(2).forEach {row->
@@ -128,19 +124,6 @@ internal fun comparisonReadout(metrics:List<TrainingMetric>,sample:Sample?):List
         }
         }
         Caption((if(shared)"统一刻度" else "独立刻度")+" · 样本均值",11,rc.muted)
-        if(onRange!=null && end>start) {
-            TextButton(onClick={choosingRange=!choosingRange},shape=RoadShape.control,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
-                Text(if(choosingRange) "收起区间选择" else "分析某段骑行")
-            }
-            AnimatedVisibility(choosingRange, enter = roadExpand(), exit = roadCollapse()) {
-                Column {
-                    Label(clockText(rangeStart.toLong())+" – "+clockText(rangeEnd.toLong()))
-                    RangeSlider(value=rangeStart..rangeEnd,onValueChange={rangeStart=it.start;rangeEnd=it.endInclusive},
-                        valueRange=start.toFloat()..end.toFloat(),modifier=Modifier.fillMaxWidth().semantics {contentDescription="分析时间范围"})
-                    Button(onClick={onRange(rangeStart.roundToLong(),rangeEnd.roundToLong())},shape=RoadShape.control,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {Text("打开时段分析")}
-                }
-            }
-        }
     }
     if(choosingMetrics) AlertDialog(onDismissRequest={choosingMetrics=false},shape=RoadShape.sheet,title={Text("选择对比指标")},text={
         Column(Modifier.heightIn(max=300.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {

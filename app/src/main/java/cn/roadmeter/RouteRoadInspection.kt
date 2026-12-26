@@ -15,7 +15,7 @@ private data class RoadHits(val street:BitSet=BitSet(),val overview:BitSet=BitSe
 internal data class RoadRemoval(val used:Boolean,val lost:Boolean,val uncertain:Boolean,val remaining:String,val alternatives:List<String>)
 internal data class RouteRoadInspection(val coverage:Map<String,RouteTileCoverage>,val complete:Boolean,
     val missingRegions:List<MapRegion> = emptyList(),val removal:RoadRemoval?=null,val outsideCatalog:Boolean=false,
-    val catalogUnavailable:Boolean=false,val error:String?=null) {
+    val catalogUnavailable:Boolean=false,val error:String?=null,val installedRegions:Set<MapRegion> = emptySet()) {
     val label get()=error ?: routeMapCoverageLabel(coverage.values,complete)
 }
 
@@ -166,5 +166,6 @@ internal suspend fun OfflineMaps.inspectRoads(context:Context,course:BikeCourse,
         }) {pack,tiles,z->
             withCoverageReader(pack){read->tiles.filterTo(mutableSetOf()) {(x,y)->job.ensureActive();read(z,x,y)}}
         }
-        result.copy(outsideCatalog=outsideCatalog,catalogUnavailable=catalogUnavailable)
+        result.copy(outsideCatalog=outsideCatalog,catalogUnavailable=catalogUnavailable,
+            installedRegions=installed.mapNotNull(::downloadOrigin).toSet())
     }

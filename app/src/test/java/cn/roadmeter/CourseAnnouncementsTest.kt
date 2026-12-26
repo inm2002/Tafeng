@@ -15,6 +15,15 @@ class CourseAnnouncementsTest {
     private fun next(p:CourseProgress,speed:Double=18.0,ride:Boolean=true,enabled:Boolean=true,id:String="trip")=
         speech.next(id,p,speed,ride,enabled)
 
+    @Test fun uncertainFixCannotAnnounceEntryOrTurn() {
+        val pending=cue(8.0).copy(matchPending=true)
+        assertFalse(pending.hasTurnGuidance)
+        assertNull(next(pending))
+        assertEquals("已进入路线。",next(cue(130.0)))
+        assertNull(next(pending))
+        assertEquals("右转。",next(cue(8.0)))
+    }
+
     @Test fun threeStagesSkipCrossedDistancesAndDoNotRepeatAfterJitter() {
         assertEquals("已进入路线。",next(cue(110.0)))
         assertEquals("前方100米，右转。",next(cue(98.0)))

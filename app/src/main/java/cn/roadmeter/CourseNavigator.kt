@@ -8,17 +8,39 @@ internal data class CourseProgress(
     val state:CourseState=CourseState.WAITING, val remainingM:Double?=null, val offRouteM:Double?=null,
     val nextCueName:String?=null, val nextCueM:Double?=null, val nextCueId:String?=null, val rejoinPoint:RoutePoint?=null,val cuePoint:RoutePoint?=null,
     val rejoinedUntilMs:Long=0, val confirmingRejoin:Boolean=false, val deviationFixMs:Long?=null,
-    val landmark:String?=null, val rejoinApproach:Boolean=false
+    val landmark:String?=null, val rejoinApproach:Boolean=false,
+    // ON_ROUTE is debounced. The last matched distance is not necessarily a current fix.
+    val matchPending:Boolean=false, val followingTurn:FollowingTurn?=null
 ) {
     val maneuver=CourseManeuver.parse(nextCueName)
     fun deviationNotice(guiding:Boolean, turnVisible:Boolean, now:Long):DeviationPhase? = when {
-        !guiding -> null
+        !guiding || matchPending -> null
         rejoinApproach && turnVisible -> null
         state==CourseState.OFF_ROUTE -> if(confirmingRejoin) DeviationPhase.CONFIRMING else DeviationPhase.OFF_ROUTE
         state==CourseState.ON_ROUTE && !turnVisible && now<rejoinedUntilMs -> DeviationPhase.REJOINED
         else -> null
     }
 }
+
+/** Gap is measured along the route from the first junction, never from the bike. */
+internal data class FollowingTurn(val turn:CourseTurn, val gapM:Double) {
+    val meters get() = (gapM / 5).roundToInt() * 5
+    val hint get() = "随后 $meters 米"+turn.label
+}
+
+/** Show a second maneuver only if the rider would have at most eight seconds to react. */
+internal fun CourseProgress.upcomingTurn(speedKmh:Double?):FollowingTurn? {
+    val next=followingTurn ?: return null
+    if(state!=CourseState.ON_ROUTE || matchPending || rejoinApproach || confirmingRejoin || rejoinedUntilMs!=0L ||
+        (nextCueM ?: return null) !in 0.0..100.0 || speedKmh==null || !speedKmh.isFinite())return null
+    return next.takeIf { it.gapM<=speedKmh / 3.6 * 8 + 0.5 }
+}
+
+/** Keep the last accepted position for matching, never its instructions or return notice. */
+private fun CourseProgress.withoutMatch(
+    distance:Double?=offRouteM, rejoin:RoutePoint?=null, confirming:Boolean=false, deviationTime:Long?=null
+) = CourseProgress(state, remainingM, distance, rejoinPoint=rejoin, confirmingRejoin=confirming,
+    deviationFixMs=deviationTime, matchPending=state==CourseState.ON_ROUTE)
 
 private const val earthM=6_371_000.0
 private fun arcM(chord:Double)=2*earthM*asin((chord/(2*earthM)).coerceIn(0.0,1.0))
@@ -138,19 +160,22 @@ private data class LocatedCue(val position:Double,val segment:Int,val name:Strin
     val maneuver=CourseManeuver.parse(name)
     val isDirection get()=maneuver!=null
 }
-private fun edgeList(course:BikeCourse):List<CourseEdge> {
+private fun edgeList(course:BikeCourse,from:Double=0.0,to:Double=Double.POSITIVE_INFINITY,
+                     checkActive:(()->Unit)?=null):List<CourseEdge> {
     val edges=ArrayList<CourseEdge>()
     var total=0.0
     course.segments.forEachIndexed { segment,points ->
         var previous:V3?=null
-        for(point in points) {
+        for((i,point) in points.withIndex()) {
+            if(checkActive!=null && i%256==0)checkActive()
             val current=if(point.lat in -90.0..90.0 && point.lon.isFinite())point.earthPoint() else null
             val prior=previous
             if(prior!=null && current!=null) {
                 val edge=CourseEdge(prior,current,total,segment)
                 if(edge.length>.02 && edge.length<PI*earthM-1) {
-                    edges.add(edge)
+                    if(edge.end>=from)edges.add(edge)
                     total=edge.end
+                    if(total>to)return edges
                 }
             }
             previous=current
@@ -159,12 +184,55 @@ private fun edgeList(course:BikeCourse):List<CourseEdge> {
     return edges
 }
 
+/** Read-only view of the same spherical edges and along-track distances as live navigation. */
+internal class CourseWindow(course:BikeCourse,private val from:Double,private val to:Double,checkActive:()->Unit) {
+    private val edges=edgeList(course,from,to,checkActive)
+    private val index=EdgeIndex(edges)
+
+    fun centers(spacing:Double,limit:Int):List<RoutePoint> = buildList {
+        require(spacing>0)
+        var next=from
+        for((i,edge) in edges.withIndex()) {
+            if(edge.start>=to)break
+            if(edge.segment!=edges.getOrNull(i-1)?.segment)next=max(edge.start,from)
+            val end=min(edge.end,to)
+            fun addAt(distance:Double) {
+                require(size<limit)
+                val left=sin((edge.end-distance)/earthM)
+                val right=sin((distance-edge.start)/earthM)
+                add((edge.a*left+edge.b*right).coordinates())
+            }
+            while(next<=end) { addAt(next); next+=spacing }
+            if((end==to || edge.segment!=edges.getOrNull(i+1)?.segment) && next-end<spacing/2)addAt(end)
+        }
+    }
+
+    data class Projection(val aheadM:Double,val offsetM:Double)
+
+    fun project(point:RoutePoint,radius:Double):Projection? {
+        val q=point.earthPoint()
+        val hit=index.nearest(q,from,to,within=radius) { edge,candidate ->
+            // A point behind the rider projects to the beginning of every subsequent short
+            // edge. Keep a clamped endpoint only if it is a genuine local minimum at a corner.
+            if(candidate.along<=from)return@nearest false
+            val start=candidate.along==edge.start
+            if(!start && candidate.along!=edge.end)return@nearest true
+            val i=edges.binarySearchBy(edge.start) { it.start }
+            val neighbor=edges.getOrNull(if(start)i-1 else i+1)
+            if(neighbor!=null && neighbor.segment==edge.segment)neighbor.nearest(q).along==candidate.along
+            else abs((q-candidate.position).dot(edge.delta))/edge.length < 1.0
+        } ?: return null
+        return Projection(hit.along-from,hit.distance)
+    }
+}
+
 private fun signedTurn(first:V3,second:V3,up:V3):Double =
     Math.toDegrees(atan2(up.dot(first.cross(second))/earthM,first.dot(second)))
 
-private fun buildCourseCues(course:BikeCourse,index:EdgeIndex):List<LocatedCue> {
+private inline fun <T:Any> mapCourseCues(course:BikeCourse,index:EdgeIndex,
+                                        place:(Int,CourseCue,Match)->T):List<T> {
     val earlierVisits=HashMap<RoutePoint,Double>()
-    val explicit=course.cues.mapIndexedNotNull { n,cue ->
+    return course.cues.mapIndexedNotNull { n,cue ->
         val position=cue.point.earthPoint()
         val nearest=index.nearest(position) ?: return@mapIndexedNotNull null
         if(nearest.distance>65 || cue.name.isBlank())return@mapIndexedNotNull null
@@ -172,6 +240,22 @@ private fun buildCourseCues(course:BikeCourse,index:EdgeIndex):List<LocatedCue> 
         val later=earlierVisits[cue.point]?.let { previous->index.nearest(position,from=previous+12) }
         val match=later?.takeIf { it.distance<=nearest.distance+3 } ?: nearest
         earlierVisits[cue.point]=match.along
+        place(n,cue,match)
+    }
+}
+
+/** Keep the original GPX waypoint and its visit, before navigation derives bends and combines prompts. */
+internal data class PlacedCourseCue(val cue:CourseCue,val segment:Int,val distanceM:Double)
+
+internal fun placedCourseCues(course:BikeCourse):List<PlacedCourseCue> {
+    if(course.cues.isEmpty())return emptyList()
+    return mapCourseCues(course,EdgeIndex(edgeList(course))) { _,cue,match ->
+        PlacedCourseCue(cue,match.segment,match.along)
+    }
+}
+
+private fun buildCourseCues(course:BikeCourse,index:EdgeIndex):List<LocatedCue> {
+    val explicit=mapCourseCues(course,index) { n,cue,match ->
         LocatedCue(match.along,match.segment,cue.name,"point-$n",match.position.coordinates())
     }.sortedBy { it.position }
     val result=explicit.toMutableList()
@@ -786,11 +870,60 @@ private class ParallelDeparture {
     }
 }
 
+/** The usual two-second arrival window misses a rider who continues past the destination.
+ * Require a precise approach, a crossing, then a separate fix continuing beyond the line. */
+private class CourseFinishPass(private val gate: SegmentGate) {
+    private data class Fix(val point: V3, val time: Long, val offset: Double)
+    private var approach: Fix? = null
+    private var crossing: Fix? = null
+    val hasApproach get() = approach != null
+
+    fun clear() { approach = null; crossing = null }
+
+    fun observe(point: V3, time: Long, accuracy: Double): Boolean {
+        val offset = gate.signed(point)
+        if (accuracy > 8 || gate.lateral(point) > 8 || offset !in -45.0..70.0) {
+            clear()
+            return false
+        }
+        // Always advance the last pre-line fix, including just before the destination.
+        // With two-second updates an older fix may already be four seconds behind.
+        if (offset < -.02) {
+            approach = Fix(point, time, offset)
+            crossing = null
+            return false
+        }
+        val start = approach ?: return false
+        val crossed = crossing
+        val previous = crossed ?: start
+        val elapsed = time - previous.time
+        val step = (point - previous.point).length()
+        if (elapsed !in 1..3000 || step > 4 + .020 * elapsed) {
+            clear()
+            return false
+        }
+        if (crossed == null) {
+            if (gate.crossing(start.point, point, 8.0, .85) != null) {
+                crossing = Fix(point, time, offset)
+            }
+            return false
+        }
+        return elapsed >= 500 && time - start.time >= 1500 && offset >= 10 &&
+            offset - crossed.offset >= max(4.0, step * .80)
+    }
+}
+
 internal class CourseNavigator(course:BikeCourse) {
     private val index=EdgeIndex(edgeList(course))
     private val length=index.edges.lastOrNull()?.end ?: 0.0
     private val cues=buildCourseCues(course,index)
     private val turns=cues.filter {it.maneuver!=null}
+    private val finishPass = index.edges.lastOrNull()?.let { last ->
+        // Estimate the arrival heading on this continuous leg only. A final GPS jitter
+        // or a gap between track segments must not create a virtual finish line.
+        routePointAt(length - 12, last.segment)?.let { last.b - it }
+            ?.takeIf { it.length() >= 10 }?.let { CourseFinishPass(SegmentGate(last.b, it)) }
+    }
     var progress=CourseProgress()
         private set
     private var anchor:Match?=null
@@ -828,6 +961,7 @@ internal class CourseNavigator(course:BikeCourse) {
     }
     fun resume() {
         lastInput=null
+        finishPass?.clear()
         resetApproach()
         entryPoint=null
         lastGood=null
@@ -853,6 +987,23 @@ internal class CourseNavigator(course:BikeCourse) {
         val upcoming=next(cues) ?: return null
         if(upcoming.maneuver!=null)return upcoming
         return next(turns)?.takeIf {it.position-hit.along<=100.0} ?: upcoming
+    }
+    private fun followingTurn(cue:LocatedCue,hit:Match,accuracyM:Double):FollowingTurn? {
+        if(cue.position-hit.along>100 || accuracyM>15 || hit.distance>15)return null
+        fun eligible(turn:CourseTurn?)=when(turn) {
+            null, CourseTurn.STRAIGHT, CourseTurn.ROUNDABOUT, CourseTurn.EXIT_ROUNDABOUT, CourseTurn.UTURN -> false
+            else -> true
+        }
+        if(!eligible(cue.maneuver?.turn))return null
+        // Do not skip an intervening instruction, cross a track break or pick between conflicting cues.
+        val index=turns.binarySearchBy(cue.position) { it.position }
+        if(turns.getOrNull(index)?.id!=cue.id || turns.getOrNull(index-1)?.position==cue.position)return null
+        val next=turns.getOrNull(index+1) ?: return null
+        val turn=next.maneuver?.turn ?: return null
+        if(next.segment!=cue.segment || !eligible(turn) || turns.getOrNull(index+2)?.position==next.position)return null
+        val gap=next.position-cue.position
+        if(gap !in max(15.0,accuracyM*2)..70.0)return null
+        return FollowingTurn(turn,gap)
     }
     private fun clearRejoinWindow() {
         nearPoint=null
@@ -1014,13 +1165,13 @@ internal class CourseNavigator(course:BikeCourse) {
         if(progress.state==CourseState.ARRIVED || lastInput?.let { timeMs<=it }==true)return progress
         lastInput=timeMs
         if(lat !in -90.0..90.0 || lon !in -180.0..180.0 || accuracyM !in 0.0..40.0) {
+            finishPass?.clear()
             entryPoint=null
             resetApproach()
             parallel.clear()
             farSince=null;clearRejoinWindow();finishSince=null;relocateSince=null
             progress=if(lastGood?.let { timeMs-it>5_000 }==true) CourseProgress()
-                else progress.copy(nextCueName=null,nextCueM=null,nextCueId=null,rejoinPoint=null,landmark=null,
-                    confirmingRejoin=false,deviationFixMs=null,cuePoint=null,rejoinApproach=false)
+                else progress.withoutMatch()
             return progress
         }
         if(lastGood?.let { timeMs-it>5_000 }==true) {
@@ -1055,6 +1206,20 @@ internal class CourseNavigator(course:BikeCourse) {
             }
             initial
         } else if(local!=null && local.distance<=near && local.distance<=closest.distance+min(12.0,near/2))local else closest
+        // Just past a loop's finish the first edge can be closer than the endpoint.
+        // Only continue an existing approach on the final leg. Keep the normal hit
+        // for all other navigation, including relocation if the crossing fails.
+        val finishHit = if (finishPass?.hasApproach == true && prior != null && local != null &&
+            length - prior.along <= 50 && prior.segment == index.edges.last().segment &&
+            local.along == length && abs(hit.along - prior.along) > reach) local else hit
+        if (finishArmed && !awaitingRejoin && prior != null && lastOn != null &&
+            finishHit.segment == index.edges.last().segment && length - finishHit.along <= 50 &&
+            abs(finishHit.along - prior.along) <= reach) {
+            if (finishPass?.observe(point, timeMs, accuracyM) == true) {
+                progress = CourseProgress(CourseState.ARRIVED, 0.0, finishHit.distance)
+                return progress
+            }
+        } else finishPass?.clear()
         val tracksParallel=if(accuracyM<=6 && closest.distance<far && (prior==null ||
             (local!=null && closest.segment==prior.segment && abs(local.along-closest.along)<=8 &&
                 abs(closest.along-prior.along)<=reach))) {
@@ -1077,9 +1242,8 @@ internal class CourseNavigator(course:BikeCourse) {
                 prior==null || abs(closest.along-prior.along)<=reach+120 -> closest
                 else -> null
             }
-            progress=progress.copy(offRouteM=closest.distance,nextCueName=null,nextCueM=null,nextCueId=null,landmark=null,cuePoint=null,
-                rejoinPoint=rejoin?.position?.coordinates(),confirmingRejoin=false,rejoinApproach=false,
-                deviationFixMs=timeMs.takeIf { progress.state==CourseState.OFF_ROUTE && (closest.distance>=far || tracksParallel) })
+            progress=progress.withoutMatch(distance=closest.distance,rejoin=rejoin?.position?.coordinates(),
+                deviationTime=timeMs.takeIf { progress.state==CourseState.OFF_ROUTE && (closest.distance>=far || tracksParallel) })
             return progress
         }
         farSince=null
@@ -1104,8 +1268,7 @@ internal class CourseNavigator(course:BikeCourse) {
             relocateAt=hit.along
             if(timeMs-since<3000) {
                 finishSince=null
-                progress=progress.copy(nextCueName=null,nextCueM=null,nextCueId=null,landmark=null,cuePoint=null,
-                    confirmingRejoin=progress.state==CourseState.OFF_ROUTE,deviationFixMs=null,rejoinApproach=false)
+                progress=progress.withoutMatch(rejoin=progress.rejoinPoint,confirming=progress.state==CourseState.OFF_ROUTE)
                 return progress
             }
         }
@@ -1139,7 +1302,8 @@ internal class CourseNavigator(course:BikeCourse) {
             else -> 0L
         }
         progress=CourseProgress(CourseState.ON_ROUTE,remaining,hit.distance,cue?.name,
-            cue?.let { max(0.0,it.position-hit.along) },cue?.id,cuePoint=cue?.point,rejoinedUntilMs=rejoinedUntil,landmark=cue?.landmark)
+            cue?.let { max(0.0,it.position-hit.along) },cue?.id,cuePoint=cue?.point,rejoinedUntilMs=rejoinedUntil,landmark=cue?.landmark,
+            followingTurn=cue?.let { followingTurn(it,hit,accuracyM) })
         return progress
     }
 }

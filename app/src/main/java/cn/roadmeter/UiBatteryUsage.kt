@@ -29,7 +29,7 @@ import kotlin.math.roundToLong
     Panel {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             RoadSymbol(RoadIcon.Battery,color,Modifier.size(22.dp))
-            Text("电池使用",Modifier.weight(1f),color=rc.ink,fontSize=17.sp,fontWeight=FontWeight.SemiBold)
+            Text("整机用电",Modifier.weight(1f),color=rc.ink,fontSize=17.sp,fontWeight=FontWeight.SemiBold)
             IconButton(onClick={explain=true},modifier=Modifier.size(40.dp)) {
                 RoadSymbol(RoadIcon.Info,rc.muted,Modifier.size(20.dp),"电池统计说明")
             }
@@ -39,7 +39,6 @@ import kotlin.math.roundToLong
                 Text("${summary.startPercent?.toString() ?: "—"}%  →  ${summary.endPercent?.toString() ?: "—"}%",
                     color=rc.ink,fontSize=26.sp,fontWeight=FontWeight.SemiBold,
                     style=androidx.compose.ui.text.TextStyle(fontFeatureSettings="tnum"))
-                Label(if(live)"开始时电量 · 当前电量" else "开始时电量 · 结束时电量")
             }
         }
         if(samples.size>1)BatteryTrend(samples)
@@ -56,7 +55,6 @@ import kotlin.math.roundToLong
                     Modifier.weight(1f),color=rc.ink,fontSize=13.sp)
                 if(!plugged && estimate!=null)Text("约 "+batteryHours(estimate),color=color,fontSize=15.sp,fontWeight=FontWeight.SemiBold)
             }
-            if(estimate!=null && !plugged)Label("按本段用电速度估算；亮度、温度和其他应用会影响续航。")
         }
         if(summary.pluggedMs>0 || summary.peakTemperatureC!=null) {
             HorizontalDivider(color=rc.line)
@@ -65,11 +63,10 @@ import kotlin.math.roundToLong
                 if(summary.pluggedMs>0)BatteryStat("外接电源",clockText(summary.pluggedMs/1000),Modifier.weight(1f))
             }
         }
-        Label("骑行期间整机用电 · 已观测 "+clockText(summary.observedMs/1000)+
-            if(summary.gapCount>0)" · 部分时段未记录" else "")
+        if(summary.gapCount>0) Label("部分时段未记录")
     }
     if(explain)AlertDialog(onDismissRequest={explain=false},shape=RoadShape.sheet,title={Text("关于电池使用")},
-        text={Text("这里记录整部手机的电量变化，包含屏幕、定位和其他应用的影响。平均下降仅统计有效的未充电时段，至少积累 30 分钟且电量下降 3 个百分点后才显示。\n\n外接电源、异常跳变和采集间断分开处理；电池温度与天气气温不同。续航是参考估算，不能保证可继续骑行的时长。")},
+        text={Text("这里记录整部手机的电量变化，包含屏幕、定位和其他应用的影响。平均下降仅统计有效的未充电时段，至少积累 30 分钟且电量下降 3 个百分点后才显示。\n\n外接电源、异常跳变和采集间断分开处理；电池温度与天气气温不同。已观测 ${clockText(summary.observedMs/1000)}。续航按本段用电速度估算，会受亮度、温度和其他应用影响。")},
         confirmButton={TextButton(onClick={explain=false}) {Text("知道了")}})
 }
 

@@ -20,7 +20,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -38,10 +37,6 @@ import androidx.lifecycle.findViewTreeLifecycleOwner
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
-
-private val usedColor=Color(0xFF83E9C2)
-private val skyGrid=Color(0xFF536663)
-private val skyLabel=Color(0xFFC6D4D0)
 
 @Composable
 internal fun GnssScreen(engine: Engine, revision: Int, requestPrecision: () -> Unit, onBack: () -> Unit) {
@@ -99,12 +94,12 @@ internal fun GnssContent(data: GnssDetail, requestPrecision: () -> Unit, onBack:
     val fix=data.fix.takeIf { ready }
     val state=stateLabel(data)
     SettingsFrame("卫星定位",onBack) { Page {
-        Column(Modifier.fillMaxWidth().clip(round).background(Color(0xFF172723)).padding(18.dp),
+        Column(Modifier.fillMaxWidth().clip(round).background(rc.hero).padding(18.dp),
             verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                val statusColor=if(data.freshFix && fix?.rejection==null && ready) usedColor else Color(0xFFFFAC75)
+                val statusColor=if(data.freshFix && fix?.rejection==null && ready) rc.green else rc.accent
                 Box(Modifier.size(9.dp).clip(CircleShape).background(statusColor))
-                Text(state,color=Color.White,fontSize=20.sp,fontWeight=FontWeight.Bold)
+                Text(state,color=rc.ink,fontSize=20.sp,fontWeight=FontWeight.Bold)
             }
             if(ready) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
@@ -122,9 +117,9 @@ internal fun GnssContent(data: GnssDetail, requestPrecision: () -> Unit, onBack:
                     current==null -> "等待接收器报告卫星，建议在室外开阔处寻星。"
                     current.isEmpty() -> "当前未观测到卫星，请远离遮挡后再观察。"
                     current.none { it.used || it.cn0>0 } -> "接收器已报告卫星，正在等待可测信号。可将手机移至室外开阔处。"
-                    else -> "实心点参与定位，空心点为其余报告。圆心为天顶，外圈为地平线。"
+                    else -> "● 参与定位　○ 其余卫星"
                 }
-                Text(hint,color=skyLabel,fontSize=13.sp)
+                Text(hint,color=rc.muted,fontSize=13.sp)
             } else {
                 val hint=when(data.access) {
                     GpsAccess.NO_PERMISSION -> "允许使用精确位置后，才能记录路线并读取卫星信号。"
@@ -132,7 +127,7 @@ internal fun GnssContent(data: GnssDetail, requestPrecision: () -> Unit, onBack:
                     GpsAccess.NO_PROVIDER -> "此设备没有向 Android 提供 GPS 定位服务。"
                     else -> "检查系统定位是否开启，再回到此页。"
                 }
-                Text(hint,color=skyLabel,fontSize=14.sp)
+                Text(hint,color=rc.muted,fontSize=14.sp)
             }
         }
         if(data.access==GpsAccess.NO_PERMISSION) {
@@ -159,21 +154,24 @@ internal fun GnssContent(data: GnssDetail, requestPrecision: () -> Unit, onBack:
 
 @Composable private fun SkyNumber(label: String, value: String) {
     Column {
-        Text(label,color=skyLabel,fontSize=12.sp)
-        Digits(value,23,Color.White)
+        Text(label,color=rc.muted,fontSize=12.sp)
+        Digits(value,23)
     }
 }
 
 @Composable private fun SkyPlot(satellites: List<SatelliteReading>, modifier: Modifier) {
-    val letterPaint=remember { Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    val skyLabel=rc.muted
+    val usedColor=rc.green
+    val skyGrid=skyLabel.copy(alpha=.48f)
+    val letterPaint=remember(skyLabel) { Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color=skyLabel.toArgb(); textAlign=Paint.Align.CENTER; isFakeBoldText=true
     } }
     Canvas(modifier.semantics { contentDescription="卫星方位图，北向上" }) {
         val radius=(size.minDimension/2-16.dp.toPx()).coerceAtLeast(1f)
         val c=center
         for(i in 1..3) drawCircle(skyGrid,radius*i/3,c,style=Stroke(1.dp.toPx()))
-        drawLine(skyGrid,Offset(c.x-radius,c.y),Offset(c.x+radius,c.y))
-        drawLine(skyGrid,Offset(c.x,c.y-radius),Offset(c.x,c.y+radius))
+        drawLine(skyGrid,Offset(c.x-radius,c.y),Offset(c.x+radius,c.y),strokeWidth=1.dp.toPx())
+        drawLine(skyGrid,Offset(c.x,c.y-radius),Offset(c.x,c.y+radius),strokeWidth=1.dp.toPx())
         letterPaint.textSize=10.sp.toPx()
         val step=radius+8.dp.toPx()
         val labelY=c.y-(letterPaint.ascent()+letterPaint.descent())/2

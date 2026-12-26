@@ -108,4 +108,14 @@ class PauseVisitIndexTest {
         val dense=List(420){point(2,it%3)}
         assertSame(PauseRoadMatch.Conflict,result(dense,straight))
     }
+
+    @Test fun repeatedPassesOverTheSameRoadStayUsableButOneRealDetourStillVetoes() {
+        val laps = List(120) { i ->
+            val offset = i % 5
+            passage(offset, listOf(point(15, offset + 1), point(25, offset)))
+        }
+        assertTrue(result(*laps.toTypedArray()) is PauseRoadMatch.Found)
+        val detour = passage(0, listOf(point(12,16), point(27,16)))
+        assertSame(PauseRoadMatch.Conflict, result(*(laps + listOf(detour)).toTypedArray()))
+    }
 }

@@ -2,19 +2,28 @@ package cn.roadmeter
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +31,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.UUID
 
 private fun coord(value: Double, positive: String, negative: String) =
     String.format(Locale.US, "%.2f°%s", kotlin.math.abs(value), if (value >= 0) positive else negative)
@@ -56,7 +66,7 @@ private fun coord(value: Double, positive: String, negative: String) =
 }
 
 @Composable private fun ClarityOptions(choice: MapClarity, change: (MapClarity) -> Unit) {
-    Section("矢量底图清晰度")
+    Box(Modifier.semantics { heading() }) { Section("矢量底图清晰度") }
     Choices(MapClarity.entries.map { it.label }, choice.ordinal, { change(MapClarity.entries[it]) })
     Label(when(choice) {
         MapClarity.AUTO -> "按屏幕密度绘制。"
@@ -94,32 +104,46 @@ private fun coord(value: Double, positive: String, negative: String) =
     },confirmButton={TextButton(onClick={details=false}) {Text("完成")}})
 }
 
-@Composable private fun RegionPriority(packs: List<OfflineMapPack>, selected: String?, choose: (String?) -> Unit) {
+@Composable private fun RegionPriority(packs: List<OfflineMapPack>, selectedId: String?, choose: (String?) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    val preferred = packs.firstOrNull { it.id == selected }
-    Row(Modifier.fillMaxWidth().clickable(onClickLabel="选择重叠区域使用的底图") { expanded = true }
-        .heightIn(min=50.dp), verticalAlignment=Alignment.CenterVertically,
-        horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        Text("重叠区域用哪张地图", Modifier.weight(1f), color=rc.ink, fontWeight=FontWeight.SemiBold)
-        Box(Modifier.widthIn(max = 200.dp)) {
-            Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                Text(preferred?.name ?: "按位置自动", Modifier.weight(1f, fill=false), color=rc.green,
+    val preferred = packs.firstOrNull { it.id == selectedId }
+    Box(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().clickable(role=Role.Button,onClickLabel="选择重叠区域使用的底图") { expanded = true }
+            .heightIn(min=56.dp), verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                Text("重叠区域首选地图", color=rc.ink, fontSize=16.sp, fontWeight=FontWeight.SemiBold)
+                Text(preferred?.name ?: "按位置自动", color=rc.green,
                     fontSize=14.sp, maxLines=2, overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                RoadChevron(rc.green, up=expanded)
             }
-            DropdownMenu(expanded, onDismissRequest={ expanded=false }, modifier=Modifier.heightIn(max=320.dp)) {
-                DropdownMenuItem(text={Text("按位置自动")}, trailingIcon={
-                    if(preferred==null) RoadSymbol(RoadIcon.Check,rc.green,Modifier.size(18.dp))
-                }, onClick={ expanded=false; choose(null) })
-                packs.forEach { pack ->
-                    DropdownMenuItem(text={Text(pack.name)}, trailingIcon={
-                        if(pack.id==selected) RoadSymbol(RoadIcon.Check,rc.green,Modifier.size(18.dp))
-                    }, onClick={ expanded=false; choose(pack.id) })
-                }
+            RoadChevron(rc.green, up=expanded)
+        }
+        DropdownMenu(expanded, onDismissRequest={ expanded=false }, modifier=Modifier.heightIn(max=320.dp)) {
+            DropdownMenuItem(text={Text("按位置自动")}, modifier=Modifier.semantics { selected=preferred==null }, trailingIcon={
+                if(preferred==null) RoadSymbol(RoadIcon.Check,rc.green,Modifier.size(18.dp))
+            }, onClick={ expanded=false; choose(null) })
+            packs.forEach { pack ->
+                DropdownMenuItem(text={Text(pack.name)}, modifier=Modifier.semantics { selected=pack.id==selectedId }, trailingIcon={
+                    if(pack.id==selectedId) RoadSymbol(RoadIcon.Check,rc.green,Modifier.size(18.dp))
+                }, onClick={ expanded=false; choose(pack.id) })
             }
         }
     }
-    Label("同一位置有多份地图时优先使用所选地区。超出范围后自动选择当地地图。")
+    Label("超出所选地图范围后，自动选用当地地图。")
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun OfflinePlacesHeader(add:()->Unit) {
+    FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+        Text("我的地区",Modifier.align(Alignment.CenterVertically).semantics { heading() },color=rc.ink,
+            fontSize=17.sp,fontWeight=FontWeight.SemiBold)
+        TextButton(onClick=add,contentPadding=PaddingValues(horizontal=6.dp),
+            colors=ButtonDefaults.textButtonColors(contentColor=rc.green)) {
+            RoadSymbol(RoadIcon.Plus,rc.green,Modifier.size(17.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("添加离线地图")
+        }
+    }
 }
 
 @Composable internal fun rememberRouteRoadInspection(course:BikeCourse?,refresh:Int=0):RouteRoadInspection? {
@@ -158,6 +182,20 @@ private fun coord(value: Double, positive: String, negative: String) =
     }
 }
 
+private const val busyMapMessage = "另一项地图任务正在进行，请等它完成或取消后再试。"
+
+internal fun openMapDocument(running:Boolean, launch:()->Unit):String? {
+    if(running) return busyMapMessage
+    return try { launch();null }
+    catch(e:CancellationException) { throw e }
+    catch(_:SecurityException) { "无法访问系统文件选择器，请检查手机的文件访问设置。" }
+    catch(_:RuntimeException) { "无法打开文件选择器，请确认手机已启用系统文件管理器。" }
+}
+
+/** Route preparation shares the global transfer state. Only report the file picked for this route. */
+internal fun MapImportState.routeImportResult(ticket:String?):String? =
+    result.takeIf { !running && ticket!=null && ticket==importTicket && it.isNotBlank() }
+
 @Composable internal fun OfflineMapsScreen(onBack: () -> Unit, course:BikeCourse?=null, courseId:String?=null) {
     val context=LocalContext.current.applicationContext
     val maps=remember(context){OfflineMaps.get(context)}
@@ -175,7 +213,9 @@ private fun coord(value: Double, positive: String, negative: String) =
     var query by rememberSaveable { mutableStateOf("") }
     var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
     var cityName by rememberSaveable { mutableStateOf<String?>(null) }
-    var usage by rememberSaveable { mutableStateOf(false) }
+    val mapListState=rememberLazyListState()
+    val pickerListState=key(placesOpen) { rememberLazyListState() }
+    val detailState=rememberSaveableStateHolder()
     var openedRoute by rememberSaveable { mutableStateOf<String?>(null) }
     var regionSlug by rememberSaveable { mutableStateOf<String?>(null) }
     var mirror by rememberSaveable { mutableStateOf(false) }
@@ -184,10 +224,32 @@ private fun coord(value: Double, positive: String, negative: String) =
     var remove by remember { mutableStateOf<OfflineMapPack?>(null) }
     var deleteError by remember { mutableStateOf(false) }
     var missingRegion by remember { mutableStateOf(false) }
+    var transferError by rememberSaveable { mutableStateOf<String?>(null) }
+    var routeTicket by rememberSaveable(courseId) {mutableStateOf<String?>(null)}
+    val busy:()->Unit={transferError=busyMapMessage}
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null) { placesOpen=false;maps.beginImport(uri) }
+        if(uri!=null) {
+            val ticket=UUID.randomUUID().toString()
+            if(maps.beginImport(uri,ticket)) {
+                placesOpen=false
+                if(course!=null)routeTicket=ticket
+            } else busy()
+        }
     }
-    val importMap={picker.launch(arrayOf("*/*"))}
+    val importMap:()->Unit={
+        transferError=openMapDocument(maps.importState.value.running) { picker.launch(arrayOf("*/*")) }
+    }
+    LaunchedEffect(routeTicket,state.revision,state.running) {
+        state.routeImportResult(routeTicket)?.let { result ->
+            routeTicket=null
+            if(state.readyId!=null || state.cancelled) Toast.makeText(context,result,Toast.LENGTH_SHORT).show()
+            else transferError=result
+        }
+    }
+    transferError?.let { error ->
+        AlertDialog(onDismissRequest={transferError=null},title={Text("离线地图")},text={Text(error)},
+            confirmButton={TextButton(onClick={transferError=null}) { Text("知道了") }})
+    }
     val roadData by produceState<Result<List<OfflineMapPack>>?>(null,catalogRevision,revision) {
         value=withContext(Dispatchers.IO) { try { Result.success(maps.packs()) }
             catch(e:CancellationException){throw e} catch(e:Exception){Result.failure(e)} }
@@ -206,13 +268,13 @@ private fun coord(value: Double, positive: String, negative: String) =
         }
         return
     }
-    preview?.let { pack ->
+    @Composable fun ShowPreview(pack:OfflineMapPack) {
         val back={preview=null}
         BackHandler(onBack=back)
         OfflineMapPreview(pack,course,back)
-        return
     }
     if(course!=null) {
+        preview?.let { ShowPreview(it);return }
         BackHandler(onBack=onBack)
         SettingsFrame("沿途离线地图",onBack) {
             RouteOfflinePreparation(course,courseId,roads,terrain,maps,packs,{preview=it},{terrainPreview=true},importMap,{revision++})
@@ -222,8 +284,9 @@ private fun coord(value: Double, positive: String, negative: String) =
     val geo by produceState<Result<MapRegionIndex>?>(null,revision) {
         value=withContext(Dispatchers.IO) {runCatching { MapRegionIndex.load(context) }}
     }
-    val cities by produceState<List<OfflineCity>>(emptyList(),revision) {
-        value=withContext(Dispatchers.IO){readOfflineCities(context)}
+    val needsCities=placesOpen || cityName!=null
+    val cityIndex by produceState<OfflinePlaceIndex?>(null,needsCities,revision) {
+        if(needsCities && value==null) value=withContext(Dispatchers.IO){readOfflinePlaceIndex(context)}
     }
     val elevation by produceState<Result<TerrainInventory>?>(null,terrainRevision,revision) {
         value=try { Result.success(store.inventory(library)) }
@@ -236,10 +299,14 @@ private fun coord(value: Double, positive: String, negative: String) =
             offlinePlaces(packs,inventory ?: TerrainInventory(emptyMap(),emptySet(),emptyList()),maps::downloadOrigin,index)
         }
     }
-    val overlap by produceState<List<OfflineMapPack>>(emptyList(),packs,usage) {
-        value=if(usage && packs.size>1)try {maps.overlapping(packs)}
-            catch(e:CancellationException){throw e} catch(_:Exception){emptyList()} else emptyList()
+    val overlap by key(packs) {
+        produceState<List<OfflineMapPack>>(emptyList()) {
+            if(packs.size>1) value=try {maps.overlapping(packs)}
+                catch(e:CancellationException){throw e} catch(_:Exception){emptyList()}
+        }
     }
+    // Keep the catalogue alive behind a preview, including the current city and elevation.
+    preview?.let { ShowPreview(it);return }
     openedRoute?.let { id ->
         val detail by produceState<Result<BikeCourse?>?>(null,id,revision) {
             value=withContext(Dispatchers.IO) {runCatching {library.loadForNavigation(context,id)}}
@@ -263,10 +330,13 @@ private fun coord(value: Double, positive: String, negative: String) =
     val downloadSource:(MapRegion,Boolean)->Unit={region,useMirror->mirror=useMirror;regionSlug=region.slug}
     when {
         selectedKey!=null -> {
-            val back={selectedKey=null;cityName=null;deleteError=false}
+            val back={detailState.removeState("place");selectedKey=null;cityName=null;deleteError=false}
             BackHandler(onBack=back)
-            val city=cities.firstOrNull { it.name==cityName && it.region==place?.region }
-            SettingsFrame(city?.let { "${it.region.name} · ${it.name}" } ?: place?.title ?: "地区地图",back) {
+            val city=cityIndex?.centers?.firstOrNull { it.name==cityName && it.region==place?.region }
+            val heading=city?.takeUnless { it.region.name==it.name }?.let { "${it.region.name} · ${it.name}" }
+                ?: place?.title ?: "地区地图"
+            detailState.SaveableStateProvider("place") {
+            SettingsFrame(heading,back) {
                 Page {
                     if(place!=null) {
                         Panel {
@@ -285,19 +355,19 @@ private fun coord(value: Double, positive: String, negative: String) =
                                     val edition=origin ?: namedImport
                                     InstalledMapRow(pack,origin?.let {it.name+"地区包"} ?: pack.name,
                                         (if(origin!=null)"地区下载" else "本地文件")+" · "+mapSize(pack.bytes),{preview=pack},state.running,
-                                        update=edition?.let { {regionSlug=it.slug} },remove={remove=pack},
+                                        update=edition?.let { {downloadSource(it,false)} },remove={remove=pack},
                                         updateLabel=if(origin==null)"下载地区版道路地图" else "更新地区地图")
                                 }
                                 place.region?.takeIf {region->place.packs.none { maps.downloadOrigin(it)==region || it.mapsforge && it.namesRegion(region) }}?.let { region ->
-                                    OutlinedButton(enabled=!state.running,onClick={regionSlug=region.slug}) {
-                                        Text("下载${region.name}道路地图 · 约 ${region.approximateMb} MB")
+                                    OutlinedButton(enabled=!state.running,onClick={downloadSource(region,false)}) {
+                                        Text("下载${region.name}地图 · 约 ${mapSize(region.bundleBytes)}")
                                     }
                                 }
-                                if(place.region==null && place.packs.isEmpty())TextButton(onClick=importMap){Text("从文件导入道路地图")}
+                                if(place.region==null && place.packs.isEmpty())TextButton(enabled=!state.running,onClick=importMap){Text("从文件导入道路地图")}
                             }
                             if(deleteError)Label("未能移除此地图包，请重试。",color=rc.warning)
                         }
-                        RoadTransferStatus(state,maps,downloadSource)
+                        RoadTransferStatus(state,maps,downloadSource,busy)
                         Panel {
                             if(inventory==null) {
                                 Section("地形高程")
@@ -327,63 +397,66 @@ private fun coord(value: Double, positive: String, negative: String) =
                     }
                 }
             }
+            }
         }
-        usage -> {
-            val back={usage=false}
-            BackHandler(onBack=back)
-            SettingsFrame("地图使用方式",back) {Page {
-                Panel {
-                    Toggle("优先使用离线地图",if(sources.preferOffline)
-                        "优先使用本机道路地图，超出覆盖范围时使用在线地图。"
-                    else "优先使用在线地图，网络不佳时使用本机道路地图。",
-                        sources.preferOffline,maps::setPreferOffline)
-                    if(overlap.isNotEmpty()) {
-                        HorizontalDivider(color=rc.line)
-                        RegionPriority(overlap,preferredRegion) { id ->
-                            missingRegion=!maps.preferRegion(id)
-                            if(missingRegion)revision++
-                        }
-                        if(missingRegion)Label("所选地图已移除，请重新选择。",color=rc.warning)
-                    }
-                }
-                Panel {ClarityOptions(prefs)}
-            }}
-        }
-        placesOpen -> OfflinePlacePicker(query,{query=it},cities,places.orEmpty(),importMap,{region,city->
+        placesOpen -> OfflinePlacePicker(query,{query=it},cityIndex,places.orEmpty(),state.running,importMap,{region,city->
             selectedKey=region.slug;cityName=city?.name
-        },{placesOpen=false})
+        },{placesOpen=false},pickerListState)
         else -> {
             BackHandler(onBack=onBack)
             SettingsFrame("离线地图",onBack) {
-                Page {
-                    Action("添加离线地图",{query="";placesOpen=true},Modifier.fillMaxWidth(),primary=true)
-                    RoadTransferStatus(state,maps,downloadSource)
-                    Panel {
-                        Section("我的地区")
-                        if(listOf(roadData?.isFailure,elevation?.isFailure,geo?.isFailure).any { it==true }) {
-                            Label("部分离线数据暂时无法读取。",color=rc.warning)
-                            TextButton(onClick={revision++}){Text("重新检查")}
-                        }
-                        val local=places.orEmpty()
-                        if(local.isEmpty()) {
-                            if(roadData==null || elevation==null || places==null)Label("正在读取本机地图…")
-                            else if(roadData?.isSuccess==true && elevation?.isSuccess==true && geo?.isSuccess==true)
-                                Label("尚未保存地区。添加常骑的地方后，这里会显示道路地图和高程的下载情况。")
-                        } else local.forEachIndexed { i,item ->
-                            if(i>0)HorizontalDivider(color=rc.line)
-                            PlaceRow(item,inventory){selectedKey=item.key;cityName=null}
+                val local=places.orEmpty()
+                val failed=roadData?.isFailure==true || elevation?.isFailure==true || geo?.isFailure==true
+                LazyColumn(Modifier.fillMaxSize(),state=mapListState,
+                    contentPadding=PaddingValues(horizontal=18.dp,vertical=14.dp)) {
+                    item("priority") {
+                        Toggle("优先使用离线地图",if(sources.preferOffline)
+                            "超出已下载范围时使用在线地图。"
+                        else "在线优先，网络不佳时使用离线地图。",
+                            sources.preferOffline,maps::setPreferOffline)
+                        if(overlap.isNotEmpty()) {
+                            HorizontalDivider(Modifier.padding(vertical=8.dp),color=rc.line)
+                            RegionPriority(overlap,preferredRegion) { id ->
+                                missingRegion=!maps.preferRegion(id)
+                                if(missingRegion)revision++
+                            }
+                            if(missingRegion)Label("所选地图已移除，请重新选择。",color=rc.warning)
                         }
                     }
-                    Panel {SettingLink("地图使用方式",if(sources.preferOffline)"离线优先" else "在线优先 · 弱网使用离线地图",
-                        {usage=true},RoadIcon.Settings,compact=true)}
+                    item("places") {
+                        HorizontalDivider(Modifier.padding(top=14.dp,bottom=6.dp),color=rc.line)
+                        OfflinePlacesHeader {query="";placesOpen=true}
+                        RoadTransferStatus(state,maps,downloadSource,busy)
+                    }
+                    if(failed) item("error") {
+                        Label("部分离线数据暂时无法读取。",color=rc.warning)
+                        TextButton(onClick={revision++}){Text("重新检查")}
+                    }
+                    if(local.isEmpty() && !failed) item("empty") {
+                        Label(if(roadData==null || elevation==null || places==null) "正在读取本机地图…"
+                            else "添加常骑地区后，可在这里查看道路地图和高程的下载情况。",
+                            Modifier.padding(vertical=8.dp))
+                    }
+                    itemsIndexed(local,key={_,place->"place-"+place.key}) { i,entry ->
+                        if(i>0)HorizontalDivider(color=rc.line)
+                        PlaceRow(entry,inventory){selectedKey=entry.key;cityName=null}
+                    }
+                    item("clarity") {
+                        HorizontalDivider(Modifier.padding(vertical=16.dp),color=rc.line)
+                        Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {ClarityOptions(prefs)}
+                    }
                 }
             }
         }
     }
     val region=mapRegions.firstOrNull {it.slug==regionSlug}
-    if(region!=null) RegionDownloadDialog(region,mirror,maps,maps.downloadedRegion(region,packs)!=null,
-        state.retryRegion.takeIf {state.retryInstall},state.usedMirror,{regionSlug=null}) {useMirror ->
-        mirror=useMirror;regionSlug=null;maps.beginDownload(region,useMirror)
+    if(region!=null) {
+        val retained=state.retryRegion.takeIf {state.retryInstall}
+        val source=if(region==retained)state.usedMirror else mirror
+        RegionDownloadDialog(region,source,maps,maps.downloadedRegion(region,packs)!=null,retained,{regionSlug=null}) {
+            regionSlug=null
+            if(!maps.beginDownload(region,source)) busy()
+        }
     }
     remove?.let { pack ->
         val impacts by key(pack.id,catalogRevision,revision){
@@ -455,36 +528,29 @@ internal fun routeMapCoverageLabel(values:Collection<RouteTileCoverage>?,complet
 }
 
 @Composable private fun RegionDownloadDialog(region: MapRegion, mirror: Boolean, maps: OfflineMaps, updating:Boolean,
-    retained:MapRegion?, retainedMirror:Boolean,
-    dismiss: () -> Unit, download: (Boolean) -> Unit) {
-    var pendingMirror by rememberSaveable(region.slug) { mutableStateOf(mirror) }
+    retained:MapRegion?, dismiss: () -> Unit, download: () -> Unit) {
     val disk by produceState<MapDiskSpace?>(null,maps,region.slug) {
         value=withContext(Dispatchers.IO) {
             try { maps.downloadSpace() } catch (_:java.io.IOException) { null } catch (_:RuntimeException) { null }
         }
     }
-    val reuse=region==retained && pendingMirror==retainedMirror
+    val reuse=region==retained
     val verb=when { reuse -> "安装"; updating -> "更新"; else -> "下载" }
     AlertDialog(onDismissRequest=dismiss, title={ Text("${verb}${region.name}地图") }, text={
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement=Arrangement.spacedBy(10.dp)) {
-            if(reuse) Text("将使用已下载的地图文件继续安装。")
+            if(reuse) Text(if(region.poiBytes>0) "道路地图已下载，地名还需约 ${mapSize(region.poiBytes)}。"
+                else "将使用已下载的地图文件继续安装。")
             else {
-                Text("下载约 ${region.approximateMb} MB")
+                Text("道路与地名 · 约 ${mapSize(region.bundleBytes)}")
                 Label(if(disk?.shared==false)
-                    "下载位置和应用存储各需预留约 ${mapSize(neededMapSpace(region.estimatedBytes,false))}。"
-                    else "下载和安装预计需预留 ${mapSize(neededMapSpace(region.estimatedBytes,true))}。" +
+                    "下载位置和应用存储各需预留约 ${mapSize(neededMapSpace(region.bundleBytes,false))}。"
+                    else "下载和安装预计需预留 ${mapSize(neededMapSpace(region.bundleBytes,true))}。" +
                         (disk?.let { "本机可用 ${mapSize(minOf(it.downloadFree,it.installFree))}。" } ?: ""))
                 if(retained!=null) Label("开始后将移除尚未安装的${retained.name}下载文件。")
+                if(mirror) Label("本次使用备用下载源。")
             }
             if(updating) Label("下载并验证完成后替换当前版本，期间仍可使用现有地图。")
-            HorizontalDivider(color=rc.line)
-            Row(Modifier.fillMaxWidth().clickable { pendingMirror = !pendingMirror }.heightIn(min=48.dp),
-                verticalAlignment=Alignment.CenterVertically) {
-                Text("使用备用镜像", Modifier.weight(1f))
-                RoadSwitch(pendingMirror, onCheckedChange=null)
-            }
-            Label(if (pendingMirror) "埃斯林根应用技术大学镜像" else "Mapsforge 地图下载站")
         }
-    }, confirmButton={ TextButton(onClick={ download(pendingMirror) }) { Text("开始$verb") } },
+    }, confirmButton={ TextButton(onClick=download) { Text("开始$verb") } },
         dismissButton={ TextButton(onClick=dismiss) { Text("取消") } })
 }

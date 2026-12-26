@@ -17,6 +17,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 
 internal data class SatelliteReading(
     val system: Int, val svid: Int, val cn0: Float, val azimuth: Float,
@@ -29,21 +31,68 @@ internal fun uniqueSatellites(signals: List<SatelliteReading>): List<SatelliteRe
         band.maxBy { it.cn0 }.copy(used = band.any { it.used })
     }.sortedWith(compareByDescending<SatelliteReading> { it.used }.thenByDescending { it.cn0 })
 
-internal enum class GpsAccess { READY, NO_PERMISSION, NO_PROVIDER, DISABLED, UNAVAILABLE }
+/** Only the serial worker touches the platform listener. Main invalidates stale callbacks immediately,
+ * even while a vendor GNSS service is blocking registration or removal in Binder. */
+internal class GnssStatusSubscription<T:Any>(
+    private val worker:Executor,
+    private val main:Executor,
+    private val register:(T)->Boolean,
+    private val unregister:(T)->Unit,
+    private val failed:(permissionDenied:Boolean)->Unit
+) {
+    @Volatile var current:T?=null
+        private set
+    private var installed:T?=null
 
-internal fun gnssSubscriptionStatus(enabled:Boolean, lastStatus:String?) =
-    if (enabled) lastStatus ?: "正在搜索卫星" else "手机定位已关闭"
+    fun start(callback:T) {
+        if(current!=null) return
+        current=callback
+        worker.execute {
+            if(current!==callback) return@execute
+            var denied=false
+            val ok=try { register(callback) }
+                catch(_:SecurityException) { denied=true; false }
+                catch(_:RuntimeException) { false }
+            if(ok) {
+                // A stop issued during register is already queued on this same worker.
+                installed=callback
+            } else main.execute {
+                if(current===callback) {
+                    current=null
+                    failed(denied)
+                }
+            }
+        }
+    }
+
+    fun stop() {
+        val old=current ?: return
+        current=null
+        worker.execute {
+            if(installed===old) {
+                installed=null
+                try { unregister(old) } catch(_:RuntimeException) { /* Already revoked or unavailable. */ }
+            }
+        }
+    }
+}
+
+// The satellite sky plot is independent of GPS fixes. Toggling a GNSS status
+// callback at every traffic light can stall the Android 15 GNSS service.
+internal fun needsSatelliteStatus(detailVisible:Boolean, detailedLog:Boolean, fullCapture:Boolean) =
+    detailVisible || (detailedLog && fullCapture)
 
 /** A pause starts a new odometer segment even when the receiver continues feeding the dashboard. */
 internal class RideMotionTracks<T>(meters:(T,T)->Double) {
     val recorder = GnssMotion(meters)
-    val clock = RecordFixClock()
+    val window = RecordFixWindow<RecordingFix<T>>()
+    val clock get() = window.clock
     val display = GnssMotion(meters)
     val speed = DashboardSpeed()
 
     fun resetSegment(keepReceiver:Boolean) {
-        recorder.reset()
-        clock.reset()
+        recorder.reset(keepReceiver)
+        window.reset()
         if (!keepReceiver) {
             display.reset()
             speed.reset()
@@ -54,6 +103,11 @@ internal class RideMotionTracks<T>(meters:(T,T)->Double) {
 internal data class GnssFixInfo(
     val atMs: Long, val lat: Double, val lon: Double, val accuracy: Float?,
     val verticalAccuracy: Float?, val mock: Boolean, val rejection: String?
+)
+
+internal data class RecordingFix<T>(
+    val observed: TrackFix<T>, val info: GnssFixInfo, val receivedMs: Long,
+    val pressure: Float?, val pressureTime: Long
 )
 
 internal data class GnssDetail(
@@ -124,11 +178,13 @@ internal class RideHeightContinuity(val terrain:Terrain=Terrain()) {
 
 internal class RideLocation(
     private val app: Context,
-    private val isRecording: ()->Boolean,
+    private val rideState: ()->String,
     private val onFix: ()->Unit,
     private val onDisplaySpeed: ()->Unit,
+    private val onGpsEnabled: ()->Unit,
     private val onDistance: (meters: Double, ascent: Double, gap: Boolean)->Unit
 ): LocationListener, SensorEventListener {
+    private fun isRecording()=rideState()=="recording"
     private val locations=app.getSystemService(LocationManager::class.java)
     private val sensors=app.getSystemService(SensorManager::class.java)
     private val diagnosticLog=Diagnostics.get(app)
@@ -161,23 +217,38 @@ internal class RideLocation(
     private var position: Location?=null
     private var measuredSpeed: Double?=null
     private var measuredAltitude: Double?=null
-    private var attached=false
-    private var gpsAccess=GpsAccess.UNAVAILABLE
+    private var attachedIntervalMs:Long?=null
+    private val attached get()=attachedIntervalMs!=null
+    private var signal: GpsSignal=GpsSignal.Waiting
+    private val gpsAccess get()=signal.access
     private var detailVisible=false
-    private var skyCallback: GnssStatus.Callback?=null
     private var skyReadings: List<SatelliteReading>?=null
     private var skyAtMs: Long?=null
     private var firstFixMs: Int?=null
     private var detailFix: GnssFixInfo?=null
     private var skySupported=true
+    @SuppressLint("MissingPermission")
+    private val sky=GnssStatusSubscription<GnssStatus.Callback>(
+        Executors.newSingleThreadExecutor { Thread(it,"Ride-gnss-status") },
+        Executor { handler.post(it) },
+        register={ locations.registerGnssStatusCallback(it,handler) },
+        unregister={ locations.unregisterGnssStatusCallback(it) },
+        failed={ denied ->
+            clearSky()
+            skySupported=false
+            if(denied && app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED) {
+                signal=GpsSignal.PermissionRevoked
+            }
+        }
+    )
     private var pressureAttached=false
     private var capturePolicy:LocationCapturePolicy?=null
     private var captureRequested=false
     private var requestedFull=false
     private var announcedGap=false
-    private var message="等待定位"
     private var source="无海拔数据"
-    private fun fresh()=lastFixTime>0 && SystemClock.elapsedRealtime()-lastFixTime <= (capturePolicy?.freshnessMs ?: 5000L)
+    private fun fresh()=gpsAccess==GpsAccess.READY && lastFixTime>0 &&
+        SystemClock.elapsedRealtime()-lastFixTime <= (capturePolicy?.freshnessMs ?: 5000L)
     internal var fixReceivedMs=0L
         private set
     internal val fixAtMs get()=lastFixTime
@@ -214,15 +285,19 @@ internal class RideLocation(
         terrain.grade==null->"height_baseline"
         else->null
     }
-    val status get()=if(lastFixTime>0 && !fresh()) "定位信号中断" else message
+    val status get()=if(gpsAccess==GpsAccess.READY && lastFixTime>0 && !fresh()) GpsSignal.Interrupted else signal
 
     fun diagnostics() = GnssDetail(gpsAccess, SystemClock.elapsedRealtime(), detailFix,
         skyReadings, skyAtMs, firstFixMs, skySupported)
 
     fun showSatelliteDetail(visible: Boolean) {
+        if(detailVisible==visible)return
         detailVisible=visible
         if(captureRequested)start(requestedFull)
-        if(visible || isRecording()) registerSky() else removeSky()
+    }
+
+    fun onDiagnosticsChanged() {
+        if(captureRequested)updateSky()
     }
 
     private fun clearSky() {
@@ -231,19 +306,21 @@ internal class RideLocation(
         firstFixMs=null
     }
 
-    @SuppressLint("MissingPermission")
-    private fun registerSky() {
-        if((!detailVisible && !isRecording()) || !attached || gpsAccess!=GpsAccess.READY || skyCallback!=null) return
+    private fun updateSky() {
+        if(!captureRequested || !attached || gpsAccess!=GpsAccess.READY) return removeSky()
+        if(!needsSatelliteStatus(detailVisible,diagnosticLog.enabled,requestedFull)) return removeSky()
+        if(sky.current!=null) return
+        skySupported=true
         val callback=object : GnssStatus.Callback() {
-            override fun onStarted() { if(skyCallback===this) clearSky() }
-            override fun onStopped() { if(skyCallback===this) clearSky() }
+            override fun onStarted() { if(sky.current===this) clearSky() }
+            override fun onStopped() { if(sky.current===this) clearSky() }
             override fun onFirstFix(ttffMillis: Int) {
-                if(skyCallback!==this)return
+                if(sky.current!==this)return
                 firstFixMs=ttffMillis.takeIf { it>=0 }
                 diagnosticLog.event("location","first_fix",mapOf("ttffMs" to ttffMillis))
             }
             override fun onSatelliteStatusChanged(status: GnssStatus) {
-                if(skyCallback!==this) return
+                if(sky.current!==this) return
                 val signals=List(status.satelliteCount) { index ->
                     SatelliteReading(status.getConstellationType(index), status.getSvid(index),
                         status.getCn0DbHz(index), status.getAzimuthDegrees(index),
@@ -263,23 +340,11 @@ internal class RideLocation(
                 }
             }
         }
-        skyCallback=callback
-        skySupported=try {
-            locations.registerGnssStatusCallback(callback, Handler(Looper.getMainLooper()))
-        } catch(_: SecurityException) {
-            gpsAccess=GpsAccess.NO_PERMISSION
-            false
-        } catch(_: RuntimeException) {
-            // A vendor GNSS status service can be unavailable while ordinary GPS fixes still arrive.
-            false
-        }
-        if(!skySupported) skyCallback=null
+        sky.start(callback)
     }
 
     private fun removeSky() {
-        val old=skyCallback
-        skyCallback=null
-        if(old!=null) runCatching { locations.unregisterGnssStatusCallback(old) }
+        sky.stop()
         clearSky()
         skySupported=true
     }
@@ -295,7 +360,7 @@ internal class RideLocation(
             displayPoint=null; eastM=0.0; northM=0.0
             lastInputMs=0L; speedReceivedMs=0L; previousCallbackMs=null
             lastFixTime=0L; fixReceivedMs=0L; detailFix=null
-            if(gpsAccess==GpsAccess.READY) message="正在搜索卫星"
+            if(gpsAccess==GpsAccess.READY) signal=GpsSignal.Searching
         }
         heightContinuity.clear(reason); lastHeightRejection=null
         segmentStartMs=SystemClock.elapsedRealtime()
@@ -310,14 +375,9 @@ internal class RideLocation(
     fun start(full:Boolean=true) {
         captureRequested=true
         requestedFull=full
-        val desired=locationCapturePolicy(full || detailVisible,isRecording())
-        val priorStatus=message.takeIf { attached && gpsAccess==GpsAccess.READY && lastFixTime>0L }
-        if(attached && capturePolicy?.intervalMs!=desired.intervalMs) {
-            runCatching {locations.removeUpdates(this)}
-            attached=false
-        }
+        val desired=locationCapturePolicy(full || detailVisible,rideState())
+        val priorStatus=signal.takeIf { attached }
         capturePolicy=desired
-        if(!detailVisible && !isRecording())removeSky()
         diagnosticLog.event("location","start",mapOf("permission" to (app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED),
             "hasBarometer" to hasBarometer,"alreadyAttached" to attached,"intervalMs" to desired.intervalMs,
             "pressureEnabled" to desired.pressure,"captureMode" to if(desired.pressure) "full" else "home_preview"))
@@ -331,36 +391,36 @@ internal class RideLocation(
             val sensor=sensors.getDefaultSensor(Sensor.TYPE_PRESSURE)
             if(sensor!=null) pressureAttached=sensors.registerListener(this,sensor,250000)
         }
-        if(!locations.allProviders.contains(LocationManager.GPS_PROVIDER)) {
-            gpsAccess=GpsAccess.NO_PROVIDER
-            message="手机不支持卫星定位"; return
-        }
-        if(app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED) {
-            gpsAccess=GpsAccess.NO_PERMISSION
-            message="需要精确位置权限"; return
-        }
         try {
-            gpsAccess=if(locations.isProviderEnabled(LocationManager.GPS_PROVIDER)) GpsAccess.READY else GpsAccess.DISABLED
-            if(!attached) {
-                locations.requestLocationUpdates(LocationManager.GPS_PROVIDER,desired.intervalMs,0f,this,Looper.getMainLooper())
-                attached=true
-                message=gnssSubscriptionStatus(gpsAccess==GpsAccess.READY,priorStatus)
+            if(!attached && !locations.allProviders.contains(LocationManager.GPS_PROVIDER)) {
+                signal=GpsSignal.Unsupported; return
             }
-            registerSky()
-        } catch(e:SecurityException) { gpsAccess=GpsAccess.NO_PERMISSION; message="定位权限已撤销" }
-        catch(e:IllegalArgumentException) { gpsAccess=GpsAccess.UNAVAILABLE; message="卫星定位不可用" }
+            if(app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED) {
+                signal=GpsSignal.PermissionRequired; return
+            }
+            val enabled=(attached && gpsAccess==GpsAccess.READY) || locations.isProviderEnabled(LocationManager.GPS_PROVIDER)
+            if(attachedIntervalMs!=desired.intervalMs) {
+                // Same listener + provider replaces the interval. Do not stop/restart GNSS on pause.
+                locations.requestLocationUpdates(LocationManager.GPS_PROVIDER,desired.intervalMs,0f,this,Looper.getMainLooper())
+                attachedIntervalMs=desired.intervalMs
+            }
+            signal=gnssSubscriptionStatus(enabled,priorStatus)
+        } catch(e:SecurityException) { signal=GpsSignal.PermissionRevoked }
+        catch(e:RuntimeException) { signal=GpsSignal.Unavailable }
+        finally { updateSky() }
     }
     fun stop() {
         diagnosticLog.event("location","stop")
         captureRequested=false;requestedFull=false;capturePolicy=null
-        removeSky()
         detailFix=null
-        gpsAccess=GpsAccess.UNAVAILABLE
+        signal=GpsSignal.Waiting
         if(attached) runCatching { locations.removeUpdates(this) }
+        attachedIntervalMs=null
+        removeSky()
         if(pressureAttached) sensors.unregisterListener(this)
-        attached=false; pressureAttached=false; pressure=null;pressureFilter.reset(); pressureAnchor=null; altitudeAnchor=null; referenceKnown=false
+        pressureAttached=false; pressure=null;pressureFilter.reset(); pressureAnchor=null; altitudeAnchor=null; referenceKnown=false
         pressureHealth.reset()
-        resetSegment(); message="等待定位"
+        resetSegment()
     }
     override fun onSensorChanged(event: SensorEvent) {
         if(!pressureAttached)return
@@ -378,7 +438,14 @@ internal class RideLocation(
         diagnosticLog.event("sensor","accuracy",mapOf("type" to sensor?.type,"accuracy" to accuracy))
     }
     override fun onLocationChanged(received: Location) {
+        if(!captureRequested || !attached) return
         val receivedAt=SystemClock.elapsedRealtimeNanos()
+        val stamp=fixElapsedNanos(received.elapsedRealtimeNanos,received.time,receivedAt,System.currentTimeMillis())
+        if(gpsAccess!=GpsAccess.READY) {
+            if(stamp==null || stamp/1_000_000L<segmentStartMs) return
+            restoreProvider()
+            if(gpsAccess!=GpsAccess.READY) return
+        }
         val callbackMs=receivedAt/1_000_000
         val interval=previousCallbackMs?.let {callbackMs-it}
         previousCallbackMs=callbackMs
@@ -395,7 +462,7 @@ internal class RideLocation(
             "mslAltitudeM" to if(Build.VERSION.SDK_INT>=34 && received.hasMslAltitude())received.mslAltitudeMeters else null,
             "mslAccuracyM" to if(Build.VERSION.SDK_INT>=34 && received.hasMslAltitudeAccuracy())received.mslAltitudeAccuracyMeters else null)
         diagnosticLog.event("location","fix_received",inputs)
-        val stamp=fixElapsedNanos(received.elapsedRealtimeNanos,received.time,receivedAt,System.currentTimeMillis()) ?: run {
+        if(stamp==null) {
             diagnosticLog.event("location","fix_rejected",mapOf("reason" to "invalid_or_stale_clock"));return
         }
         val now=receivedAt/1000000
@@ -414,7 +481,7 @@ internal class RideLocation(
         if(!fix.hasAccuracy() || fix.accuracy !in 0f..30f) {
             detailFix=rawFix.copy(rejection="精度不足")
             diagnosticLog.event("location","fix_rejected",mapOf("reason" to "accuracy","accuracyM" to fix.accuracy))
-            message="定位精度不足"; return
+            signal=GpsSignal.Inaccurate; return
         }
         val observed=TrackFix(fix,t,fix.accuracy.toDouble(),
             fix.speed.toDouble().takeIf { fix.hasSpeed() },
@@ -423,23 +490,48 @@ internal class RideLocation(
         val displayUpdated=useDashboardSpeed && updateDisplaySpeed(observed,now)
         // Feed only raw, time-selected fixes to the recorder. The display tracker's
         // accept/reject and gap decisions must never select or reset recorder inputs.
-        if(useDashboardSpeed && !tracks.clock.take(t)) {
+        if(useDashboardSpeed && !tracks.window.select(t,observed.reliableMotionForTiming,lastFixTime,isRecording()) {
+            RecordingFix(observed,rawFix,now,pressure,pressureTime)
+        }) {
             if(displayUpdated) {
                 compareSpeeds(now,t)
                 onDisplaySpeed()
             }
             return
         }
+        processFix(observed,rawFix,now,pressure,pressureTime,displayUpdated,deferred=false)
+    }
+
+    fun finishRecordingWindow(now:Long) {
+        val candidate=tracks.window.finish(now) ?: return
+        if(!isRecording() || !attached || gpsAccess!=GpsAccess.READY ||
+            candidate.observed.timeMs<segmentStartMs || candidate.observed.timeMs<=lastFixTime)return
+        processFix(candidate.observed,candidate.info,candidate.receivedMs,candidate.pressure,
+            candidate.pressureTime,displayUpdated=false,deferred=true)
+    }
+
+    private fun processFix(observed:TrackFix<Location>,rawFix:GnssFixInfo,now:Long,
+                           pressure:Float?,pressureTime:Long,displayUpdated:Boolean,deferred:Boolean) {
+        val fix=observed.point
+        val t=observed.timeMs
         val movement=tracks.recorder.update(observed) ?: run {
+            if(tracks.recorder.repeatedMovingFix) {
+                diagnosticLog.event("location","fix_rejected",mapOf("reason" to "repeated_moving_fix",
+                    "fixElapsedMs" to t,"deferred" to deferred))
+                if(displayUpdated) onDisplaySpeed()
+                return
+            }
             detailFix=rawFix.copy(rejection="过滤定位跳点")
-            diagnosticLog.event("location","fix_rejected",mapOf("reason" to "motion_outlier"))
-            message="过滤定位跳点"
+            diagnosticLog.event("location","fix_rejected",mapOf("reason" to "motion_outlier",
+                "fixElapsedMs" to t,"deferred" to deferred))
+            signal=GpsSignal.Outlier
             if(displayUpdated) {
                 compareSpeeds(now,t)
                 onDisplaySpeed()
             }
             return
         }
+        if(deferred)tracks.clock.acceptedDeferred(t)
         detailFix=rawFix
         val step=movement.meters
         val recording=isRecording()
@@ -447,7 +539,7 @@ internal class RideLocation(
         measuredSpeed=movement.mps?.times(3.6)
         fixReceivedMs=now
         lastFixTime=t; position=fix
-        message="卫星定位 ±"+fix.accuracy.toInt()+" m"
+        signal=gnssFixSignal(fix.accuracy)
         val msl=if(Build.VERSION.SDK_INT>=34) GnssHeightReading(
             if(fix.hasMslAltitude())fix.mslAltitudeMeters else null,
             if(fix.hasMslAltitudeAccuracy())fix.mslAltitudeAccuracyMeters.toDouble() else null)
@@ -489,7 +581,7 @@ internal class RideLocation(
         lastHeightRejection=ascent.heightRejection
         measuredAltitude=ascent.acceptedHeight
         hasAbsoluteAltitude=ascent.acceptedHeight!=null && (if(pressureHeight!=null) referenceKnown else reliableAlt!=null)
-        diagnosticLog.event("location","fix_accepted",mapOf("meters" to step,"speedKmh" to measuredSpeed,
+        diagnosticLog.event("location","fix_accepted",mapOf("meters" to step,"speedKmh" to measuredSpeed,"deferred" to deferred,
             "gap" to gap,"recording" to recording,"fixElapsedMs" to t,"altitudeM" to ascent.acceptedHeight,"altitudeSource" to source,
             "outlierAltitudeM" to candidateHeight.takeIf { ascent.heightRejection=="height_outlier" },
             "absolute" to hasAbsoluteAltitude,"accuracyM" to fix.accuracy,"gnssDatum" to consideredDatum,
@@ -533,16 +625,30 @@ internal class RideLocation(
             "ageMs" to displayObservedMs.takeIf {it>0}?.let {now-it},
             "recordKmh" to speedKmh,"recordObservedMs" to fixAtMs.takeIf {it>0 && position!=null}))
     }
+    private fun restoreProvider() {
+        val restored=signal.recheckReceiver(
+            hasPermission={ app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED },
+            providerEnabled={ locations.isProviderEnabled(LocationManager.GPS_PROVIDER) }
+        )
+        if(restored===signal) return
+        signal=restored
+        if(gpsAccess==GpsAccess.READY) {
+            onGpsEnabled()
+            updateSky()
+        }
+    }
+
     override fun onProviderEnabled(provider: String) {
+        if(!captureRequested || !attached || provider!=LocationManager.GPS_PROVIDER) return
         diagnosticLog.event("location","provider_enabled",mapOf("provider" to provider))
-        gpsAccess=GpsAccess.READY; message="正在搜索卫星"
-        registerSky()
+        restoreProvider()
     }
     override fun onProviderDisabled(provider: String) {
+        if(!captureRequested || !attached || provider!=LocationManager.GPS_PROVIDER) return
         diagnosticLog.event("location","provider_disabled",mapOf("provider" to provider))
-        gpsAccess=GpsAccess.DISABLED; detailFix=null; removeSky()
+        signal=GpsSignal.Disabled; detailFix=null; removeSky()
         resetSegment("provider_disabled")
-        announcedGap=true; message="手机定位已关闭"
+        announcedGap=true
         onDisplaySpeed()
     }
     @Deprecated("Legacy platform callback") override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}

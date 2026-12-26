@@ -90,7 +90,8 @@ fun energyFromPower(samples: List<Sample>): EnergyEstimate? =
     measuredPowerIntegral(samples)?.energyEstimate()
 
 internal fun measuredPowerIntegral(samples:List<Sample>):MeasuredPowerIntegral? =
-    integratePower(samples.asSequence().map { PowerObservation(it.timeMs,it.elapsedSec,it.segment,it.power) })
+    integratePower(samples.asSequence().filterIndexed { index, _ -> !samples.supplementalPosition(index) }
+        .map { PowerObservation(it.timeMs,it.elapsedSec,it.segment,it.power) })
 
 internal data class MeasuredPowerIntegral(val netKj:Double,val positiveKj:Double,val coverageMs:Long) {
     fun energyEstimate()=EnergyEstimate(positiveKj/(4.184*.22),positiveKj/(4.184*.25),positiveKj/(4.184*.20),

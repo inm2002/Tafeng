@@ -109,17 +109,38 @@ class CourseNavigatorTest {
         assertEquals(205.7,back.remainingM!!,.5)
     }
 
+    @Test fun outsideTheCorridorDoesNotMeanContinueStraightWhileCheckingForDeviation() {
+        val nav=CourseNavigator(course(point(0),point(200),point(200,-150))
+            .copy(cues=listOf(CourseCue(point(200),"右转"))))
+        val before=nav.fix(140,second=0)
+        assertEquals(CourseTurn.RIGHT,before.maneuver?.turn)
+        val uncertain=nav.fix(145,28,1)
+        assertEquals(CourseState.ON_ROUTE,uncertain.state)
+        assertTrue(uncertain.matchPending)
+        assertNull(uncertain.nextCueId)
+        assertNull(uncertain.maneuver)
+        assertNull(uncertain.cuePoint)
+        assertNull(uncertain.deviationNotice(true,false,1000L))
+        val restored=nav.fix(151,2,2)
+        assertFalse(restored.matchPending)
+        assertEquals(before.nextCueId,restored.nextCueId)
+        assertEquals(CourseTurn.RIGHT,restored.maneuver?.turn)
+    }
+
     @Test fun deviationReturnSignalLossAndResumeNeedReliableFixes() {
         val nav=CourseNavigator(course(point(0),point(600)))
         nav.fix(60,second=0)
         val firstDeviation=nav.fix(64,65,1)
         assertEquals(CourseState.ON_ROUTE,firstDeviation.state)
+        assertTrue(firstDeviation.matchPending)
         assertNull(firstDeviation.rejoinPoint)
         assertEquals(CourseState.ON_ROUTE,nav.fix(65,75,2,90.0).state)
+        assertTrue(nav.progress.matchPending)
         nav.fix(66,70,3)
         assertEquals(CourseState.ON_ROUTE,nav.fix(66,70,5).state)
         val off=nav.fix(66,70,6)
         assertEquals(CourseState.OFF_ROUTE,off.state)
+        assertFalse(off.matchPending)
         assertEquals(70.0,off.offRouteM!!,.1)
         val target=checkNotNull(off.rejoinPoint)
         assertEquals(point(66).lat,target.lat,.000001)
@@ -127,10 +148,16 @@ class CourseNavigatorTest {
         assertEquals(CourseState.OFF_ROUTE,nav.fix(70,second=7).state)
         val backOn=nav.fix(75,second=9)
         assertEquals(CourseState.ON_ROUTE,backOn.state)
+        assertFalse(backOn.matchPending)
         assertNull(backOn.rejoinPoint)
         val previous=nav.progress
         assertEquals(previous,nav.fix(580,second=8))
+        val drift=nav.fix(80,30,10)
+        assertTrue(drift.matchPending)
+        assertEquals(0L,drift.rejoinedUntilMs)
+        assertNull(drift.deviationNotice(true,false,10_000L))
         assertEquals(CourseState.WAITING,nav.fix(80,second=25,accuracy=200.0).state)
+        assertFalse(nav.progress.matchPending)
         nav.resume()
         assertEquals(CourseState.ON_ROUTE,nav.fix(280,second=26).state)
         nav.reset()
@@ -153,6 +180,72 @@ class CourseNavigatorTest {
         assertEquals(CourseState.ON_ROUTE,nav.fix(5,second=40).state)
         assertEquals(CourseState.ARRIVED,nav.fix(0,second=42).state)
         assertEquals(CourseState.ARRIVED,nav.fix(100,second=46).state)
+    }
+
+    @Test fun passingTheDestinationAtSpeedConfirmsArrivalWithoutWaitingOrReportingADetour() {
+        val nav = CourseNavigator(course(point(0), point(600)))
+        val speech = CourseAnnouncements()
+        val announcements = mutableListOf<String>()
+        for ((second, east) in (535..675 step 10).withIndex()) {
+            val status = nav.fix(east, second = second)
+            assertEquals("east=$east", if (east < 615) CourseState.ON_ROUTE else CourseState.ARRIVED, status.state)
+            speech.next("one", status, 36.0, true, true)?.let(announcements::add)
+        }
+        assertEquals(0.0, nav.progress.remainingM!!, .01)
+        assertEquals(1, announcements.count { it == "已到达终点。" })
+        assertFalse(announcements.any { "偏离" in it })
+    }
+
+    @Test fun ridingThroughAClosedLoopFinishDoesNotRelocateToTheStart() {
+        val loop = course(point(0), point(500), point(500, 500), point(-500, 500), point(-500), point(0))
+        val nav = CourseNavigator(loop)
+        for ((second, east) in (-65..65 step 10).withIndex()) {
+            val status = nav.fix(east, second = second)
+            assertEquals("east=$east", if (east < 15) CourseState.ON_ROUTE else CourseState.ARRIVED, status.state)
+        }
+        nav.reset()
+        for ((second, east) in (0..70 step 10).withIndex()) {
+            val status = nav.fix(east, second = second)
+            assertEquals(CourseState.ON_ROUTE, status.state)
+            assertTrue(status.remainingM!! > 2_800)
+        }
+        nav.reset()
+        for ((second, east) in (-65..5 step 10).withIndex()) nav.fix(east, second = second)
+        assertNotEquals(CourseState.ARRIVED, nav.fix(15, 14, second = 8).state)
+    }
+
+    @Test fun sparseFixesNeedOnlyOnePositionInTheArrivalWindowOnTheFinalLeg() {
+        val nav = CourseNavigator(course(point(0), point(100), point(100, 600)))
+        for ((i, north) in listOf(525, 549, 573, 597, 621, 645).withIndex()) {
+            val state = nav.fix(100, north, i * 2)
+            assertEquals("north=$north", if (north < 645) CourseState.ON_ROUTE else CourseState.ARRIVED, state.state)
+        }
+    }
+
+    @Test fun finishPassNeedsSeveralPreciseContinuousFixesAlongTheLastLeg() {
+        fun approach() = CourseNavigator(course(point(0), point(600))).also { nav ->
+            for ((second, east) in (535..595 step 10).withIndex()) nav.fix(east, second = second)
+        }
+        val spike = approach()
+        assertEquals(CourseState.ON_ROUTE, spike.fix(608, second = 7).state)
+        assertNotEquals(CourseState.ARRIVED, spike.fix(585, second = 8).state)
+        val across = approach()
+        across.fix(600, 7, 7)
+        assertNotEquals(CourseState.ARRIVED, across.fix(600, 17, 8).state)
+        val weak = approach()
+        weak.fix(605, second = 7, accuracy = 21.0)
+        assertNotEquals(CourseState.ARRIVED, weak.fix(615, second = 8).state)
+        val gap = approach()
+        gap.fix(605, second = 7)
+        assertNotEquals(CourseState.ARRIVED, gap.fix(615, second = 14).state)
+        val resumed = approach()
+        resumed.fix(605, second = 7)
+        resumed.resume()
+        assertNotEquals(CourseState.ARRIVED, resumed.fix(615, second = 8).state)
+        val unarmed = CourseNavigator(course(point(0), point(600)))
+        unarmed.fix(585, second = 0)
+        unarmed.fix(605, second = 1)
+        assertNotEquals(CourseState.ARRIVED, unarmed.fix(615, second = 2).state)
     }
 
     @Test fun deviationCardPersistsThroughUpdatesThenReturnsForOneFixedWindow() {
@@ -207,7 +300,9 @@ class CourseNavigatorTest {
         val nav=CourseNavigator(course(point(0),point(1200)))
         nav.fix(50,second=0)
         assertEquals(1150.0,nav.fix(1199,second=1).remainingM!!,.1)
+        assertTrue(nav.progress.matchPending)
         assertEquals(1130.0,nav.fix(70,second=2).remainingM!!,.1)
+        assertFalse(nav.progress.matchPending)
     }
 
     @Test fun sharpTurnsKeepLandmarksOnTheDirectionCard() {

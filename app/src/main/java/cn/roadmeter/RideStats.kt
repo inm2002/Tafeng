@@ -117,6 +117,21 @@ internal fun rideAverageSpeed(distanceM: Double, activeMs: Long, maxSpeed: Doubl
     return distanceM * 3600.0 / activeMs
 }
 
+internal const val autoResumeDelayMs = 3000L
+private const val autoResumeSpeedKmh = 4.0
+
+/** Use the same GNSS speed as AutoPauseDetector, never the smoothed display speed. */
+internal val Live.autoPauseHint: String?
+    get() = when {
+        state != "autoPaused" -> null
+        gps == GpsSignal.Disabled -> "定位已关闭"
+        gps.access == GpsAccess.NO_PERMISSION -> "需定位权限"
+        gps == GpsSignal.Unsupported || gps == GpsSignal.Unavailable -> "定位不可用"
+        !navigationFixReady -> "等待定位"
+        (recordedSpeedKmh ?: 0.0) > autoResumeSpeedKmh -> "检测到移动"
+        else -> "起步后继续"
+    }
+
 /** Confirm auto-pause/resume with distinct GNSS fixes; one retained reading cannot prove sustained motion. */
 internal class AutoPauseDetector {
     private var lastFix=0L
@@ -128,9 +143,9 @@ internal class AutoPauseDetector {
         if(fixMs<=lastFix) return false
         if(lastFix!=0L && fixMs-lastFix>5000) conditionSinceMs=null
         lastFix=fixMs
-        val qualifies=if(state=="recording") speedKmh<2.0 else speedKmh>4.0
+        val qualifies=if(state=="recording") speedKmh<2.0 else speedKmh>autoResumeSpeedKmh
         if(!qualifies) { conditionSinceMs=null; return false }
         val since=conditionSinceMs ?: fixMs.also { conditionSinceMs=it }
-        return fixMs-since>=if(state=="recording") 8000L else 3000L
+        return fixMs-since>=if(state=="recording") 8000L else autoResumeDelayMs
     }
 }

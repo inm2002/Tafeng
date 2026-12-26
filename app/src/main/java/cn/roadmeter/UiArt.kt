@@ -3,6 +3,7 @@ package cn.roadmeter
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -11,37 +12,22 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 
-@Composable internal fun RideContours(m:Modifier) {
-    Canvas(m) {
-        val w=size.width;val h=size.height
-        for(i in -6..8) {
-            val d=i*0.047f
-            val p=Path().apply {
-                moveTo(w*(.39f+d),h*(-.12f))
-                cubicTo(w*(.24f+d),h*.14f,w*(.60f+d),h*.16f,w*(.62f+d),h*.36f)
-                cubicTo(w*(.65f+d),h*.61f,w*(.97f+d),h*.48f,w*(.92f+d),h*1.12f)
-            }
-            drawPath(p,instrumentMuted.copy(alpha=if(i%4==0).29f else .13f),style=Stroke(1.dp.toPx()))
-        }
-        val road=Path().apply {
-            moveTo(w*.77f,-h*.03f)
-            cubicTo(w*.81f,h*.03f,w*.68f,h*.12f,w*.73f,h*.19f)
-            cubicTo(w*.78f,h*.25f,w*.89f,h*.14f,w*.91f,h*.21f)
-            cubicTo(w*.93f,h*.29f,w*.74f,h*.28f,w*.75f,h*.36f)
-            cubicTo(w*.75f,h*.45f,w*.94f,h*.42f,w*1.03f,h*.55f)
-        }
-        drawPath(road,fieldOrange.copy(alpha=.9f),style=Stroke(2.5.dp.toPx(),cap=StrokeCap.Round))
-    }
+@Composable internal fun BikeIllustration(modifier:Modifier) {
+    Image(painterResource(R.drawable.bike_profile),contentDescription=null,modifier=modifier,
+        colorFilter=if(rc.dark)ColorFilter.tint(rc.ink.copy(alpha=.24f),BlendMode.SrcAtop) else null)
 }
+
 @Composable internal fun NavIcon(index:Int,active:Boolean) {
     val selection=animateFloatAsState(if(active)1f else 0f,tween(RoadMotion.feedback),label="底栏选中")
-    val highlight=fieldOrange
+    val highlight=rc.accent
     Box(Modifier.size(52.dp,28.dp).drawBehind {
         val amount=selection.value
         val width=15.dp.toPx()*amount

@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="cn.roadmeter.preview.headinglab" android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.ACCESS_MOCK_LOCATION"/>
+    <application android:debuggable="true" android:testOnly="true" android:allowBackup="false"
+        android:label="Tafeng Heading QA"/>
+    <instrumentation android:name=".HeadingProbe"
+        android:targetPackage="cn.roadmeter.preview.headinglab" android:functionalTest="true"/>
+</manifest>

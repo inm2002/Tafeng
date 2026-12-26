@@ -2,14 +2,11 @@ package cn.roadmeter
 
 import android.content.SharedPreferences
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.*
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -24,6 +21,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,7 +33,12 @@ import kotlin.math.*
 internal val LocalRoadColors = staticCompositionLocalOf { RoadColors(false) }
 internal val rc:RoadColors @Composable get() = LocalRoadColors.current
 internal val round = RoadShape.card
-internal fun decimal(v:Double?, digits:Int=1) = if(v==null || !v.isFinite()) "—" else String.format(Locale.US,"%." + digits + "f",v)
+internal fun decimal(v:Double?, digits:Int=1):String {
+    if(v==null || !v.isFinite()) return "—"
+    val text=String.format(Locale.US,"%." + digits + "f",v)
+    // Remove negative zero only at the displayed precision, never from the reading.
+    return if(text.startsWith("-") && text.none { it in '1'..'9' }) text.substring(1) else text
+}
 internal fun clockText(s:Long):String {
     val t=s.coerceAtLeast(0)
     return if(t>=3600) String.format(Locale.US,"%d:%02d:%02d",t/3600,t/60%60,t%60)
@@ -134,7 +137,8 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
     ObserveActivityPerformance(activity,monitor)
     val tabs=rememberSaveable(saver=MainTabNavigation.Saver){MainTabNavigation()}
     val tab=tabs.selected
-    val panels=rememberSaveable(saver=MainPanels.Saver){MainPanels()}
+    val panelSaver=remember(e) { MainPanels.saver { e.course.selected.value?.entry?.id } }
+    val panels=rememberSaveable(saver=panelSaver){MainPanels()}
     val panel=panels.current
     val panelStates=rememberSaveableStateHolder()
     fun openPanel(next:String) {
@@ -152,6 +156,11 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
     }
     var detail by rememberSaveable { mutableStateOf<Long?>(null) }
     var refresh by rememberSaveable { mutableIntStateOf(0) }
+    var journal by remember { mutableStateOf(JournalSnapshot()) }
+    fun refreshHistory(removed: Ride? = null) {
+        journal = if (removed == null) journal.copy(read = JournalRead.Loading) else journal.without(removed)
+        refresh++
+    }
     var prevId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editProfile by rememberSaveable { mutableStateOf(false) }
     var profileRevision by remember { mutableIntStateOf(0) }
@@ -168,25 +177,28 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
                 try {
                     val id=withContext(Dispatchers.IO) {DemoRides.create(e.store)}
                     e.diagnostics.event("user","demo_opened",mapOf("demoRideId" to id))
-                    refresh++
+                    refreshHistory()
                     if(fromDebug) {
                         if(panels.current=="diagnostics")openPanel("debugDemo:$id")
                     } else detail=id
-                } catch(error:Exception) {demoError=error.localizedMessage ?: "暂时无法打开示例，请重试"}
+                } catch(cancel:CancellationException) { throw cancel }
+                catch(_:Exception) {demoError="暂时无法打开示例，请稍后重试。"}
                 finally {creatingDemo=false}
             }
         }
     }
     val pageStates=rememberSaveableStateHolder()
+    var openAllHistory by rememberSaveable { mutableStateOf(false) }
     val tabKey="tab:$tab"
     fun openTab(next:Int) { tabs.select(next) }
-    val rootDialogOpen=editProfile || activity.incomingCourse!=null || creatingDemo || demoError!=null
+    fun hasRootDialog()=editProfile || activity.incomingCourse!=null || creatingDemo || demoError!=null
+    val rootDialogOpen=hasRootDialog()
     SideEffect {
         observeHome=live.state=="idle" && panel==null && detail==null && tab==0
         observeRealtime=live.state!="idle" || panel in setOf("prepare","prepareDevices","gnss","weather") ||
             panel==null && detail==null && tab in 0..1
         monitor?.screen(when {
-            panel!=null -> panel!!
+            panel!=null -> panel
             live.state!="idle" -> "riding"
             detail!=null -> "history_detail"
             else -> listOf("home","devices","history","settings").getOrElse(tab){"unknown"}
@@ -201,18 +213,41 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
             full=panel in setOf("prepare","prepareDevices","prepareCourses","gnss","weather"))
     }
     LaunchedEffect(panel) {
-        if(panel=="prepare")activity.prepareRide()
+        if(panel=="prepare") {
+            activity.prepareRide()
+            withFrameNanos { }
+            if(e.preparingRide && e.live.state=="idle") {
+                val app = activity.applicationContext
+                withContext(Dispatchers.IO) { prepareRideMapProvider(app) }
+            }
+        }
     }
     LaunchedEffect(live.state,live.rideId) {
         if(live.state!="idle") { prevId=live.rideId; detail=null;if(panel=="prepare")clearPanels() }
-        else if(prevId!=null) { clearPanels();detail=prevId;prevId=null;openTab(2);refresh++ }
+        else if(prevId!=null) {
+            clearPanels()
+            // Only a committed save opens history. The activity that requested a discard
+            // may have been recreated while the write was in progress.
+            val saved = prevId == e.lastSavedRideId
+            detail = prevId.takeIf { saved }
+            prevId = null
+            if (saved) openAllHistory = true
+            openTab(if (saved) 2 else 0)
+            refreshHistory()
+        }
     }
-    var history by remember { mutableStateOf(emptyList<Ride>()) }
-    var historyLoaded by remember { mutableStateOf(false) }
+    val history=journal.rides
+    val historyFailed=journal.read==JournalRead.Failed
     LaunchedEffect(refresh,live.state) {
         if(live.state=="idle") {
-            history=withContext(Dispatchers.IO){e.store.history()}
-            historyLoaded=true
+            val request=refresh
+            try {
+                val rows=withContext(Dispatchers.IO){e.store.history()}
+                // A delete may have invalidated this read before recomposition cancels the effect.
+                if(request==refresh) journal=JournalSnapshot(rows,JournalRead.Ready)
+            } catch(_:android.database.SQLException) {
+                if(request==refresh) journal=journal.copy(read=JournalRead.Failed)
+            }
         }
     }
     MaterialTheme(colorScheme=palette,shapes=RoadShape.material) {
@@ -223,28 +258,62 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
             val baseSemantics=if(panel==null)Modifier else Modifier.clearAndSetSemantics {}
             Column(Modifier.fillMaxSize().then(baseSemantics).background(colors.bg).safeDrawingPadding()) {
                 if(live.state!="idle") {
-                    RideScreen(e,live,prefs,onGnss={openPanel("gnss")},onEnvironment={openPanel("weather")},mapActive=panel==null,
-                        onCourses={openPanel("courses")},onOpenDebug={openPanel("diagnostics")})
+                    // Recovery stops live updates. Recreate the dashboard on that boundary
+                    // so a dismissed dialog cannot leave its paused controls on screen.
+                    key(live.rideId,live.startMs,live.state=="recovery") {
+                        RideScreen(e,live,prefs,onGnss={openPanel("gnss")},onEnvironment={openPanel("weather")},mapActive=panel==null,
+                            onCourses={openPanel("courses")},onOpenDebug={openPanel("diagnostics")},onDiscard=e::discard)
+                    }
                 } else {
                     BackHandler(enabled=tab!=0 && tabs.showBar(detail,panel,rootDialogOpen)) { openTab(0) }
                     BackHandler(enabled=detail!=null && panel==null && !rootDialogOpen) { detail=null }
+                    if(historyFailed && detail==null && tab in setOf(0,2)) {
+                        Row(Modifier.fillMaxWidth().background(rc.tint).padding(horizontal=16.dp),
+                            verticalAlignment=Alignment.CenterVertically) {
+                            Text(if(journal.available)"记录未能刷新，显示上次结果" else "未能读取骑行记录",
+                                Modifier.weight(1f),color=rc.warning,fontSize=14.sp)
+                            TextButton(onClick={refreshHistory()}) { Text("重试") }
+                        }
+                    }
                     Box(Modifier.weight(1f).pageEntrance(detail ?: tab, if (detail == null) 0 else 1)) {
                         val visibleId=detail
                         if(visibleId!=null) key(visibleId) {
                             HistoryDetail(e.store,visibleId,prefs.getInt("ftp",0),
-                                onBack={detail=null},onExport={activity.exportFit(visibleId)},onDelete={detail=null;refresh++},onChanged={refresh++},
+                                onBack={detail=null},onExport=activity::exportFit,onDelete={refreshHistory(it);detail=null},onChanged={refreshHistory()},
+                                repeatRide=RepeatRideAction(e.course,stillHere={
+                                    detail==visibleId && panels.current==null && !hasRootDialog() &&
+                                        activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+                                        e.live.state=="idle" && e.live.rideId==null && !e.live.operationPending
+                                },prepare={openPanel("prepare")}),
                                 summary=remember(history,visibleId) {history.firstOrNull { it.id==visibleId }})
                         } else pageStates.SaveableStateProvider(tabKey) {
                             when(tab) {
-                                0 -> CyclingHome(e.ble.powerName,e.ble.powerStatus,e.ble.hrName,e.ble.hrStatus,live,history,{openTab(1);tabs.devices.requestScan()}, {openPanel("prepare")}, {detail=it},{openPanel("gnss")},{openPanel("weather")},onConnectSaved=activity::connectSavedSensors,energyStore=e.store,allHistory={openTab(2)},
-                                    onDevice={openTab(1);tabs.devices.openDevice(it)},lowBatteryThreshold=prefs.getInt("peripheralBatteryLimit",20))
+                                0 -> {
+                                    val selectedCourse by e.course.selected.collectAsState()
+                                    val target by e.course.segments.selectedChallenge.collectAsState()
+                                    val supportsSensors=rememberSensorSupport()
+                                    CyclingHome(e.ble.powerName,e.ble.powerStatus,e.ble.hrName,e.ble.hrStatus,live,history,
+                                        {if(supportsSensors)tabs.openHomePairing() else openTab(1)},
+                                        {openPanel("prepare")}, {detail=it},{openPanel("gnss")},{openPanel("weather")},
+                                        onConnectSaved=if(e.ble.hasReconnectableDevice) activity::connectSavedSensors else null,
+                                        energyStore=e.store,allHistory={openAllHistory=true;openTab(2)},
+                                        onDevice={tabs.openHomeSensor(it,e.ble.selectedAddress(it)!=null)},
+                                        lowBatteryThreshold=prefs.getInt("peripheralBatteryLimit",20),
+                                        course=selectedCourse?.entry,hasTarget=target!=null,onCourses={openPanel("homeCourses")},
+                                        onClearSelection={if(selectedCourse!=null)e.course.clear() else e.course.segments.pendingChallenge=null},
+                                        historyAvailable=journal.available,supportsSensors=supportsSensors)
+                                }
                                 1 -> DeviceScreen(e.ble,rev,{activity.requestSensors()},{openTab(0)},activity::connectSavedSensors,navigation=tabs.devices)
-                                2 -> HistoryScreen(history,{detail=it},onDemo=openDemo,loaded=historyLoaded,store=e.store)
+                                2 -> HistoryScreen(history,{detail=it},onDemo=openDemo,loaded=journal.available,readFailed=historyFailed,store=e.store,
+                                    openAll=openAllHistory,onOpenAllHandled={openAllHistory=false},onScores={openPanel("scores")})
                                 else -> Settings(prefs,tabs.settingsArea,{tabs.settingsArea=it},onMaps={openPanel("maps")},onCourses={openPanel("courses")},onProfile={editProfile=true},onDiagnostics={openPanel("diagnostics")},debugEnabled=debugEnabled,onBattery={openPanel("battery")},onCapabilities={openPanel("capabilities")},onFocus={openPanel("focus")})
                             }
                         }
                     }
-                    if(tabs.showBar(detail,panel,rootDialogOpen)) {
+                    // Keep covered pages at their normal height. Growing the viewport under
+                    // a dialog clamps the settings scroll position by one bottom bar.
+                    val settingsBehindOverlay = tab == 3 && detail == null && tabs.settingsArea?.isDialog != false
+                    if(settingsBehindOverlay || tabs.showBar(detail,panel?.takeUnless { it=="prepare" || it=="scores" },rootDialogOpen)) {
                         HorizontalDivider(color=colors.line)
                         Row(Modifier.fillMaxWidth().background(rc.bg).selectableGroup(),horizontalArrangement=Arrangement.SpaceEvenly) {
                             listOf("骑行","设备","历史","设置").forEachIndexed { i,t ->
@@ -261,20 +330,27 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
             val panelMotion = Modifier.pageEntrance(panel,panels.path.size)
             panel?.let {visiblePanel -> key(visiblePanel) {
               val closePanel:()->Unit={
-                if(visiblePanel=="prepare")activity.cancelRidePreparation()
-                popPanel()
+                if(panels.current==visiblePanel) {
+                    if(visiblePanel=="prepare")activity.cancelRidePreparation()
+                    popPanel()
+                }
               }
-              ActivityFullscreenLayer(activity,onDismiss=closePanel,screenName=visiblePanel,immersive=false) {
+              if(visiblePanel=="prepare") {
+                panelStates.SaveableStateProvider(visiblePanel) {
+                    RidePreparationSheet(e,live,rev,activity::startRide,
+                        activity::retryPreparationSensors,activity::requestPrecision,activity::openLocationSettings,
+                        onDevices={openPanel("prepareDevices")},onBack=closePanel,canRecord=activity.canStartRide(),
+                        onCourses={openPanel("prepareCourses")},onGnss={openPanel("gnss")})
+                }
+              } else ActivityFullscreenLayer(activity,onDismiss=closePanel,screenName=visiblePanel,immersive=false) {
                 panelStates.SaveableStateProvider(visiblePanel) {
                 Box(Modifier.fillMaxSize().background(colors.bg).then(panelMotion).safeDrawingPadding().imePadding()) {
-                    if(visiblePanel=="prepare") RidePreparationScreen(e,live,rev,activity::startRide,
-                        activity::retryPreparationSensors,activity::requestPrecision,activity::openLocationSettings,
-                        onDevices={openPanel("prepareDevices")},onBack=closePanel,canRecord=activity.canStartRide(),onCourses={openPanel("prepareCourses")})
-                    else if(visiblePanel in setOf("courses","prepareCourses")) CoursesScreen(
-                        e.course, riding=live.rideId!=null, pickingForRide=visiblePanel=="prepareCourses" || live.rideId!=null,
+                    if(visiblePanel in setOf("courses","prepareCourses","homeCourses")) CoursesScreen(
+                        e.course, riding=live.rideId!=null, pickingForRide=visiblePanel!="courses" || live.rideId!=null,
                         onBack=closePanel,
                         onPrepareRide={openPanel("prepare")}
                     )
+                    else if(visiblePanel=="scores") ScoreBrowser(e.course,e.store,closePanel)
                     else if(visiblePanel=="prepareDevices") DeviceScreen(e.ble,rev,activity::requestSensors,closePanel,
                         activity::connectSavedSensors,onFinishPreparation=closePanel)
                     else if(visiblePanel=="gnss") GnssScreen(e,rev,activity::requestPrecision,closePanel)
@@ -289,7 +365,7 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
                     else if(visiblePanel.startsWith("debugDemo:")) {
                         val id=visiblePanel.substringAfter(':').toLong()
                         HistoryDetail(e.store,id,prefs.getInt("ftp",0),onBack=closePanel,
-                            onExport={activity.exportFit(id)},onDelete={closePanel();refresh++},onChanged={refresh++})
+                            onExport=activity::exportFit,onDelete={refreshHistory(it);closePanel()},onChanged={refreshHistory()})
                     }
                     else OfflineMapManager(closePanel)
                 }
@@ -299,52 +375,11 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
             activity.incomingCourse?.let { uri -> key(uri) {
                 IncomingCourseDialog(uri, e.course, live.rideId != null, activity::closeIncomingCourse)
             } }
-            if(editProfile) RiderProfileDialog(prefs){editProfile=false;profileRevision++}
+            if(editProfile) RiderProfileEditor(prefs){editProfile=false;profileRevision++}
             if(creatingDemo) AlertDialog(onDismissRequest={},title={Text("正在准备示例")},
                 text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {LinearProgressIndicator(Modifier.fillMaxWidth());Text("体验一次完整骑行的路线与分析。示例不会计入你的骑行统计。")}},confirmButton={})
             demoError?.let { error -> AlertDialog(onDismissRequest={demoError=null},title={Text("示例暂未打开")},
                 text={Text(error)},confirmButton={TextButton(onClick={demoError=null}) {Text("知道了")} }) }
         }
-    }
-}
-
-@Composable private fun Home(powerName:String?,powerStatus:String,hrName:String?,hrStatus:String,live:Live,last:Ride?,devices:()->Unit,start:()->Unit,view:(Long)->Unit,onGnss:()->Unit) {
-    Page {
-        Head("踏风",dateText(System.currentTimeMillis(),"M月d日  EEEE"))
-        Box(Modifier.fillMaxWidth().heightIn(min=190.dp).clip(round).background(rc.hero)) {
-            RideContours(Modifier.matchParentSize())
-            Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                Text("准备出发",color=Color.White,fontSize=28.sp,fontWeight=FontWeight.SemiBold)
-                Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clip(RoundedCornerShape(8.dp))
-                    .clickable(role=Role.Button,onClick=onGnss).padding(horizontal=3.dp),
-                    horizontalArrangement=Arrangement.spacedBy(7.dp),verticalAlignment=Alignment.CenterVertically) {
-                    RideIcon("gps",ice,Modifier.size(17.dp))
-                    Text(live.gpsStatus,Modifier.weight(1f),color=Color.White,fontSize=14.sp)
-                    Text("卫星状态  ›",color=ice,fontSize=14.sp,fontWeight=FontWeight.Bold)
-                }
-                Spacer(Modifier.height(7.dp))
-                Action("开始骑行",start,Modifier.fillMaxWidth(),true)
-            }
-        }
-        Section("传感器")
-        Panel {
-            DeviceSummary("功率计",powerName,powerStatus,live.power?.let { it.toString()+" W" })
-            HorizontalDivider(color=rc.line)
-            DeviceSummary("心率",hrName,hrStatus,live.hr?.let { it.toString()+" bpm" })
-            Action(if(powerName==null && hrName==null) "添加骑行设备" else "管理与检测设备",devices,Modifier.fillMaxWidth())
-        }
-        if(last!=null) {
-            Section("最近骑行")
-            RideRow(last){view(last.id)}
-        }
-    }
-}
-@Composable internal fun DeviceSummary(role:String,name:String?,status:String,value:String?) {
-    Row(verticalAlignment=Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(role,color=rc.ink,fontSize=17.sp,fontWeight=FontWeight.Bold)
-            Label(listOfNotNull(name,status.takeIf { it.isNotBlank() }).joinToString(" · ").ifBlank { "未配对" })
-        }
-        if(value!=null) Digits(value,20,rc.green)
     }
 }

@@ -37,16 +37,28 @@ internal class VoicePackLibraryViewModel(application:Application):AndroidViewMod
     private val store=VoicePackStore(application)
     private val prefs=application.getSharedPreferences("settings",Application.MODE_PRIVATE)
     private val mutable=MutableStateFlow(VoicePackLibraryState())
+    private var listing:kotlinx.coroutines.Job?=null
     val state=mutable.asStateFlow()
-    init {viewModelScope.launch {
-        try {val items=store.list();mutable.value=mutable.value.copy(packs=items)}
-        catch(e:CancellationException) {throw e}
-        catch(_:Exception) {mutable.value=mutable.value.copy(error="无法读取语音包，请重新打开后重试")}
-    }}
-    fun importPack(uri:Uri,expectedId:String?=null) {
+    init {reload()}
+    fun reload() {
         if(mutable.value.busy)return
-        mutable.value=mutable.value.copy(busy=true,progress=null,error=null,message="正在读取语音包")
+        mutable.value=mutable.value.copy(busy=true,error=null,message="")
+        listing=viewModelScope.launch {
+            try {
+                val items=store.list()
+                mutable.value=mutable.value.copy(packs=items,error=null)
+            } catch(e:CancellationException) {throw e}
+            catch(_:Exception) {
+                mutable.value=mutable.value.copy(error="暂时无法读取语音包")
+            } finally {mutable.value=mutable.value.copy(busy=false)}
+        }
+    }
+    fun importPack(uri:Uri,expectedId:String?=null) {
         viewModelScope.launch {
+            // A restored document picker can return before the library has been read.
+            listing?.join()
+            if(mutable.value.busy)return@launch
+            mutable.value=mutable.value.copy(busy=true,progress=null,error=null,message="正在读取语音包")
             try {
                 val imported=store.importPack(uri,expectedId,onProgress={progress ->
                     mutable.value=mutable.value.copy(progress=progress)
@@ -148,7 +160,7 @@ internal class VoicePackLibraryViewModel(application:Application):AndroidViewMod
                 Spacer(Modifier.width(6.dp));RoadSymbol(RoadIcon.ChevronDown,rc.green,Modifier.size(16.dp))
             }
             DropdownMenu(expanded=languageMenu,onDismissRequest={languageMenu=false}) {
-                DropdownMenuItem(text={Text("全部语言")},onClick={language=null;languageMenu=false})
+                DropdownMenuItem(text={Text("全部语言")},onClick={if(language!=null)onBeforeAction();language=null;languageMenu=false})
                 languages.forEach {locale -> DropdownMenuItem(text={Text(voicePackLanguageName(locale))},
                     onClick={if(language!=locale) onBeforeAction();language=locale;languageMenu=false})}
             }
@@ -166,9 +178,10 @@ internal class VoicePackLibraryViewModel(application:Application):AndroidViewMod
                     DropdownMenuItem(text={Text("从文件更新")},onClick={
                         dismiss();onBeforeAction();updateTarget=pack.id;updateFile.launch(arrayOf("*/*"))
                     })
-                    DropdownMenuItem(text={Text("重命名")},onClick={dismiss();renameId=pack.id})
+                    DropdownMenuItem(text={Text("重命名")},onClick={dismiss();onBeforeAction();renameId=pack.id})
                     DropdownMenuItem(text={Text("语音包详情")},onClick={dismiss();onBeforeAction();model.showDetails(pack)})
-                    DropdownMenuItem(text={Text("删除语音包",color=rc.warning)},onClick={dismiss();deleteId=pack.id})
+                    HorizontalDivider(color=rc.line)
+                    DropdownMenuItem(text={Text("删除语音包",color=MaterialTheme.colorScheme.error)},onClick={dismiss();onBeforeAction();deleteId=pack.id})
                 }
             }
             if(state.preview==null && lastPreviewId==pack.id && previewFeedback.isNotBlank())
@@ -187,7 +200,10 @@ internal class VoicePackLibraryViewModel(application:Application):AndroidViewMod
             else -> "正在处理"
         })
     }
-    if(state.preview==null) state.error?.let {Label(it,feedbackModifier,color=rc.warning)}
+    if(state.preview==null) state.error?.let {
+        Label(it,feedbackModifier,color=rc.warning)
+        if(!state.busy && state.packs.isEmpty()) TextButton(onClick=model::reload) {Text("重新读取声音库")}
+    }
     if(state.message.isNotBlank() && !state.busy)Label(state.message,feedbackModifier)
     state.preview?.let {pack ->
         val previewPlaying=previewId==pack.id
@@ -236,7 +252,7 @@ internal class VoicePackLibraryViewModel(application:Application):AndroidViewMod
         AlertDialog(onDismissRequest={deleteId=null},shape=RoadShape.sheet,title={Text("删除语音包？")},text={
             Text(if(selectedId==pack.id) "删除「${pack.name}」后将改用系统声音。需要时可以重新导入。"
                 else "将删除「${pack.name}」的本地声音文件。需要时可以重新导入。")
-        },confirmButton={TextButton(onClick={onBeforeAction();model.delete(pack.id);deleteId=null}) {Text("删除")}},
+        },confirmButton={TextButton(onClick={onBeforeAction();model.delete(pack.id);deleteId=null}) {Text("删除",color=MaterialTheme.colorScheme.error)}},
             dismissButton={TextButton(onClick={deleteId=null}) {Text("保留")}})
     }
 }

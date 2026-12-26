@@ -131,10 +131,7 @@ import kotlin.math.roundToInt
     val effort = curve.getOrNull(index)
     Panel {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Caption("最佳持续功率", 17, rc.ink, bold = true)
-                Caption("各时长内功率计记录的最高平均功率", 12, rc.muted)
-            }
+            Caption("最佳持续功率", 17, rc.ink, Modifier.weight(1f), bold = true)
             IconButton(onClick = { explain = true }, modifier = Modifier.size(48.dp)) {
                 RoadSymbol(RoadIcon.Info, rc.muted, Modifier.size(20.dp), contentDescription = "最佳持续功率计算说明")
             }
@@ -173,15 +170,17 @@ import kotlin.math.roundToInt
                 }
             }
         }
-        HorizontalDivider(color = rc.line)
-        Text("已记录 ${coverage.recordedSlots} 秒，其中 ${coverage.measuredSlots} 秒有功率读数",
-            color = rc.muted, fontSize = 12.sp, lineHeight = 17.sp)
+        if (coverage.measuredSlots < coverage.recordedSlots) {
+            HorizontalDivider(color = rc.line)
+            Text("有效功率读数 ${coverage.measuredSlots} / ${coverage.recordedSlots} 秒",
+                color = rc.muted, fontSize = 12.sp, lineHeight = 17.sp)
+        }
     }
     if (explain) AlertDialog(onDismissRequest = { explain = false }, shape = RoadShape.sheet,
         title = { Text("最佳持续功率计算说明") },
         text = { Text("每个点代表所选范围内、对应时长的最高平均功率。按住曲线可查看读数，用箭头切换时长，点「查看这段记录」打开对应时段。\n\n" +
             "按秒统计功率计读数，0 W 也计入。暂停、缺测或采样间隔异常会打断连续时间。出现时段显示首末两个读数的时间。\n\n" +
-            "最长连续实测时长为 ${effortTitle(coverage.longestRunSlots)}。只有保存过采样的秒数才计入卡片底部的已记录秒数。",
+            "最长连续实测时长为 ${effortTitle(coverage.longestRunSlots)}。已记录 ${coverage.recordedSlots} 秒，其中 ${coverage.measuredSlots} 秒有功率读数。",
             modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) },
         confirmButton = { TextButton(onClick = { explain = false }) { Text("知道了") } })
 }

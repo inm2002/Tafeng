@@ -11,13 +11,19 @@ internal data class Motion(val meters: Double, val mps: Double?, val gap: Boolea
 /** Track the last accepted fix separately from the position used as the odometer anchor. */
 internal class GnssMotion<T>(private val meters: (T,T) -> Double) {
     private var last: TrackFix<T>? = null
+    private var previousSegmentFix: TrackFix<T>? = null
     private var anchor: TrackFix<T>? = null
     private var suspect: TrackFix<T>? = null
     private var beyondAccuracy = false
     private var resolvedMps: Double? = null
     private var positionalMotion = false
+    var repeatedMovingFix = false
+        private set
 
-    fun reset() {
+    fun reset(keepReceiver:Boolean=false) {
+        // Retain only the duplicate check across a pause, never a distance/time anchor.
+        previousSegmentFix=if(keepReceiver) last ?: previousSegmentFix else null
+        repeatedMovingFix = false
         last=null; anchor=null; suspect=null; beyondAccuracy=false; resolvedMps=null; positionalMotion=false
     }
     private fun seed(fix: TrackFix<T>,gap: Boolean): Motion {
@@ -29,12 +35,21 @@ internal class GnssMotion<T>(private val meters: (T,T) -> Double) {
     }
 
     fun update(fix: TrackFix<T>): Motion? {
-        val prior=last ?: return seed(fix,false)
+        repeatedMovingFix = false
+        val prior=last ?: previousSegmentFix ?: return seed(fix,false)
         val dtMs=fix.timeMs-prior.timeMs
         if(dtMs<=0) return null
+        val chord=meters(prior.point,fix.point)
+        // Some providers keep timestamping the same moving fix during signal loss.
+        // Never integrate a loop of those reports or refresh its freshness deadline.
+        // Require identical positions, but allow jitter in the stale speed field.
+        if(chord==0.0 && (reported(prior) ?: 0.0)>2.0/3.6 && (reported(fix) ?: 0.0)>2.0/3.6) {
+            repeatedMovingFix=true
+            return null
+        }
+        if(last==null) return seed(fix,false)
         if(dtMs>5000) return seed(fix,true)
         val dt=dtMs/1000.0
-        val chord=meters(prior.point,fix.point)
         val candidate=suspect
         if(candidate!=null && fix.timeMs>candidate.timeMs) {
             val local=meters(candidate.point,fix.point)

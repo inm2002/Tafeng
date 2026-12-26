@@ -21,15 +21,24 @@
     }
     drawLayerIcon();
     var reducedMotion=window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    var map = L.map("map", {preferCanvas:true, zoomControl:false, minZoom:0, maxZoom:21, zoomSnap:.25,
+    // In course-up mode the map is larger than the screen in both axes. SVG
+    // avoids clearing two oversized retina canvases for each camera move.
+    var useSvg=live && L.Browser.svg;
+    var map = L.map("map", {preferCanvas:!useSvg, zoomControl:false, minZoom:0, maxZoom:21, zoomSnap:.25,
         fadeAnimation:!reducedMotion,zoomAnimation:!reducedMotion,markerZoomAnimation:!reducedMotion,
         dragging:!preview, touchZoom:!preview, doubleClickZoom:!preview, scrollWheelZoom:!preview, keyboard:!preview});
     map.setView([30,110],4,{animate:false});
     map.attributionControl.setPrefix(false);
     var camera=live?window.rideHeadingCamera(map,reducedMotion):null;
-    if(camera)window.setRideDirection=camera.set;
+    var directLive=false, inputEnabled=false, tapTimer=0, skipTap=false;
+    if(camera)window.setRideDirection=function(courseUp,moving,bearing,zoom){
+        camera.set(courseUp,moving,bearing);
+        var desired=moving && Number.isFinite(zoom) && zoom>=16.5 && zoom<=18 ? zoom : null;
+        if(desired!==targetZoom){targetZoom=desired;planScale();}
+    };
     window.adjustMapZoom=function(delta) {
-        if(browsing===false || preview || !hostActive || delta!==1 && delta!==-1)return false;
+        if((directLive ? !inputEnabled : browsing===false) || preview || !hostActive || delta!==1 && delta!==-1)return false;
+        if(directLive)detachLive();
         map.setZoom(map.getZoom()+delta,{animate:false});return true;
     };
     id("accessIn").onclick=function(){window.adjustMapZoom(1);};
@@ -59,15 +68,38 @@
     var region=query.get("region") || (oldPack?oldSource.slice(5):"");
     var layers = {}, packs = [], selected = "", slow, failure = "", follow = live, initialized = false;
     var packsReady=false, packReadError=false, packRequest=0, catalogKey="", browsing=null, messageKey="", action="", unsupported=false, sparsePack=false;
-    var osm = "© OpenStreetMap contributors", credit = "", active, routeError = "", routeRetry=null, coverage = "";
+    var liveLayerReady=!live, liveLayerFallback;
+    var osm = "© OpenStreetMap contributors", credit = "", active, routeError = "", routeRetry=null, coverage = "", locationHint="";
     var obscuredFraction=window.RoadViewport.fraction(query.get("obscured")), viewport, viewportKey="";
-    var pendingInitialFit=!live, userMoved=false, pendingFocus=null;
+    var pendingInitialFit=true, userMoved=false, pendingFocus=null, trackChecked=false;
     function updateViewport() {
         var size=camera?camera.screenSize():map.getSize();
         viewport=window.RoadViewport.layout(size.x,size.y,obscuredFraction,preview);
+        // In a small import/detail map the tool strip and the offline retry
+        // button can otherwise cover the start or finish of a diagonal route.
+        if(mode==="full" && !obscuredFraction && size.y<=260) {
+            viewport.topLeft=[22,20];
+            viewport.bottomRight=[Math.min(74,size.x*.3),Math.min(76,size.y*.43)];
+        }
+        if(live) {
+            // Frame the overview within the unobscured area between native guidance and map tools.
+            var wide=size.x>size.y;
+            viewport.topLeft=wide?[Math.min(330,size.x*.42),25]:[30,Math.min(122,size.y*.28)];
+            viewport.bottomRight=[Math.min(78,size.x*.2),wide?42:Math.min(136,size.y*.27)];
+            if(directLive) {
+                viewport.topLeft=wide?[Math.min(420,size.x*.51),25]:[30,Math.min(184,size.y*.32)];
+                viewport.bottomRight=[Math.min(80,size.x*.21),wide?48:Math.min(112,size.y*.23)];
+            }
+        }
         var key=[size.x,size.y,viewport.covered].join(":");
         if(key===viewportKey)return;
         viewportKey=key;
+        // WebView media queries can keep the initial compact layout after a resize.
+        // Place the live controls using the same visible bounds as the camera.
+        if(live) {
+            document.body.classList.toggle("live-wide",wide);
+            document.body.classList.toggle("live-short",size.y<=340);
+        }
         document.body.style.setProperty("--map-obscured-bottom",viewport.covered+"px");
         document.body.style.setProperty("--map-visible-height",viewport.visible+"px");
         document.body.classList.toggle("sheet-map",obscuredFraction>0);
@@ -76,14 +108,17 @@
     }
     // The Leaflet camera owns the viewport. MapLibre is only a basemap here;
     // applying GL padding would misalign it with the recorded route overlay.
-    function centerVisible(point,zoom) {
+    function centerVisible(point,zoom,smooth) {
         updateViewport();
         if(viewport.hidden || !hostActive)return;
         var projected=map.project(point,zoom);
         projected.y+=viewport.covered/2;
-        map.setView(map.unproject(projected,zoom),zoom,{animate:false});
+        map.setView(map.unproject(projected,zoom),zoom,{animate:!!smooth && !reducedMotion});
     }
     function initialFit() {
+        // A live route can be delivered before the first track request finishes.
+        // Only an empty track warrants a preview and only until the user takes control.
+        if(live && (!trackChecked || last || !courseBounds || browsing!==false || !follow || directLive && camera.pointerCount()))return;
         if(!window.RoadViewport.shouldInitialFit(pendingInitialFit,userMoved,hostActive,viewport))return;
         if(fit() && pendingFocus) {centerVisible(pendingFocus,16);pendingFocus=null;}
     }
@@ -99,6 +134,7 @@
     updateViewport();
     function showMessage() {
         var text = routeRetry || terrainLibrary && routeError ? routeError : coverage || failure || routeError;
+        if(live && !directLive && browsing && !text)text=locationHint;
         action="";
         if(!preview){
             if(routeRetry)action="route";
@@ -110,10 +146,19 @@
             }
         }
         if(mode==="area" && action==="layers")action="";
+        if(trim && trimHint && !routeRetry){text=trimHint;action="";}
         var key=text+"|"+action;
         if(key===messageKey)return;
         messageKey=key;
         id("status").textContent = text;
+        // A GPX preview can be just 180 dp high. Keep the full status for
+        // accessibility, and use one compact retry control in that space.
+        var tileRetry=mode==="full" && action==="retry" && text===failure;
+        id("message").classList.toggle("tile-retry",tileRetry);
+        if(trim)id("message").classList.toggle("trim-hint",!!trimHint && text===trimHint);
+        if (tileRetry)
+            id("retry").dataset.reason = text.indexOf("当前无网络")===0 ? "无网络" : "底图不全";
+        else delete id("retry").dataset.reason;
         id("message").hidden = !text;
         document.body.classList.toggle("map-error",!!text);
         id("retry").hidden = !action;
@@ -181,6 +226,10 @@
         };
         xhr.onerror = xhr.ontimeout = fail; xhr.send();
     }
+    var landmarks=window.offlineLandmarks(map, camera, requestJson, function(){
+        return {following:live && follow, height:viewport && viewport.visible, active:hostActive, compact:preview,
+            mode:mode, guidance:directLive && viewport};
+    });
     var tilePixels=Number(query.get("pixels")) || 256;
     function packTileUrl(p) {
         var path="tiles/"+p.id+"/{z}/{x}/{y}";
@@ -213,7 +262,10 @@
                 var options={minZoom:Math.max(0,p.min-2),minNativeZoom:p.min, maxNativeZoom:p.mapsforge?21:p.max};
                 if(p.mapsforge) options.className="offline-vector-tiles";
                 if(p.bounds[0]<=p.bounds[2]) options.bounds=[[p.bounds[1],p.bounds[0]],[p.bounds[3],p.bounds[2]]];
-                if(!layers[key])register(key,packTileUrl(p),options,p.name,p.credit || ("离线地图 · "+p.name));
+                if(!layers[key]){
+                    register(key,packTileUrl(p),options,p.name,p.credit || ("离线地图 · "+p.name));
+                    if(p.mapsforge)landmarks.watchArea(layers[key].layer,p.id);
+                }
             });
             next(true);
         }, function(){if(request===packRequest){var changed=!packReadError;packReadError=true;next(changed);}});
@@ -262,6 +314,9 @@
         checkCoverage();
     });
     function setLayer(force) {
+        // The first camera move also emits moveend. Don't start the basemap
+        // from that callback before Leaflet has drawn the rider and track.
+        if(!liveLayerReady)return;
         if(policy){policy.apply(priority,preference,region,force);return;}
         var p=packForKey("pack-"+query.get("pack")),key=p?"pack-"+p.id:"offline";
         if(key===selected && !force)return;
@@ -305,6 +360,7 @@
     var androidAssets=location.hostname==="appassets.androidplatform.net", localShadePreference=null;
     if(priority && mode!=="area"){
         policy=new window.RoadMapPolicy(map,{packs:function(){return packs;},layers:layers,packBounds:packBounds,
+            labels:landmarks.setCells,
             contains:contains,visibleBounds:visibleBounds,focus:offlineFocus,tileUrl:packTileUrl,escape:escapeHtml,
             report:function(title,status,credits,actual){
                 source.textContent=title;failure=status;coverage="";credit=credits;selected=actual || "";
@@ -318,7 +374,12 @@
     };
     window.refreshMapCatalog=function(){
         if(!packsReady)return;
-        loadPacks(function(changed){if(changed){if(policy)policy.refreshLocal();else setLayer(true);}});
+        loadPacks(function(changed){
+            if(!changed)return;
+            landmarks.invalidate();
+            if(policy)policy.refreshLocal();
+            else setLayer(true);
+        });
     };
     var terrainAvailable=false, terrainEnabled=false, terrainShade=null, terrainVersion=0, terrainRevision=0, coverageFrame=null, boundaryVersion=0;
     function paintTerrain() {
@@ -504,66 +565,190 @@
             pendingInitialFit=false;
             return true;
         }
-        map.fitBounds(extent,{paddingTopLeft:viewport.topLeft,paddingBottomRight:viewport.bottomRight,maxZoom:17,animate:false});
+        var topLeft=viewport.topLeft,bottomRight=viewport.bottomRight;
+        if(trim) {
+            // Leave room for the native endpoint selector, the two pins and the fit button.
+            var height=map.getSize().y;
+            topLeft=[30,Math.min(92,height*.3)];bottomRight=[32,Math.min(78,height*.25)];
+        } else if(directLive)bottomRight=liveBottomPadding();
+        else if(live && browsing===false && !last) {
+            // The follow camera extends its surface beyond the screen to keep the
+            // rider low. Do not count this hidden strip as space for the course.
+            var screen=camera.screenSize(),extra=map.getSize().subtract(screen),wide=screen.x>screen.y;
+            topLeft=wide?[Math.min(340,screen.x*.46),24]:[30,Math.min(225,screen.y*.36)];
+            bottomRight=wide?[70,Math.min(124,screen.y*.36)]:[30,Math.min(240,screen.y*.36)];
+            bottomRight=L.point(bottomRight).add(extra);
+        }
+        map.fitBounds(extent,{paddingTopLeft:topLeft,paddingBottomRight:bottomRight,maxZoom:17,animate:false});
         pendingInitialFit=false;
         return true;
     }
     function followState(value) {
         follow=value; id("follow").classList.toggle("active",value); id("follow").setAttribute("aria-pressed",String(value));
         if(camera)camera.follow(value);
+        landmarks.refresh();
     }
-    var pendingRideCenter=false;
+    var pendingRideCenter=false, rideZoom=17.5, targetZoom=null, scaleTimer=0;
+    function scaleAllowed(){
+        return directLive && follow && !browsing && last && hostActive && !document.hidden &&
+            !viewport.hidden && !camera.pointerCount() && !zooming && targetZoom!=null && rideZoom!==targetZoom;
+    }
+    function planScale(){
+        clearTimeout(scaleTimer);scaleTimer=0;
+        if(!scaleAllowed())return;
+        // Show an approaching junction promptly. Wait for a steady stretch before pulling back.
+        scaleTimer=setTimeout(function(){
+            scaleTimer=0;
+            if(!scaleAllowed())return;
+            rideZoom=targetZoom;
+            centerVisible(last,rideZoom,true);
+        },targetZoom>rideZoom ? 500 : 3500);
+    }
+    function liveBottomPadding(){
+        // In direct mode the map keeps its leading offset during a gesture. Only
+        // the part of the enlarged north-up surface inside the WebView is visible.
+        return L.point(viewport.bottomRight).add(map.getSize().subtract(camera.screenSize()));
+    }
     function centerRider(zoom){
         if(!last)return;
-        pendingRideCenter=!hostActive || viewport.hidden;
+        pendingRideCenter=!hostActive || viewport.hidden || directLive && (camera.pointerCount()>0 || zooming);
         if(!pendingRideCenter)centerVisible(last,zoom);
     }
-    window.setMapBrowsing=function(enabled) {
-        var wasBrowsing=browsing;browsing=!!enabled && !preview;
-        id("mapAccess").hidden=!browsing;
-        document.body.classList.toggle("instrument-map",!browsing);
+    function setInput(enabled) {
+        id("mapAccess").hidden=!enabled;
         [map.dragging,map.touchZoom,map.doubleClickZoom,map.scrollWheelZoom,map.keyboard].forEach(function(handler){
-            if(handler)handler[browsing?"enable":"disable"]();
+            if(handler)handler[enabled?"enable":"disable"]();
         });
+    }
+    window.setMapBrowsing=function(enabled) {
+        if(directLive)return;
+        var wasBrowsing=browsing;browsing=!!enabled && !preview;
+        setInput(browsing);
+        document.body.classList.toggle("instrument-map",!browsing);
+        if(camera){camera.browse(browsing);showMessage();}
         if(live && wasBrowsing===true && !browsing){
+            // The first track batch can arrive after the rider has already left the overview.
+            recordedOverview=false;fitAfterZoom=false;
             closeLayers();followState(true);
-            centerRider(Math.max(15,map.getZoom()));
+            centerRider(Math.max(rideZoom,map.getZoom()));
         }
+        if(live && !browsing)initialFit();
+    };
+    function cancelTap(){clearTimeout(tapTimer);tapTimer=0;}
+    function detachLive(){
+        if(!directLive || !inputEnabled || !hostActive)return;
+        cancelTap();skipTap=true;
+        takeCamera();
+        if(!follow)return;
+        pendingRideCenter=false;browsing=true;
+        followState(false);
+        planScale();
+        if(useNativePicker)location.href="/map/live-detached";
+    }
+    if(live)window.setLiveMapState=function(enabled,detached,tools){
+        var first=!directLive;
+        enabled=!!enabled;detached=!!detached;
+        if(first) {
+            directLive=true;
+            document.body.classList.add("direct-live");
+            id("follow").hidden=true;
+            // Never resize the geographic surface in response to a drag or its
+            // native acknowledgement. Both would move the point under the finger.
+            camera.browse(false);
+            updateViewport();
+        }
+        if(first || inputEnabled!==enabled){inputEnabled=enabled;setInput(enabled);}
+        if(!enabled)cancelTap();
+        document.body.classList.toggle("instrument-map",!enabled || !tools);
+        browsing=detached;
+        if(detached && follow) {
+            pendingRideCenter=false;
+            followState(false);
+        } else if(!detached && !follow) {
+            recordedOverview=false;fitAfterZoom=false;
+            map.stop();followState(true);
+            if(last)centerRider(rideZoom);
+            else {pendingInitialFit=true;userMoved=false;}
+        }
+        showMessage();
+        if(!detached)initialFit();
+        if(first || detached || !scaleTimer)planScale();
     };
     var zooming=false, fitAfterZoom=false;
     id("fit").onclick=function(){
-        userMoved=true;followState(false);
+        if(directLive)detachLive();
+        else {userMoved=true;followState(false);}
         if(zooming)fitAfterZoom=true;else fit();
     };
     if(mode==="area" || terrainLibrary){id("fit").title="查看覆盖范围";id("fit").setAttribute("aria-label","查看覆盖范围");}
     id("follow").hidden=!live && !replay;
     followState(live);
     var replayPoint=null;
-    id("follow").onclick=function(){ followState(!follow); var point=replay?replayPoint:last; if(follow && point) centerVisible(point,Math.max(15,map.getZoom())); };
-    function takeCamera(){userMoved=true;trimFitRequested=false;fitAfterZoom=false;}
-    map.on("dragstart", function(){takeCamera();if(live || replay)followState(false);});
+    id("follow").onclick=function(){ followState(!follow); var point=replay?replayPoint:last; if(follow && point) centerVisible(point,Math.max(live?rideZoom:15,map.getZoom())); };
+    function takeCamera(){userMoved=true;trimFitRequested=false;fitAfterZoom=false;recordedOverview=false;}
+    map.on("dragstart", function(){
+        if(directLive){detachLive();return;}
+        takeCamera();if(live || replay)followState(false);
+    });
     // A pinch or explicit zoom before delayed route data arrives also owns the view.
-    id("map").addEventListener("touchstart",takeCamera,{passive:true});
-    id("map").addEventListener("pointerdown",takeCamera,{passive:true});
+    function legacyInput(){if(!directLive)takeCamera();}
+    id("map").addEventListener("touchstart",legacyInput,{passive:true});
+    id("map").addEventListener("pointerdown",legacyInput,{passive:true});
     if(camera){
-        id("map").addEventListener("pointerdown",camera.input,{passive:true});
-        window.addEventListener("pointerup",camera.release,{passive:true});
-        window.addEventListener("pointercancel",camera.release,{passive:true});
+        window.addEventListener("pointerdown",cancelTap,{passive:true,capture:true});
+        id("map").addEventListener("pointerdown",function(e){
+            if(directLive && !inputEnabled)return;
+            camera.input(e);
+            planScale();
+            skipTap=camera.pointerCount()>1;
+        },{passive:true});
+        function releasePointer(e){
+            if(e.type==="pointercancel")skipTap=true;
+            camera.release(e);
+            if(directLive && follow && !camera.pointerCount()) {
+                planScale();
+                if(pendingRideCenter)centerRider(rideZoom);
+                else if(!last)initialFit();
+            }
+        }
+        window.addEventListener("pointerup",releasePointer,{passive:true});
+        window.addEventListener("pointercancel",releasePointer,{passive:true});
+        map.on("dblclick",detachLive);
+        id("map").addEventListener("wheel",function(e){if(e.deltaY)detachLive();},{passive:true});
+        map.on("click",function(e){
+            if(!directLive || !inputEnabled || !hostActive || !useNativePicker || skipTap || !e.originalEvent || e.originalEvent.detail>1)return;
+            cancelTap();
+            // Give Leaflet time to turn a pair of touch clicks into a double tap.
+            tapTimer=setTimeout(function(){
+                if(inputEnabled && hostActive && !document.hidden && !skipTap)location.href="/map/live-tap";
+            },330);
+        });
     }
     id("map").addEventListener("keydown",takeCamera);
-    map.on("zoomstart",function(){zooming=true;if(!pendingInitialFit)userMoved=true;});
+    map.on("zoomstart",function(){
+        zooming=true;
+        // Leaflet also emits zoomstart on setView, camera rotation and resize.
+        // Only a pinch in progress is user input here.
+        if(directLive && map.touchZoom._zooming)detachLive();
+        if(!pendingInitialFit || live && browsing && liveReady)userMoved=true;
+    });
     map.on("zoomend",function(){
         zooming=false;
-        if(fitAfterZoom){fitAfterZoom=false;requestAnimationFrame(fit);}
+        if(fitAfterZoom){fitAfterZoom=false;requestAnimationFrame(function(){if(!directLive || !follow)fit();});}
+        else if(directLive && pendingRideCenter && follow)centerRider(rideZoom);
     });
     window.addEventListener("resize",function(){ if(camera)camera.resize();map.invalidateSize({animate:false,pan:false});updateViewport();initialFit();drawLayerIcon(); });
     function marker(point,end) {
         return L.marker(point,{interactive:false,keyboard:false,title:end?"终点":"起点",
             icon:L.divIcon({className:"route-pin "+(end?"finish":"start"),iconSize:[24,24],
-                iconAnchor:[12,12],html:"<span></span>"})}).addTo(map);
+                iconAnchor:[12,12],html:"<span>"+(trim?(end?"终":"起"):"")+"</span>"})}).addTo(map);
     }
     function newLine(points) {
         var dark = query.get("theme") === "dark";
+        if(live)return [
+            L.polyline(points,{color:dark?"#18211f":"#faf9f5",weight:10,opacity:1,interactive:false,smoothFactor:1}).addTo(map),
+            L.polyline(points,{color:dark?"#8c9f91":"#687f70",weight:4,opacity:1,interactive:false,smoothFactor:1}).addTo(map)
+        ];
         return [L.polyline(points,{color:dark?"#18211f":"#fff",weight:7,opacity:.94,interactive:false,smoothFactor:1}).addTo(map),
             L.polyline(points,{color:replay?"#8a978b":dark?"#b6d0a9":"#3d6049",weight:4,opacity:1,interactive:false,smoothFactor:1}).addTo(map)];
     }
@@ -571,7 +756,7 @@
     function updateFitAvailable(){
         var button=id("fit");
         button.disabled=!(drawOrigin || bounds.isValid() || (courseBounds && courseBounds.isValid()));
-        var title=trim?"查看所选赛段":mode==="draw"?(courseBounds?"查看绘制路线":"回到绘制起始位置"):null;
+        var title=trim?"查看所选路线":mode==="draw"?(courseBounds?"查看绘制路线":"回到绘制起始位置"):null;
         if(title){button.title=title;button.setAttribute("aria-label",title);}
     }
     updateFitAvailable();
@@ -607,12 +792,16 @@
         }
         if(!courseRenderer){
             var pane=map.createPane("courseLines");pane.style.zIndex=385;pane.style.pointerEvents="none";
-            courseRenderer=L.canvas({pane:"courseLines",padding:.15});
+            courseRenderer=(useSvg?L.svg:L.canvas)({pane:"courseLines",padding:.15});
         }
         courseBounds=L.latLngBounds(paths);
         var dark=query.get("theme")==="dark";
         var options={renderer:courseRenderer,interactive:false,smoothFactor:1,lineCap:"round"};
-        courseStrokes=[
+        courseStrokes=live?[
+            L.polyline(paths,Object.assign({},options,{color:dark?"#10291f":"#fffdf3",weight:12})).addTo(map),
+            L.polyline(paths,Object.assign({},options,{color:dark?"#397657":"#103e2b",weight:9})).addTo(map),
+            L.polyline(paths,Object.assign({},options,{color:dark?"#90e6b5":"#19734b",weight:6})).addTo(map)
+        ]:[
             L.polyline(paths,Object.assign({},options,{color:dark?"#243044":"#fff",weight:7,opacity:.92})).addTo(map),
             L.polyline(paths,Object.assign({},options,{color:dark?"#c3b1ff":"#664fa4",weight:4,dashArray:"8 6",opacity:1})).addTo(map)
         ];
@@ -620,8 +809,8 @@
     var guideMarker=null;
     window.setGuidePoint=function(point) {
         if(guideMarker){ map.removeLayer(guideMarker); guideMarker=null; }
-        if(point)guideMarker=L.circleMarker(point,{radius:9,color:"#ffffff",weight:3,
-            fillColor:"#cb682d",fillOpacity:1,interactive:false}).addTo(map);
+        if(point)guideMarker=L.circleMarker(point,{radius:live?7:9,color:"#ffffff",weight:3,
+            fillColor:live?"#f56735":"#cb682d",fillOpacity:1,interactive:false}).addTo(map);
     };
     if(mode==="draw") window.drawingCenter=function(){
         var center=map.getCenter().wrap();
@@ -647,14 +836,71 @@
         else {
             drawCourse(courseData,last?last[1]:map.getCenter().lng);
             updateFitAvailable();
+            if(live)initialFit();
             if(mode==="area" && bounds.isValid() && courseBounds && !userMoved)fit();
         }
     };
     // During a drag only two indices cross the WebView boundary. The full track stays in this map.
     var trimRuns=[], trimCount=0, trimLine, trimHalo, trimRange, trimFrame, trimBounds, trimFitRequested=false;
+    var trimFocus=null, trimFocusRequest=0, trimHint="", trimHintTimer;
     function trimPoint(path,index) {
         var i=Math.floor(index), a=path[i], b=path[Math.min(i+1,path.length-1)], f=index-i;
         return [a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f];
+    }
+    // Pick on the original edges, never the simplified stroke or dashed links. Project
+    // once at zoom zero so subsequent taps only need the current scale and touch point.
+    function trimCandidates(point) {
+        var center=map.project(point,0), scale=map.getZoomScale(map.getZoom(),0), radius=18/scale, hits=[];
+        trimRuns.forEach(function(run){
+            if(!run.xy) {
+                run.xy=new Float64Array(run.path.length*2);
+                run.path.forEach(function(p,i){
+                    var xy=map.project(p,0);
+                    run.xy[2*i]=xy.x;run.xy[2*i+1]=xy.y;
+                });
+            }
+            var xy=run.xy, best=null;
+            for(var i=0;i+3<xy.length;i+=2){
+                var x=xy[i]-center.x,y=xy[i+1]-center.y,dx=xy[i+2]-xy[i],dy=xy[i+3]-xy[i+1];
+                var length2=dx*dx+dy*dy;
+                if(!length2)continue;
+                // Adjacent edges form one visit only if their shared point stayed
+                // inside the hit area. This also handles a sparse out-and-back GPX.
+                if(x*x+y*y>radius*radius)best=null;
+                var t=Math.max(0,Math.min(1,-(x*dx+y*dy)/length2));
+                var px=x+t*dx,py=y+t*dy,d2=px*px+py*py;
+                if(d2>radius*radius || best && d2>=best.d2)continue;
+                if(!best){best={};hits.push(best);}
+                best.d2=d2;best.index=run.offset+i/2+t;
+            }
+        });
+        if(!hits.length)return [];
+        hits.sort(function(a,b){return a.d2-b.d2 || a.index-b.index;});
+        var limit=Math.sqrt(hits[0].d2)+5/scale;
+        return hits.slice(0,5).filter(function(hit){return hit.d2<=limit*limit;})
+            .map(function(hit){return hit.index;}).sort(function(a,b){return a-b;});
+    }
+    if(trim && useNativePicker){
+        function clearTrimHint(){
+            if(trimHint){clearTimeout(trimHintTimer);trimHint="";showMessage();}
+        }
+        id("map").addEventListener("pointerdown",function(e){clearTrimHint();cancelTap();skipTap=!e.isPrimary;},{passive:true});
+        id("map").addEventListener("pointercancel",function(){cancelTap();skipTap=true;},{passive:true});
+        map.on("dragstart zoomstart dblclick",function(){cancelTap();skipTap=true;});
+        map.on("click",function(e){
+            if(skipTap || !trimRange || !e.originalEvent || e.originalEvent.detail>1)return;
+            cancelTap();
+            // A second touch may turn this tap into a pinch or a double-tap zoom.
+            tapTimer=setTimeout(function(){
+                if(skipTap || !hostActive || browsing===false || document.hidden)return;
+                var indices=trimCandidates(e.latlng);
+                if(indices.length)location.href="/map/trim-pick?indices="+indices.map(function(i){return i.toFixed(7);}).join(",");
+                else {
+                    trimHint="请点在路线实线上";showMessage();
+                    trimHintTimer=setTimeout(clearTrimHint,1600);
+                }
+            },330);
+        });
     }
     function paintTrim() {
         trimFrame=null;
@@ -675,9 +921,20 @@
         trimHalo.setLatLngs(selected);trimLine.setLatLngs(selected);
         if(!startPin){startPin=marker(a,false);endPin=marker(b,true);}
         startPin.setLatLng(a);endPin.setLatLng(b);
-        if(trimFitRequested && fit()) trimFitRequested=false;
+        if(trimFocus!==null) {
+            var run=trimRuns.find(function(r){return trimFocus>=r.offset && trimFocus<=r.offset+r.path.length-1;});
+            if(run) {
+                takeCamera();
+                centerVisible(trimPoint(run.path,trimFocus-run.offset),Math.max(17,map.getZoom()));
+            }
+            trimFocus=null;
+        } else if(trimFitRequested && fit()) trimFitRequested=false;
     }
-    window.setTrimRange=function(from,to,fitSelection) {
+    window.setTrimRange=function(from,to,fitSelection,focus,request) {
+        cancelTap();
+        if(Number.isFinite(focus) && request && request!==trimFocusRequest) {
+            trimFocusRequest=request;trimFocus=focus;
+        }
         trimFitRequested=!!fitSelection && (!!trimRange || !userMoved);
         trimRange=[from,to];
         if(!trimFrame)trimFrame=requestAnimationFrame(paintTrim);
@@ -736,10 +993,13 @@
         if(!recordedOverview || !initialized || !bounds.isValid() || viewport.hidden || !hostActive)return;
         followState(false);userMoved=true;
         if(camera)camera.fit();
-        map.fitBounds(bounds,{paddingTopLeft:viewport.topLeft,paddingBottomRight:viewport.bottomRight,maxZoom:17,animate:false});
+        map.fitBounds(bounds,{paddingTopLeft:viewport.topLeft,paddingBottomRight:directLive?liveBottomPadding():viewport.bottomRight,maxZoom:17,animate:false});
         recordedOverview=false;
     }
-    window.showRecordedOverview=function(){if(live){recordedOverview=true;fitRecorded();}};
+    window.showRecordedOverview=function(){
+        if(directLive)detachLive();
+        if(live && browsing){recordedOverview=true;fitRecorded();}
+    };
     function staticRoute(runs) {
         var points=0;
         var paths=displayPaths(runs,null);
@@ -754,7 +1014,7 @@
                     L.polyline([previous[previous.length-1],run[0]],{color:"#788681",weight:3,dashArray:"3 6",interactive:false}).addTo(map);
                 }
                 trimRuns.push({path:run,offset:trimCount});trimCount+=run.length;
-                L.polyline(run,{color:query.get("theme")==="dark"?"#9ca6a1":"#687672",opacity:.5,weight:3,interactive:false}).addTo(map);
+                L.polyline(run,{color:query.get("theme")==="dark"?"#a2aba7":"#77837f",opacity:.68,weight:3,interactive:false}).addTo(map);
             } else if(run.length===1) L.circleMarker(run[0],{radius:3,color:"white",weight:2,fillColor:"#3d6049",fillOpacity:1}).addTo(map);
             else {
                 var strokes=newLine(run);
@@ -763,8 +1023,9 @@
         });
         if(!last) { setLayer(false); routeError="这次骑行没有定位点"; showMessage(); return; }
         if(trim) {
-            trimHalo=L.polyline([],{color:"#ffffff",weight:8,interactive:false}).addTo(map);
-            trimLine=L.polyline([],{color:"#306b50",weight:5,interactive:false}).addTo(map);
+            var night=query.get("theme")==="dark";
+            trimHalo=L.polyline([],{color:night?"#18211f":"#ffffff",weight:9,interactive:false}).addTo(map);
+            trimLine=L.polyline([],{color:night?"#91d7ac":"#306b50",weight:5,interactive:false}).addTo(map);
         }
         updateFitAvailable();
         if(!trim){startPin=marker(first,false); if(points>1)endPin=marker(last,true);}
@@ -772,8 +1033,9 @@
             var p=[Number(query.get("lat")),Number(query.get("lon"))];
             if(isFinite(p[0]) && isFinite(p[1])) {
                 p[1]+=360*Math.round((bounds.getCenter().lng-p[1])/360);
-                L.circleMarker(p,{radius:8,weight:3,color:"white",fillColor:"#156aca",fillOpacity:1}).addTo(map)
-                    .bindTooltip("所选时刻",{permanent:true,direction:"top",offset:[0,-9]});
+                var supply=query.get("supply")==="true";
+                L.circleMarker(p,{radius:8,weight:3,color:"white",fillColor:supply?"#ce582b":"#156aca",fillOpacity:1}).addTo(map)
+                    .bindTooltip(supply?"补给点":"所选时刻",{permanent:true,direction:"top",offset:[0,-9]});
                 pendingFocus=p;
             }
         }
@@ -782,10 +1044,9 @@
         if(trim)paintTrim();
         setLayer(false);
         if(query.get("pauseLinks")==="true") requestJson("pause-links.json",function(links){
-            displayPaths(links,bounds.getCenter().lng).forEach(function(pair){
-                if(pair.length===2 && map.distance(pair[0],pair[1])<=60)
-                    L.polyline(pair,{color:"#808982",weight:3,dashArray:"3 5",interactive:false}).addTo(map);
-            });
+            // Only the approved joins are drawn. Leave hillPaths and replay distances untouched.
+            var pairs=displayPaths(links,bounds.getCenter().lng).filter(function(pair){return pair.length===2;});
+            if(pairs.length)newLine(pairs)[0].bringToBack();
         },function(){});
         if(replay) loadReplay();
         else if(preview && !trim)requestJson("replay.json",function(rows){if(rows.length)window.RoadReplay(map,rows,function(){},true)(Infinity,"speed");},function(){});
@@ -813,16 +1074,35 @@
         requestJson("route.json",function(runs){routeRetry=null;routeError="";staticRoute(runs);showMessage();},
             function(){setLayer(false);routeError="骑行路线未能载入";routeRetry=loadRoute;showMessage();});
     }
-    var time=0, row=0, priorTime=0, segment=null, strokes, tail=[], fetching=false, timer, lastUpdate=0, hostActive=true, liveReady=false;
+    var time=0, row=0, priorTime=0, priorRow=0, segment=null, strokes, tail=[], fetching=false, timer, lastUpdate=0, hostActive=true, liveReady=false;
+    function startLiveLayer() {
+        if(liveLayerReady || !packsReady)return;
+        clearTimeout(liveLayerFallback);
+        var initialPack=priority==="offline" && packForKey("pack-"+region);
+        if(initialPack && !last && pendingInitialFit && !userMoved && follow && !camera.pointerCount() && !zooming)
+            map.setView(packBounds(initialPack,map.getCenter().lng).getCenter(),
+                Math.max(initialPack.min,Math.min(13,initialPack.max)),{animate:false});
+        liveLayerReady=true;
+        setLayer(false);
+    }
+    function scheduleLiveLayer() {
+        if(liveLayerReady || !packsReady)return;
+        clearTimeout(liveLayerFallback);
+        if(!last){startLiveLayer();return;}
+        // Give the real position one paint before MapLibre initializes WebGL.
+        requestAnimationFrame(function(){requestAnimationFrame(startLiveLayer);});
+    }
     window.setHostActive=function(value) {
         hostActive=!!value;
+        landmarks.refresh();
         if(camera)camera.active(hostActive && !document.hidden);
+        if(!hostActive || !scaleTimer)planScale();
         if(policy)policy.active(hostActive);
-        if(!hostActive) clearTimeout(timer);
+        if(!hostActive){clearTimeout(timer);cancelTap();}
         else {
             initialFit();
             if(trim)paintTrim();
-            if(live && pendingRideCenter && follow)centerRider(Math.max(15,map.getZoom()));
+            if(live && pendingRideCenter && follow)centerRider(directLive?rideZoom:Math.max(rideZoom,map.getZoom()));
             if(live && liveReady)refresh();
         }
     };
@@ -837,8 +1117,8 @@
         batch.forEach(function(r) {
             time=r[0]; row=r[1];
             if(r.length===4 || (r.length>=5 && (typeof r[3]!=="number" || typeof r[4]!=="number" ||
-               !isFinite(r[3]) || !isFinite(r[4]) || Math.abs(r[3])>90))){
-                flush();strokes=null;tail=[];segment=null;return;
+               !isFinite(r[3]) || !isFinite(r[4]) || Math.abs(r[3])>90 || Math.abs(r[4])>180))){
+                flush();strokes=null;tail=[];segment=null;priorRow=0;return;
             }
             if(r.length<5)return;
             var lng=r[4];
@@ -846,14 +1126,16 @@
             var p=[r[3],lng];
             var cut=segment!==r[2] || time-priorTime>5000 || time<priorTime;
             if(camera)camera.fix(p,time,cut);
-            if(cut) { flush(); strokes=null;tail=[]; }
-            if(!last || cut || last[0]!==p[0] || last[1]!==p[1]) {
+            // A pause join is for the stroke alone. Empty slots advance row but not priorRow.
+            var join=segment!==r[2] && time>priorTime && priorRow>0 && r[5]===priorRow;
+            if(cut && !join) { flush(); strokes=null;tail=[]; }
+            if(!tail.length || last[0]!==p[0] || last[1]!==p[1]) {
                 // Completed chunks retain their projected geometry while new fixes arrive.
                 if(tail.length>=256) { flush();tail=[tail[tail.length-1]];strokes=null; }
                 tail.push(p);changed=true;
             }
             if(!first)first=p;
-            bounds.extend(p);last=p;priorTime=time;segment=r[2];lastUpdate=Date.now();
+            bounds.extend(p);last=p;priorTime=time;priorRow=row;segment=r[2];lastUpdate=Date.now();
         });
         flush();
     }
@@ -864,30 +1146,55 @@
         requestJson("track.json?t="+time+"&row="+row,function(batch) {
             fetching=false;append(batch);
             if(batch.length===1200) { if(hostActive && !document.hidden)timer=setTimeout(refresh,0); return; }
-            routeError=last ? "" : "正在等待本次骑行的定位";
+            routeError="";
+            trackChecked=true;
+            locationHint=last ? "" : "正在等待本次骑行的定位";
             if(last) {
+                pendingInitialFit=false;
                 if(!initialized) {
                     if(courseBounds && Math.abs(courseBounds.getCenter().lng-last[1])>180)drawCourse(courseData,last[1]);
-                    if(follow)centerRider(16);
+                    if(follow){camera.follow(true);centerRider(rideZoom);if(!scaleTimer)planScale();}
                     updateFitAvailable();
                     startPin=marker(first,false);
-                    endPin=L.marker(last,{interactive:false,icon:L.divIcon({className:"rider-dot",html:"<span></span>",iconSize:[34,34],iconAnchor:[17,17]})}).addTo(map);
+                    var rider=L.divIcon({className:"rider-dot",iconSize:[44,44],iconAnchor:[22,22],
+                        html:'<span><svg viewBox="0 0 44 44" aria-hidden="true">'+
+                            '<path d="M20 5Q22 1 24 5L38 35Q39.5 39.5 35 38L24 33Q22 32 20 33L9 38Q4.5 39.5 6 35Z"/>'+
+                            '</svg></span>'});
+                    endPin=L.marker(last,{interactive:false,zIndexOffset:1000,icon:rider}).addTo(map);
                     camera.mark();
                     initialized=true;
                     fitRecorded();
                 } else if(batch.length) {
                     endPin.setLatLng(last);
                     var position=map.latLngToContainerPoint(last).subtract(map.getSize().divideBy(2)), size=camera.screenSize();
-                    if(follow && Math.hypot(position.x,position.y)>Math.min(size.x,size.y)*.16)centerVisible(last,map.getZoom());
+                    var tolerance=browsing?Math.min(size.x,size.y)*.16:1;
+                    if(follow && !zooming && Math.hypot(position.x,position.y)>tolerance)centerRider(map.getZoom());
                 }
-            var fresh=time-priorTime<=5000 && Date.now()-lastUpdate<=5500;
+                var fresh=time-priorTime<=5000 && Date.now()-lastUpdate<=5500;
                 var dot=endPin.getElement();if(dot)dot.classList.toggle("stale",!fresh);
                 setLayer(false);
-                if(!fresh)routeError="显示最近一次定位";
-            }
+                if(!fresh)locationHint="显示最近一次定位";
+            } else initialFit();
+            scheduleLiveLayer();
             showMessage();
             if(hostActive && !document.hidden)timer=setTimeout(refresh,1800);
-        },function(){fetching=false;routeError="暂时无法读取轨迹，正在重试";showMessage();if(hostActive && !document.hidden)timer=setTimeout(refresh,3500);});
+        },function(){
+            fetching=false;routeError="暂时无法读取轨迹，正在重试";
+            startLiveLayer();showMessage();
+            if(hostActive && !document.hidden)timer=setTimeout(refresh,3500);
+        });
+    }
+    if(live) {
+        // Match the native ride page from the very first frame, including
+        // camera lead. Don't briefly show browser controls or resize the
+        // surface on top of the first vector layer.
+        if(useNativePicker && query.has("courseUp")) {
+            window.setLiveMapState(false,false,false);
+            var initialBearing=query.has("bearing")?Number(query.get("bearing")):null;
+            camera.set(query.get("courseUp")==="true",query.get("moving")==="true",initialBearing,true);
+        }
+        liveReady=true;refresh();
+        document.addEventListener("visibilitychange",function(){camera.active(!document.hidden && hostActive);planScale();if(!document.hidden && hostActive) refresh(); else clearTimeout(timer);});
     }
     loadTerrain();
     loadTerrainCoverage();
@@ -916,11 +1223,10 @@
             pendingInitialFit=false;
             setLayer(false);
         } else if(live) {
-            var initialPack=priority==="offline" && packForKey("pack-"+region);
-            if(initialPack && !userMoved)map.setView(packBounds(initialPack,map.getCenter().lng).getCenter(),
-                Math.max(initialPack.min,Math.min(13,initialPack.max)),{animate:false});
-            setLayer(false);liveReady=true;refresh();
-            document.addEventListener("visibilitychange",function(){camera.active(!document.hidden && hostActive);if(!document.hidden && hostActive) refresh(); else clearTimeout(timer);});
+            if(trackChecked || routeError)scheduleLiveLayer();
+            // A long ride can span many local batches. Keep the map usable
+            // even if the track reader is slow or stops responding.
+            else liveLayerFallback=setTimeout(startLiveLayer,750);
         } else if(terrainLibrary || mode==="terrain-select")setLayer(false);
         else loadRoute();
     });

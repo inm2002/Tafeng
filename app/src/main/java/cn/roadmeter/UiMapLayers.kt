@@ -53,13 +53,16 @@ internal const val terrainShadePreference="mapTerrainShade"
                                        activeMapSource:String?=null, mixedMapSources:Boolean=false) {
     val app=LocalContext.current.applicationContext
     val sources=rememberMapSources(prefs)
+    // The WebView reports actual tile sources once, when opening the sheet.
+    val openedWith=remember(prefs) { sources }
+    val covered=currentOfflinePackId!=null || activeMapSource?.startsWith("pack-")==true
     val shade=rememberTerrainShading(prefs)
     val revision by TerrainElevationStore.revision.collectAsState()
     val terrain=remember(app) { TerrainElevationStore(app) }
     val maps=remember(app) { OfflineMaps.get(app) }
     val installed by produceState<List<OfflineMapPack>?>(null, maps,currentOfflinePackId,activeMapSource) {
         value=null
-        if(currentOfflinePackId!=null || activeMapSource?.startsWith("pack-")==true)
+        if(covered)
             value=withContext(Dispatchers.IO) { maps.packs() }
     }
     val available by produceState<Boolean?>(null,terrain,revision) {
@@ -75,8 +78,18 @@ internal const val terrainShadePreference="mapTerrainShade"
             }
             HorizontalDivider(color=rc.line)
             Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState()).padding(start=16.dp,end=16.dp,bottom=16.dp)) {
-                val status=mapLayerStatus(activeMapSource,currentOfflinePackId,mapCenterKnown,installed.orEmpty(),mixedMapSources)
+                val status=when {
+                    sources==openedWith -> mapLayerStatus(activeMapSource,currentOfflinePackId,mapCenterKnown,installed.orEmpty(),mixedMapSources)
+                    sources.preferOffline!=openedWith.preferOffline -> if (sources.preferOffline) "已设为离线优先" else "已设为在线优先"
+                    else -> "已选在线样式 · "+BaseMapStyle.from(sources.online).title
+                }
                 if(status!=null) Label(status,Modifier.padding(horizontal=4.dp,vertical=10.dp))
+                if(covered) {
+                    Toggle("优先使用离线地图",if(sources.preferOffline)
+                        "全局设置 · 超出已下载范围时使用在线地图。"
+                    else "全局设置 · 在线优先，网络不佳时使用离线地图。",
+                        sources.preferOffline,maps::setPreferOffline)
+                }
                 Caption("在线地图样式",13,rc.muted,Modifier.padding(top=12.dp,bottom=6.dp))
                 Column(Modifier.fillMaxWidth().selectableGroup().clip(RoadShape.inset).background(rc.surface)) {
                     BaseMapStyle.entries.forEachIndexed { index,style ->

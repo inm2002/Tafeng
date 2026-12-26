@@ -5,7 +5,7 @@ import java.time.ZoneId
 
 /** Only values rendered on the home page; pressure/GNSS samples and ride trends are intentionally absent. */
 internal data class HomeDisplayKey(
-    val gpsStatus:String,val powerName:String?,val powerStatus:String,val heartName:String?,val heartStatus:String,
+    val gps:GpsSignal,val powerName:String?,val powerStatus:String,val heartName:String?,val heartStatus:String,
     val watts:Int?,val heart:Int?,val powerBatteryPercent:Int?,val heartBatteryPercent:Int?,val weatherStatus:String,val weatherPlace:String?,
     val temperature:Double?,val windSpeed:Double?,val windFrom:Double?,val weatherFetchedAt:Long?,
     val localDay:Long,val weatherOlderThanDay:Boolean,val lastWeatherTime:Long?,
@@ -20,7 +20,7 @@ internal fun HomeDisplayKey.weatherDisplay()=HomeWeatherDisplay(weatherStatus,we
 internal fun homeDisplayKey(live:Live,powerName:String?,powerStatus:String,heartName:String?,heartStatus:String,
                             nowMs:Long=System.currentTimeMillis(),zone:ZoneId=ZoneId.systemDefault()):HomeDisplayKey {
     val weather=live.weather
-    return HomeDisplayKey(live.gpsStatus,powerName,powerStatus,heartName,heartStatus,live.power,live.hr,
+    return HomeDisplayKey(live.gps,powerName,powerStatus,heartName,heartStatus,live.power,live.hr,
         live.powerBatteryPercent,live.heartBatteryPercent,
         live.weatherStatus,weather?.let(::weatherPlaceTitle),weather?.current?.temperatureC,
         weather?.current?.windSpeedMps,weather?.current?.windFromDegrees,weather?.fetchedAtMs,
@@ -32,8 +32,10 @@ internal fun homeDisplayKey(live:Live,powerName:String?,powerStatus:String,heart
 
 /** Preview sampling policy is independent of UI refresh policy and never lowers recording quality. */
 internal data class LocationCapturePolicy(val intervalMs:Long,val pressure:Boolean,val freshnessMs:Long)
-internal fun locationCapturePolicy(full:Boolean, recording:Boolean=false) = when {
-    recording -> LocationCapturePolicy(500L,true,5000L)
+internal fun locationCapturePolicy(full:Boolean, rideState:String="idle") = when {
+    // Replacing the GPS request at a traffic light can interrupt delivery for several seconds.
+    // Keep the receiver cadence stable. Only the recording state may accumulate distance.
+    rideState=="recording" || rideState=="autoPaused" -> LocationCapturePolicy(500L,true,5000L)
     full -> LocationCapturePolicy(1000L,true,5000L)
     else -> LocationCapturePolicy(10_000L,false,20_000L)
 }

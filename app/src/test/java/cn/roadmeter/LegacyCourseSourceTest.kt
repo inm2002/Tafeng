@@ -44,7 +44,7 @@ class LegacyCourseSourceTest {
         val current=library.save(route.copy(name="已整理"))
         library.updateDetails(current.id,"新名称","")
         val file=File(temp.root,"course-library-v1/${current.id}.course")
-        assertEquals(0x54464333,file.inputStream().use {java.io.DataInputStream(it).readInt()})
+        assertEquals(0x54464334,file.inputStream().use {java.io.DataInputStream(it).readInt()})
     }
 
     @Test fun oldSegmentOnlyAdoptsACompleteRepair() {

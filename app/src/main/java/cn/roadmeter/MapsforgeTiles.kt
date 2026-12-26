@@ -24,11 +24,11 @@ internal fun MapReadResult?.hasTileData() =
 private class RenderingMapFile(file: File) : MapFile(file, "zh") {
     private var prepared: Pair<Tile, MapReadResult>? = null
 
-    fun renderIfPresent(tile: Tile, render: () -> TileBitmap?): TileBitmap? {
+    fun renderIfPresent(tile: Tile, render: (MapReadResult) -> TileBitmap?): TileBitmap? {
         val data = super.readMapData(tile) ?: return null
         if (!data.hasTileData()) return null
         prepared = tile to data
-        return try { render() } finally { prepared = null }
+        return try { render(data) } finally { prepared = null }
     }
 
     override fun readMapData(tile: Tile): MapReadResult? =
@@ -36,7 +36,7 @@ private class RenderingMapFile(file: File) : MapFile(file, "zh") {
 }
 
 internal class MapsforgeTiles private constructor(private val map: RenderingMapFile, factory: AndroidGraphicFactory,
-    renderTheme: StreamRenderTheme, private val pixels:Int) : OfflineTileReader {
+    renderTheme: StreamRenderTheme, private val pixels:Int, poiFile: File) : OfflineTileReader {
     // The geographic tile is always 256 CSS pixels. Scale the theme and its bitmap together.
     private val model = DisplayModel().apply {
         setFixedTileSize(pixels)
@@ -44,23 +44,29 @@ internal class MapsforgeTiles private constructor(private val map: RenderingMapF
     }
     private val theme = RenderThemeFuture(factory, renderTheme, model).apply { run(); get() }
     private val cache = InMemoryTileCache((24 * 256 * 256 / (pixels * pixels)).coerceAtLeast(2))
+    private val labels = LandmarkTileCache<Tile>(cache.capacity)
     private val renderer = DatabaseRenderer(map, factory, cache, null, true, false, null)
+    private val poi = MapsforgePoi.open(poiFile)
 
     override fun tile(z: Int, x: Int, y: Int): OfflineMapTile? {
         val tile = Tile(x, y, z.toByte(), pixels)
         if (!map.supportsTile(tile)) return null
         val job = RendererJob(tile, map, theme, model, 1f, false, false)
-        val image = cache.get(job) ?: map.renderIfPresent(tile) { renderer.executeJob(job) } ?: return null
+        val image = cache.get(job) ?: map.renderIfPresent(tile) { data ->
+            val points = mapLandmarks(data, tile, poi?.points(tile).orEmpty())
+            renderer.executeJob(job)?.also { labels[tile] = points }
+        } ?: return null
         return try {
             val out = ByteArrayOutputStream()
             image.compress(out)
-            OfflineMapTile("image/png", out.toByteArray())
+            OfflineMapTile("image/png", out.toByteArray(), labels[tile].orEmpty())
         } finally {
             image.decrementRefCount()
         }
     }
 
     override fun close() {
+        poi?.close()
         cache.destroy()
         theme.decrementRefCount()
         map.close()
@@ -76,7 +82,8 @@ internal class MapsforgeTiles private constructor(private val map: RenderingMapF
                 initialized = true
             }
             val map = RenderingMapFile(file)
-            try { return MapsforgeTiles(map, AndroidGraphicFactory.INSTANCE, tafengMapTheme(context.assets, dark),pixels) }
+            try { return MapsforgeTiles(map, AndroidGraphicFactory.INSTANCE, tafengMapTheme(context.assets, dark),
+                pixels, File(file.parentFile, MapsforgePoi.FILE_NAME)) }
             catch (e: Exception) { map.close(); throw IOException("离线地图绘制失败", e) }
         }
 

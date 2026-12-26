@@ -113,7 +113,7 @@ internal suspend fun prepareRouteParts(regions:List<MapRegion>,height:Boolean,
     val transfer by RoutePreparations.state.collectAsState()
     val ours=transfer.belongsTo(course,courseId)
     val plan=terrain.plan
-    val known=packs.mapNotNull(maps::downloadOrigin).toSet()
+    val known=roads?.installedRegions.orEmpty()
     val roadNotice=roads?.let {remainingRoadNotice(it,known)}
     val options=routeOfflineOptions(roads,plan,known)
     val inspected=roads!=null && (plan!=null || terrain.error!=null)
@@ -138,7 +138,7 @@ internal suspend fun prepareRouteParts(regions:List<MapRegion>,height:Boolean,
             PreparationRow(RoadIcon.Mountain,"沿线高程",plan?.issue ?: terrain.label,
                 if((plan?.cachedBytes ?: 0L)>0L)showTerrain else null)
         }
-        if(roadNotice!=null && roadNotice!=roads?.error)Label(roadNotice)
+        if(roadNotice!=null && roadNotice!=roads.error)Label(roadNotice)
         when {
             transfer.running && ours->{
                 Label(transfer.stage.ifBlank {"正在准备…"})
@@ -175,8 +175,55 @@ internal suspend fun prepareRouteParts(regions:List<MapRegion>,height:Boolean,
         text={Column(Modifier.verticalScroll(rememberScrollState())){previews.forEach {pack->
             TextButton(onClick={previewChoices=false;showRoad(pack)}) {Text(pack.name)}
         }}},confirmButton={TextButton(onClick={previewChoices=false}){Text("关闭")}})
-    if(confirm && inspected && !options.isEmpty)RoutePreparationDialog(options,roadState,{confirm=false}) { regions,withHeight,mirror ->
-        confirm=false
+    if(confirm && inspected && !options.isEmpty)
+        RouteDownloadConfirmation(course,courseId,options,roadState){confirm=false}
+}
+
+internal fun departureRoads(roads:RouteRoadInspection?):RouteOfflineOptions? {
+    if(roads==null || roads.catalogUnavailable || RouteTileCoverage.UNVERIFIED in roads.coverage.values)return null
+    return routeOfflineOptions(roads,null,roads.installedRegions).takeUnless {it.isEmpty}
+}
+
+/** The start action stays independent of both inspection and download. */
+@Composable internal fun RidePreparationRoads(course:BikeCourse,courseId:String) {
+    val roads=rememberRouteRoadInspection(course)
+    val options=remember(roads){departureRoads(roads)} ?: return
+    val app=LocalContext.current.applicationContext
+    val maps=remember(app){OfflineMaps.get(app)}
+    val roadState by maps.importState.collectAsState()
+    val transfer by RoutePreparations.state.collectAsState()
+    val heightState by terrainTransfers.state.collectAsState()
+    val ours=transfer.belongsTo(course,courseId)
+    val preparing=transfer.running && ours
+    val busy=transfer.running || roadState.running || heightState.running
+    var confirm by rememberSaveable {mutableStateOf(false)}
+    val missing=options.regions.singleOrNull()?.let {"沿途缺少${it.name}地图"}
+        ?: "沿途缺少 ${options.regions.size} 个地区的地图"
+    Row(Modifier.fillMaxWidth().padding(start=56.dp),verticalAlignment=Alignment.CenterVertically) {
+        val total=roadState.total ?: 0L
+        val progress=if(roadState.running && total>0)" · ${(100L*roadState.read/total).coerceIn(0,100)}%" else ""
+        Label(when {
+            preparing -> transfer.stage.ifBlank {"正在准备地图"}+progress
+            ours && transfer.result.isNotBlank() -> transfer.result
+            else -> missing
+        },Modifier.weight(1f))
+        if(preparing)TextButton(onClick={RoutePreparations.cancel(course,courseId)}){Text("取消准备")}
+        else TextButton(enabled=!busy,onClick={confirm=true}){
+            RoadSymbol(RoadIcon.Download,LocalContentColor.current,Modifier.size(17.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("补齐地图")
+        }
+    }
+    if(confirm && !busy)RouteDownloadConfirmation(course,courseId,options,roadState){confirm=false}
+}
+
+@Composable private fun RouteDownloadConfirmation(course:BikeCourse,courseId:String?,
+    options:RouteOfflineOptions,roadState:MapImportState,close:()->Unit) {
+    val app=LocalContext.current.applicationContext
+    val maps=remember(app){OfflineMaps.get(app)}
+    val store=remember(app){TerrainElevationStore(app)}
+    RoutePreparationDialog(options,roadState,close) { regions,withHeight,mirror ->
+        close()
         RoutePreparations.start(course,courseId) { stage->
             val errors=prepareRouteParts(regions,withHeight,{region->
                 stage("检查${region.name}底图")
@@ -203,7 +250,7 @@ internal suspend fun prepareRouteParts(regions:List<MapRegion>,height:Boolean,
                 stage("核对沿线覆盖")
                 val installed=maps.packs()
                 val final=maps.inspectRoads(app,course,installed)
-                remainingRoadNotice(final,installed.mapNotNull(maps::downloadOrigin).toSet())
+                remainingRoadNotice(final,final.installedRegions)
                     ?: if(final.complete)"" else "所选地区已处理，沿线还有未覆盖路段。"
             }
         }
@@ -225,25 +272,31 @@ internal suspend fun prepareRouteParts(regions:List<MapRegion>,height:Boolean,
 @Composable private fun RoutePreparationDialog(options:RouteOfflineOptions,transfer:MapImportState,
     close:()->Unit,start:(List<MapRegion>,Boolean,Boolean)->Unit) {
     val regions=options.regions
-    var chosen by rememberSaveable(regions){mutableStateOf(ArrayList(regions.map {it.slug}))}
+    var chosen by rememberSaveable(regions){mutableStateOf<List<String>>(regions.map {it.slug})}
     var height by rememberSaveable(options.elevation!=null){mutableStateOf(options.elevation!=null)}
     var mirror by rememberSaveable {mutableStateOf(transfer.usedMirror && transfer.retryRegion in regions)}
     // A failed installation can retain a complete file. Resume it before opening another province.
     val selected=regions.filter {it.slug in chosen}.sortedByDescending {it==transfer.retryRegion}
-    val bytes=selected.sumOf {if(transfer.retryInstall && transfer.retryRegion==it)0L else it.estimatedBytes}+
+    val bytes=selected.sumOf {it.downloadBytes(transfer.retryInstall && transfer.retryRegion==it)}+
         (options.elevation?.estimatedDownloadBytes?.takeIf {height} ?: 0L)
     AlertDialog(onDismissRequest=close,title={Text("准备离线资料")},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             regions.forEach { region->
                 val retained=transfer.retryInstall && transfer.retryRegion==region
-                PreparationChoice(region.name+"道路底图",if(retained)"已下载，待安装" else "约 "+mapSize(region.estimatedBytes),
+                val detail=when {
+                    !retained -> "道路与地名 · 约 "+mapSize(region.bundleBytes)
+                    region.poiBytes>0 -> "道路已下载，地名约 "+mapSize(region.poiBytes)
+                    else -> "已下载，待安装"
+                }
+                PreparationChoice(region.name+"地图",detail,
                     region.slug in chosen) {checked->
-                    chosen=ArrayList(if(checked)chosen+region.slug else chosen-region.slug)
+                    chosen=if(checked)chosen+region.slug else chosen-region.slug
                 }
             }
             options.elevation?.let {info->PreparationChoice("沿线高程","约 "+mapSize(info.estimatedDownloadBytes),height){height=it}}
             HorizontalDivider(color=rc.line)
-            if(selected.isNotEmpty())PreparationChoice("使用备用镜像","Mapsforge 地区底图",mirror){mirror=it}
+            if(!transfer.retryInstall && transfer.retryRegion in selected)
+                PreparationChoice("使用备用下载源","地区地图",mirror){mirror=it}
             Label("预计下载 "+mapSize(bytes))
         }
     },confirmButton={TextButton(enabled=selected.isNotEmpty() || height,onClick={start(selected,height,mirror)}){Text("开始准备")}},

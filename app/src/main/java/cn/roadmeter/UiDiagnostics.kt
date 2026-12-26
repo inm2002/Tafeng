@@ -77,15 +77,62 @@ import kotlinx.coroutines.withContext
     val exportRides=if(loadFailed)longArrayOf() else selected
     fun rideName(ride:Ride)= (if(ride.isSimulated) "示例 · " else "")+dateText(ride.startMs,"M月d日 HH:mm")+
         " · "+decimal(ride.distanceM/1000)+" km"+(if(ride.id==live.rideId) " · 进行中" else "")
-    Column(Modifier.fillMaxSize()) {
-    SettingsHeader("问题与反馈",close)
-    LazyColumn(Modifier.fillMaxWidth().weight(1f).onGloballyPositioned {
+    SettingsFrame("问题与反馈",close) {
+    LazyColumn(Modifier.fillMaxSize().imePadding().onGloballyPositioned {
         val bounds=it.boundsInWindow()
         viewport=IntRect(bounds.left.roundToInt(),bounds.top.roundToInt(),bounds.right.roundToInt(),bounds.bottom.roundToInt())
     }.semantics {contentDescription="诊断与导出内容"},
         contentPadding=PaddingValues(start=18.dp,top=18.dp,end=18.dp,bottom=32.dp),
         verticalArrangement=Arrangement.spacedBy(16.dp)) {
 
+      item("export") {
+        Panel {
+            Section("导出诊断包")
+            val noRides=ridesLoaded && !loadFailed && rides.isEmpty()
+            if(noRides) Label("还没有骑行记录，可以直接导出使用日志。")
+            else TextButton(onClick={if(loadFailed)loadRequest++ else {pending=selected.copyOf();choosing=true}},
+                modifier=Modifier.fillMaxWidth().heightIn(min=52.dp),contentPadding=PaddingValues(0.dp),
+                enabled=ridesLoaded && !exportBusy) {
+                Column(Modifier.weight(1f)) {
+                    Text(if(loadFailed) "重新读取骑行记录" else "选择骑行记录",color=rc.ink,fontWeight=FontWeight.SemiBold,fontSize=16.sp)
+                    Label(if(!ridesLoaded) "正在读取…" else if(loadFailed) "读取失败，仍可以导出使用日志" else when (selected.size) {
+                        0 -> "未选择 · 仅导出使用日志"
+                        1 -> rides.firstOrNull { it.id == selected[0] }?.let(::rideName) ?: "已选 1 条"
+                        else -> "已选 ${selected.size} 条"
+                    })
+                }
+                RoadSymbol(if(loadFailed)RoadIcon.Refresh else RoadIcon.ChevronRight,rc.muted,Modifier.size(20.dp))
+            }
+            HorizontalDivider(color=rc.line)
+            if(exportRides.isEmpty()) {
+                DiagnosticCheck("包含之前的使用记录","默认只导出本次打开 App 后的日志。",previousSessions,!exportBusy) { previousSessions=it }
+            } else Label("将附上所选活动的骑行数据，以及本机仍保留的对应时段日志。")
+            DiagnosticCheck("包含坐标与所用路线",if(noRides || loadFailed) "导出使用日志中记录的位置坐标。"
+                else if(exportRides.isEmpty()) "导出位置日志。选择活动后，可一并附上所用路线。"
+                else "附上位置日志、所选活动的轨迹和仍可用的路书、赛段坐标。",includeLocation,!exportBusy) { includeLocation=it }
+            Button(onClick={onExport(debugExportOptions(exportRides,includeLocation,note,previousSessions))},
+                enabled=!exportBusy && !clearing && ridesLoaded,shape=RoadShape.control,modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)) {
+                if(exportBusy) { CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp);Spacer(Modifier.width(10.dp)) }
+                Text(if(exportBusy) "正在导出…" else "导出诊断包 ZIP")
+            }
+            if(exportStatus.isNotBlank()) Label(exportStatus)
+            Label(if(note.isBlank()) "诊断包仅保存到你选择的位置。" else "将一并导出下方的问题备注。")
+        }
+      }
+      item("marker") {
+        Panel {
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                Text("标记问题",Modifier.weight(1f),color=rc.ink,fontSize=17.sp,fontWeight=FontWeight.SemiBold)
+                TextButton(onClick={
+                    markRideIssue(e,live,note)
+                    feedback="已标记 "+dateText(System.currentTimeMillis(),"HH:mm:ss")
+                },enabled=!clearing) { Text("标记此刻") }
+            }
+            OutlinedTextField(note,{note=it.take(2000)},Modifier.fillMaxWidth(),label={Text("问题备注（可选）")},
+                placeholder={Text("例如，重新踩踏后功率仍为空")},shape=RoadShape.control,minLines=1,maxLines=4)
+            Label(feedback.ifBlank {"标记会记录当前时间。备注会随诊断包导出。"},color=if(feedback.isBlank())rc.muted else rc.green)
+        }
+      }
       item("mode") {
         Panel {
             SettingLink("反馈问题","在 GitHub 查看或提交问题",{
@@ -101,59 +148,16 @@ import kotlinx.coroutines.withContext
                 else "日常仅保留基础日志。复现问题前开启详细记录，会增加耗电。",debugEnabled,onDebugMode)
         }
       }
-      item("marker") {
-        Panel {
-            Section("标记问题")
-            Label("遇到异常时记下时间和备注，导出时可一起查看。")
-            OutlinedTextField(note,{note=it.take(2000)},Modifier.fillMaxWidth(),label={Text("问题备注（可选）")},
-                placeholder={Text("例如，重新踩踏后功率仍为空")},minLines=1,maxLines=4)
-            OutlinedButton(onClick={
-                markRideIssue(e,live,note)
-                feedback="已标记 "+dateText(System.currentTimeMillis(),"HH:mm:ss")
-            },modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) { Text("标记此刻") }
-            if(feedback.isNotBlank()) Label(feedback,color=rc.green)
-        }
-      }
-      item("export") {
-        Panel {
-            Section("导出诊断包")
-            TextButton(onClick={if(loadFailed)loadRequest++ else {pending=selected.copyOf();choosing=true}},modifier=Modifier.fillMaxWidth().heightIn(min=52.dp),
-                enabled=ridesLoaded && !exportBusy) {
-                Column(Modifier.weight(1f)) {
-                    Text("选择骑行记录",color=rc.ink,fontWeight=FontWeight.SemiBold)
-                    Label(if(!ridesLoaded) "正在读取…" else if(loadFailed) "仅读取到使用日志，点按重试" else when (selected.size) {
-                        0 -> "未选择 · 仅导出使用日志"
-                        1 -> rides.firstOrNull { it.id == selected[0] }?.let(::rideName) ?: "已选 1 条"
-                        else -> "已选 ${selected.size} 条"
-                    })
-                }
-                RoadSymbol(RoadIcon.ChevronRight,rc.muted,Modifier.size(20.dp))
-            }
-            HorizontalDivider(color=rc.line)
-            if(exportRides.isEmpty()) {
-                DiagnosticCheck("包含之前的使用记录","默认只导出本次打开 App 后的日志。",previousSessions,!exportBusy) { previousSessions=it }
-            } else Label("将附上所选活动的骑行数据，以及本机仍保留的对应时段日志。")
-            DiagnosticCheck("包含坐标与所用路线",if(exportRides.isEmpty()) "导出位置日志。选择活动后，可一并附上所用路线。"
-                else "附上位置日志、所选活动的轨迹和仍可用的路书、赛段坐标。",includeLocation,!exportBusy) { includeLocation=it }
-            Button(onClick={onExport(debugExportOptions(exportRides,includeLocation,note,previousSessions))},
-                enabled=!exportBusy && !clearing && ridesLoaded,modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)) {
-                if(exportBusy) { CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp);Spacer(Modifier.width(10.dp)) }
-                Text(if(exportBusy) "正在导出…" else "导出诊断包 ZIP")
-            }
-            if(exportStatus.isNotBlank()) Label(exportStatus)
-            Label("诊断包保存到你选择的位置，问题备注会随包导出。")
-        }
-      }
       item("tools") {
         Panel {
-            Section("本机工具")
             if(live.state=="idle") {
                 SettingLink("示例活动","查看模拟骑行的轨迹与分析",onDemo,RoadIcon.History,compact=true)
                 HorizontalDivider(color=rc.line)
             }
-            ValueRow("事件日志占用","${decimal(info.bytes/1048576.0)} MB")
+            ValueRow("诊断日志","${decimal(info.bytes/1048576.0)} MB")
             if(info.dropped>0 || info.writeErrors>0) Label("排队丢弃 ${info.dropped} 条 · 写入异常 ${info.writeErrors} 次",color=rc.warning)
             TextButton(onClick={confirmClear=true},enabled=live.state=="idle" && !exportBusy && !clearing,
+                colors=ButtonDefaults.textButtonColors(contentColor=rc.warning),
                 modifier=Modifier.heightIn(min=48.dp)) { Text(if(clearing) "正在清理…" else "清空本机诊断日志") }
             if(clearStatus.isNotBlank())Label(clearStatus)
             Label("日志自动滚动保存，遇到问题后请尽快导出。",Modifier.semantics {contentDescription="诊断页底部说明"})
@@ -167,7 +171,7 @@ import kotlinx.coroutines.withContext
             if(rides.isNotEmpty()) TextButton(enabled=pending.isNotEmpty(),onClick={pending=longArrayOf()}) {Text("清空选择")}
         }
     },text={
-        androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max=420.dp)) {
+        LazyColumn(Modifier.heightIn(max=420.dp)) {
             if (!ridesLoaded || rides.isEmpty()) item { Label(if(ridesLoaded) "还没有可附带的骑行记录" else "正在读取…") }
             items(rides.size, key={ rides[it].id }) { index ->
                 val ride = rides[index]

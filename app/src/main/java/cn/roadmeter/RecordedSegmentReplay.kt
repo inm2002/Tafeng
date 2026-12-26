@@ -1,7 +1,7 @@
 package cn.roadmeter
 
 /** Bump this when gate, pause or replay semantics change, even if the SQLite schema stays the same. */
-private const val segmentReviewRevision = "4"
+private const val segmentReviewRevision = "5"
 
 internal data class ArchivedSegment(val matcher: SegmentMatcher, val revision: String)
 
@@ -28,7 +28,8 @@ internal fun sameSegmentTimes(old:List<SegmentResult>,updated:List<SegmentResult
 
 /** One chronological pass over the persisted sampling clock, GNSS clock and recording transitions.
  * A missing position can expire an attempt, but cannot consume a verified resume across a recording block. */
-internal class RecordedSegmentReplay(private val matchers:List<SegmentMatcher>,private val events:List<RideEvent>) {
+internal class RecordedSegmentReplay(private val matchers:List<SegmentMatcher>,private val events:List<RideEvent>,
+                                     private val allowStopCheck:Boolean=false) {
     private val results=List(matchers.size) { mutableListOf<SegmentResult>() }
     private val continued=BooleanArray(matchers.size)
     private var eventIndex=0
@@ -50,7 +51,10 @@ internal class RecordedSegmentReplay(private val matchers:List<SegmentMatcher>,p
             if(e.running) continued[i]=m.resume(e.timeMs)
             else {
                 continued[i]=false
-                if(e.reason=="interrupted")m.interrupt("记录中断") else m.pause(e.timeMs,e.reason=="auto")
+                // A route allows a manual stop only if the same two-sided position, speed and
+                // odometer checks used at a traffic light succeed. Segment rankings stay strict.
+                if(e.reason=="interrupted")m.interrupt("记录中断")
+                else m.pause(e.timeMs,e.reason=="auto" || (allowStopCheck && e.reason=="manual"))
             }
             m.takeInterruption()?.let(results[i]::add)
         }
@@ -58,7 +62,15 @@ internal class RecordedSegmentReplay(private val matchers:List<SegmentMatcher>,p
 
     fun sample(s:Sample) {
         val time=s.fixObservedMs ?: s.timeMs
-        while(eventIndex<events.size && events[eventIndex].timeMs<=time)transition(events[eventIndex++])
+        while(eventIndex<events.size && events[eventIndex].timeMs<=time) {
+            val event=events[eventIndex]
+            // Auto-pause can run inside the fix callback. The recorder wrote that
+            // confirmed position before its stop, even when both clocks tie.
+            if (running && !event.running && event.timeMs==time && s.fixObservedMs==s.timeMs &&
+                s.lat!=null && s.lon!=null) break
+            transition(event)
+            eventIndex++
+        }
         // Keep an observation exactly on the finish event, but never construct a pass after it.
         if(!running || time<lastEvent || endedAt?.let {time>it}==true)return
         val accuracy=s.horizontalAccuracyM

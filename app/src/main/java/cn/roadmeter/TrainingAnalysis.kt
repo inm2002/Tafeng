@@ -71,7 +71,7 @@ private fun analyzePower(samples: List<Sample>, durations: List<Int>, ftp: Int):
     var cursor = 0
     var previous: Sample? = null
     for ((index, sample) in samples.withIndex()) {
-        if (index < samples.lastIndex && sample.elapsedSec == samples[index + 1].elapsedSec) continue
+        if (!samples.sensorSlot(index)) continue
         recorded++
         val watts = sample.power
         if (watts == null) {
@@ -159,7 +159,7 @@ internal fun trainingTrace(
     for ((index, s) in samples.withIndex()) {
         if (s.elapsedSec < startSec) continue
         if (s.elapsedSec > endSec) break
-        if (index < samples.lastIndex && samples[index + 1].elapsedSec == s.elapsedSec) continue
+        if (!samples.sensorSlot(index)) continue
         val v = metric.measurement(s)
         if (v == null) {
             previous = null
@@ -202,7 +202,7 @@ internal fun trainingLaps(laps: List<Lap>, samples: List<Sample>): List<Training
         val first = index
         while (index < samples.size && samples[index].timeMs <= lap.endMs) {
             val s = samples[index++]
-            if (index < samples.size && samples[index].elapsedSec == s.elapsedSec && samples[index].timeMs <= lap.endMs) continue
+            if (index < samples.size && samples[index].timeMs <= lap.endMs && !samples.sensorSlot(index-1)) continue
             s.power?.let { watts += it; powerCount++ }
             s.hr?.takeIf { it > 0 }?.let { heart += it; heartCount++ }
         }
@@ -242,11 +242,15 @@ private fun historyPowerEstimate(metrics:List<TrainingMetric>,samples:List<Sampl
     return if (count > 0) HistoryPowerEstimate(metric,sum / count,peak,count) else null
 }
 
+/** Keep unmerged stop positions. Ordinary duplicate slots still use the final reading. */
+internal fun historyObservations(samples: List<Sample>) =
+    samples.filterIndexed { index, _ ->
+        samples.sensorSlot(index) || samples.supplementalPosition(index)
+    }
+
 internal fun trainingReview(ride: Ride, samples: List<Sample>, laps: List<Lap>, ftp: Int,
                             physicsProfile: RiderPhysicsProfile? = null): TrainingReview {
-    val observations = samples.filterIndexed { index, sample ->
-        index == samples.lastIndex || samples[index + 1].elapsedSec != sample.elapsedSec
-    }
+    val observations = historyObservations(samples)
     val metrics = TrainingMetric.entries.filter { metric -> observations.any { metric.measurement(it) != null } }
     val power = analyzePower(observations, overviewPowerDurations, ftp)
     return TrainingReview(ride, observations, routeSegments(observations), trainingLaps(laps, observations), metrics,

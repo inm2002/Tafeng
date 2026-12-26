@@ -96,7 +96,7 @@ internal object VoicePackComposer {
 
     /** Log the instruction sent to the speaker without retaining street names or free-form GPX text. */
     fun navigationAction(text:String):String {
-        val key=text.trim().trimEnd('。')
+        val key=text.trim().trimEnd('。').substringBefore("，随后")
         return navEvents[key] ?: CourseManeuver.parse(navCue.matchEntire(key)?.groupValues?.get(2) ?: key)?.turn?.clip ?: "waypoint"
     }
 

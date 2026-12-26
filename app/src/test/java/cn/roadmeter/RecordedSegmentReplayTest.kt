@@ -81,7 +81,7 @@ class RecordedSegmentReplayTest {
         val original=BikeCourse("原名",listOf(listOf(point(0),point(100))))
         val entry=CourseEntry("id","原名",100.0,legacyGeometry=true)
         val renamed=entry.copy(name="新名",category="训练")
-        assertEquals("4",segmentReviewKey(entry.copy(legacyGeometry=false),original))
+        assertEquals("5",segmentReviewKey(entry.copy(legacyGeometry=false),original))
         assertEquals(segmentReviewKey(entry,original),segmentReviewKey(renamed,original.copy(name="新名")))
         assertNotEquals(segmentReviewKey(entry,original),segmentReviewKey(entry,original.copy(segments=listOf(listOf(point(0),point(105))))))
         val pass=SegmentResult("id","原名",1000,40_000)

@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -327,8 +328,12 @@ private fun Modifier.comparisonGestures(key:Any, reset:()->Unit,
                         verticalAlignment=Alignment.CenterVertically) {
                         Text(if(moving)"—" else clockText(view.start.roundToLong()),color=rc.muted,fontSize=10.sp,lineHeight=13.sp)
                         FlowRow(Modifier.weight(1f).padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(10.dp,Alignment.CenterHorizontally)) {
-                            selected.forEach {metric->Text(metric.legendLabel,
-                                color=comparisonColor(metric),fontSize=10.sp,lineHeight=13.sp,maxLines=1)}
+                            selected.forEach {metric->
+                                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+                                    Box(Modifier.size(6.dp).background(comparisonColor(metric),CircleShape))
+                                    Text(metric.legendLabel,color=rc.ink,fontSize=10.sp,lineHeight=13.sp,maxLines=1)
+                                }
+                            }
                         }
                         Text(if(moving)"—" else clockText(view.end.roundToLong()),color=rc.muted,fontSize=10.sp,lineHeight=13.sp)
                     }
@@ -352,12 +357,12 @@ private fun Modifier.comparisonGestures(key:Any, reset:()->Unit,
                             .semantics {stateDescription=if(scale==null)"当前范围缺测" else "刻度 ${decimal(scale.floor,metric.decimals)}–${decimal(scale.ceiling,metric.decimals)} ${metric.unit}"}
                             .padding(horizontal=8.dp,vertical=3.dp)) {
                             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-                                Box(Modifier.size(6.dp).background(color,androidx.compose.foundation.shape.CircleShape))
+                                Box(Modifier.size(6.dp).background(color,CircleShape))
                                 Text(metric.legendLabel,
                                     fontSize=11.sp,lineHeight=14.sp,color=rc.ink,maxLines=1,overflow=TextOverflow.Ellipsis)
                             }
                             Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                                Text(decimal(value,metric.decimals),fontSize=if(compact)18.sp else 20.sp,lineHeight=if(compact)22.sp else 24.sp,fontWeight=FontWeight.SemiBold,color=color,maxLines=1)
+                                Text(decimal(value,metric.decimals),fontSize=if(compact)18.sp else 20.sp,lineHeight=if(compact)22.sp else 24.sp,fontWeight=FontWeight.SemiBold,color=rc.ink,maxLines=1)
                                 Text(metric.unit,fontSize=10.sp,lineHeight=13.sp,color=rc.muted,modifier=Modifier.padding(bottom=3.dp))
                             }
                             if(!compact) Text(if(scale==null)"当前范围缺测" else "${decimal(scale.floor,metric.decimals)}–${decimal(scale.ceiling,metric.decimals)} ${metric.unit}",
@@ -367,8 +372,7 @@ private fun Modifier.comparisonGestures(key:Any, reset:()->Unit,
                 }
                 Text((if(shared)"统一刻度" else "各项独立刻度")+
                     (if(moving || currentTrace==null)" · 更新中" else " · 当前时段均值")+
-                    (if(selected.any {it.isEstimate})" · 虚线为估算" else "")+
-                    (if(zoomed)" · 拖动时间轴平移" else " · 单指查看读数，双指缩放"),fontSize=10.sp,lineHeight=13.sp,color=rc.muted,maxLines=if(compact)1 else 2,overflow=TextOverflow.Ellipsis)
+                    (if(selected.any {it.isEstimate})" · 虚线为估算" else ""),fontSize=10.sp,lineHeight=13.sp,color=rc.muted,maxLines=if(compact)1 else 2,overflow=TextOverflow.Ellipsis)
                }
               }
             }
@@ -376,7 +380,7 @@ private fun Modifier.comparisonGestures(key:Any, reset:()->Unit,
         }
         if(choosing) AlertDialog(onDismissRequest={choosing=false},shape=RoadShape.sheet,title={Text("选择对比指标")},text={
             Column(Modifier.heightIn(max=220.dp).verticalScroll(rememberScrollState())) {
-                Text("最多 4 项 · 点击下方图例可突出一条曲线",fontSize=12.sp,color=rc.muted)
+                Text("最多选择 4 项",fontSize=12.sp,color=rc.muted)
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     data.metrics.forEach {metric->
                         val activeMetric=metric in selected

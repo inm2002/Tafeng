@@ -48,6 +48,7 @@ internal fun verifyUpdate(context:Context,file:File,release:ProjectUpdates.Relea
 
 internal class ProjectUpdateModel(application:Application):AndroidViewModel(application) {
     private val app=application
+    val preview=app.packageName=="cn.roadmeter.preview"
     private val prefs=app.getSharedPreferences("app_updates",Context.MODE_PRIVATE)
     val installed=app.packageManager.getPackageInfo(app.packageName,0).versionName.orEmpty()
     var checking by mutableStateOf(false); private set
@@ -63,6 +64,7 @@ internal class ProjectUpdateModel(application:Application):AndroidViewModel(appl
     val available get()=release?.let { ProjectUpdates.compare(installed,it.tag)==ProjectUpdates.Status.AVAILABLE }==true
 
     fun check(manual:Boolean) {
+        if (preview && !manual) return
         if(checking) { manualCheck=manualCheck || manual;return }
         if(transfer?.isActive==true) { if(manual)visible=true;return }
         val now=System.currentTimeMillis()
@@ -175,6 +177,7 @@ internal class ProjectUpdateModel(application:Application):AndroidViewModel(appl
         model.progress==100 -> "正在校验安装包"
         model.progress>=0 -> "正在下载更新"
         model.file!=null -> "更新已就绪"
+        model.preview && release!=null -> "正式版信息"
         model.available -> "发现新版本"
         release==null -> "未能检查更新"
         ProjectUpdates.compare(model.installed,release.tag)==ProjectUpdates.Status.AHEAD -> "当前版本较新"
@@ -186,6 +189,7 @@ internal class ProjectUpdateModel(application:Application):AndroidViewModel(appl
             Text("当前版本 "+model.installed)
             if(release!=null) {
                 Text("最新正式版 "+release.tag)
+                if(model.preview)Text("正式版需单独安装，骑行记录与内测版分开保存。")
                 if(release.notes.isNotBlank()) {
                     HorizontalDivider(color=rc.line)
                     ReleaseNotes(release.notes, release.tag)
@@ -199,14 +203,14 @@ internal class ProjectUpdateModel(application:Application):AndroidViewModel(appl
             model.progress>=0 -> Unit
             model.file!=null -> TextButton(onClick={model.install(context)},enabled=!model.verifying) {Text(if(model.verifying)"正在校验" else "安装")}
             release==null -> TextButton(onClick={model.check(true)},enabled=!model.checking) {Text("重试")}
-            model.available && release.apk!=null -> TextButton(onClick=model::download){Text(if(model.error==null)"下载更新" else "重新下载")}
-            model.available -> TextButton(onClick={
+            !model.preview && model.available && release.apk!=null -> TextButton(onClick=model::download){Text(if(model.error==null)"下载更新" else "重新下载")}
+            model.preview || model.available -> TextButton(onClick={
                 try {context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(ProjectUpdates.releases+"/tag/"+Uri.encode(release.tag))))}
                 catch(_:android.content.ActivityNotFoundException){android.widget.Toast.makeText(context,"没有可用的浏览器",android.widget.Toast.LENGTH_SHORT).show()}
             }){Text("查看发布页")}
             else -> TextButton(onClick=model::dismiss){Text("完成")}
         }
     },dismissButton={
-        if(model.available || release==null)TextButton(onClick={if(model.progress>=0) model.cancelDownload() else model.dismiss()}){Text(if(model.progress>=0)"取消下载" else if(model.available)"稍后提醒" else "关闭")}
+        if(model.preview || model.available || release==null)TextButton(onClick={if(model.progress>=0) model.cancelDownload() else model.dismiss()}){Text(if(model.progress>=0)"取消下载" else if(!model.preview && model.available)"稍后提醒" else "关闭")}
     })
 }

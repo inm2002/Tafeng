@@ -8,6 +8,8 @@ internal const val thirtySecondPowerEstimateLabel = "30 秒功率估算"
 
 internal val Live.usingEstimatedPower get() = power3s == null && (estimate3 != null || preferPowerEstimate)
 internal val Live.displayPower3s get() = power3s ?: estimate3?.roundToInt()
+internal fun Live.measuredFtpPercent(ftp:Int):Double? =
+    power3s?.takeIf {ftp>0}?.let {it*100.0/ftp}
 internal val Live.power3sLabel get() = if (usingEstimatedPower) threeSecondPowerEstimateLabel else "3 秒功率"
 
 internal fun readoutReasonText(reason:String?, seconds:Int=3):String = when(reason) {

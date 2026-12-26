@@ -105,7 +105,7 @@
             } else if(!want && local){map.removeLayer(local);local=null;}
         }
         function state() {
-            var s={names:new Map(),missing:false,pending:false,center:null,known:false},focus=io.focus(),seen=false;
+            var s={names:new Map(),labels:[],missing:false,pending:false,center:null,known:false},focus=io.focus(),seen=false;
             var preferOnline=priority==="online" && navigator.onLine!==false;
             var decoded=preferOnline?onlineTiles():[];
             function leaf(n) {
@@ -123,6 +123,9 @@
                     var r=piece.rect;
                     if(!overlap(r,view))return;
                     if(!preferNet)s.names.set(piece.pack.id,piece.pack);
+                    // A cell can mix providers. Only name features on the visible part of this actual tile.
+                    if(!preferNet && piece.pack.mapsforge && n.c.z>=14)
+                        s.labels.push({id:piece.pack.id,c:n.c,rect:r});
                     if(center && x>=r[0] && x<r[2] && y>=r[1] && y<r[3])s.center=piece.pack;
                 });
                 if(n.settled && n.uncovered.some(function(r){return overlap(r,view);}))s.missing=true;
@@ -276,7 +279,7 @@
             var noNetwork=navigator.onLine===false;
             var missing=!s.pending && (s.missing || !s.center);
             var status=missing && (noNetwork || blocked) ?
-                (noNetwork?"当前无网络":"在线底图暂不可用")+(localPacks.length?"，部分区域缺少离线地图":"，这里没有可显示的离线地图"):"";
+                (noNetwork?"当前无网络":"在线底图暂不可用")+(localPacks.length?"，部分区域缺少离线地图":"，地图可能不完整"):"";
             var mixed=localPacks.length>1 || !!(localPacks.length && (s.missing || preferOnline) && onlineTiles().some(visibleCell));
             var title=actual && actual.indexOf("pack-")===0?pack.name:net?io.layers[net].title:(s.pending && !noNetwork && !blocked ? "正在加载底图" : "底图");
             if(mixed)title+=" · 混合";
@@ -294,6 +297,7 @@
             var wantLocal=priority==="offline" || !connected || blocked || !!local && !healthy;
             localOn(wantLocal);
             var s=state();
+            if(io.labels)io.labels(s.labels);
             onlineOn(connected && !blocked && (priority==="online" || s.missing || s.pending && !!online || !io.packs().length));
             report(s);
         }
@@ -333,6 +337,7 @@
             check(0);
         };
         this.refreshLocal=function(){misses.clear();localOn(false);sync();};
+        map.on("headingend",defer);
         this.active=function(value){active=value;if(!value){clearTimeout(retry);clearTimeout(watchdog);}else {if(blocked)scheduleRetry();else if(online && !healthy)loading();sync();}};
         function network(){
             clearTimeout(retry);delay=30000;

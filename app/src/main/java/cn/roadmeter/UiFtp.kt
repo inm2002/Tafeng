@@ -2,7 +2,18 @@ package cn.roadmeter
 
 import android.content.SharedPreferences
 import android.database.SQLException
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -17,83 +28,163 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToLong
 
 private fun saveFtp(prefs: SharedPreferences, watts: Int, source: String) {
     prefs.edit().putInt("ftp", watts).putString("ftpSource", source.takeIf { watts > 0 })
         .putBoolean("ftpPromptDismissed", watts > 0).apply()
 }
 
-@Composable internal fun FtpEditor(prefs: SharedPreferences, close: () -> Unit) {
-    var mode by rememberSaveable { mutableStateOf("direct") }
-    val current = prefs.getInt("ftp", 0)
-    var directInput by rememberSaveable { mutableStateOf(current.takeIf { it > 0 }?.toString().orEmpty()) }
-    var testInput by rememberSaveable { mutableStateOf("") }
-    if (mode == "history") {
-        FtpRidePicker(prefs, back = { mode = "test" }, close)
-        return
-    }
-    val test = mode == "test"
-    val input = if (test) testInput else directInput
-    val watts = input.toIntOrNull()?.takeIf { it in 1..2500 }
-    val candidate = watts?.let { ftpFromTestAverage(it.toDouble()) }
-    val valid = if (test) candidate != null else watts != null || input.isEmpty()
-    AlertDialog(onDismissRequest = close, title = { Text("功能阈值功率") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Choices(listOf("填写 FTP", "20 分钟测试"), if (test) 1 else 0, { mode = if (it == 0) "direct" else "test" })
-            OutlinedTextField(input, { value ->
-                if (value.length <= 4 && value.all(Char::isDigit)) {
-                    if (test) testInput = value else directInput = value
-                }
-            }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text(if (test) "20 分钟测试平均功率" else "FTP") }, suffix = { Text("W") },
-                isError = input.isNotBlank() && watts == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-            if (test) {
-                if (candidate != null) Section("FTP 估算值  $candidate W")
-                Label("按 20 分钟测试平均功率的 95% 估算。")
-                TextButton(onClick = { mode = "history" }) { Text("从骑行记录选择测试片段") }
-            } else Label("1–2500 W，留空可清除。")
-        }
-    }, confirmButton = { TextButton(enabled = valid, onClick = {
-        val result = if (test) requireNotNull(candidate) else watts ?: 0
-        saveFtp(prefs, result, if (test) "20 分钟测试 · 平均功率 ${watts} W" else "手动填写")
-        close()
-    }) { Text(if (test) "使用此估算值" else "保存") } }, dismissButton = {
-        TextButton(onClick = close) { Text("取消") }
-    })
+/** The same inclusive integer cutoffs as powerZone, including FTP values below 10 W. */
+internal fun ftpZoneWatts(ftp:Int,index:Int):IntRange {
+    require(ftp in 1..2500 && index in 0..zoneUpperPercent.size)
+    val low=if(index==0) 0 else ftp*zoneUpperPercent[index-1]/100+1
+    val high=zoneUpperPercent.getOrNull(index)?.let {ftp*it/100} ?: Int.MAX_VALUE
+    return low..high
 }
 
-@Composable private fun FtpRidePicker(prefs: SharedPreferences, back: () -> Unit, close: () -> Unit) {
+internal fun ftpInputResult(input:String,test:Boolean):Int? {
+    val watts=input.toIntOrNull()?.takeIf {it in 1..2500} ?: return null
+    return if(test) ftpFromTestAverage(watts.toDouble()) else watts
+}
+
+@Composable internal fun FtpEditor(prefs: SharedPreferences, fromPreparation:Boolean=true, close: () -> Unit) {
+    var mode by rememberSaveable { mutableIntStateOf(0) }
+    val current = prefs.getInt("ftp", 0)
+    val currentInput=current.takeIf {it>0}?.toString().orEmpty()
+    var directInput by rememberSaveable { mutableStateOf(currentInput) }
+    var testInput by rememberSaveable { mutableStateOf("") }
+    var clearing by rememberSaveable {mutableStateOf(false)}
+    val test = mode == 1
+    val input = if (test) testInput else directInput
+    val candidate = if(mode==2)null else ftpInputResult(input,test)
+    val mass = riderProfile(prefs)?.riderMassKg
+    val rideScroll=rememberLazyListState()
+    val content:@Composable ()->Unit = {
+        val focus = LocalFocusManager.current
+        SettingsFrame("功能阈值功率",close,action={
+            if (mode!=2) TextButton(enabled=candidate!=null && (test || candidate!=current),onClick={
+                if(candidate!=null) {
+                    saveFtp(prefs,candidate,if(test)"20 分钟测试 · 平均功率 ${input.toInt()} W" else "手动填写")
+                    close()
+                }
+            }) { Text("保存") }
+        }) {
+            Column(Modifier.fillMaxSize().imePadding()) {
+                RoadSectionTabs(listOf("直接填写","20 分钟","骑行记录"),mode) {
+                    focus.clearFocus()
+                    mode=it
+                }
+                if(mode==2) FtpRidePicker(prefs,rideScroll,close) {mode=1}
+                else key(mode) {
+                    Page {
+                        Panel {
+                            OutlinedTextField(input,{value->
+                                if(value.length<=4 && value.all {it in '0'..'9'}) {
+                                    if(test)testInput=value else directInput=value
+                                }
+                            },modifier=Modifier.fillMaxWidth().onSettingsEnter {focus.clearFocus()},
+                                singleLine=true,shape=RoadShape.control,
+                                label={Text(if(test)"20 分钟测试平均功率" else "FTP")},suffix={Text("W")},
+                                isError=input.isNotEmpty() && candidate==null,
+                                keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number,imeAction=ImeAction.Done),
+                                keyboardActions=KeyboardActions(onDone={focus.clearFocus()}))
+                            when {
+                                input.isNotEmpty() && candidate==null -> Label("请输入 1–2500 W",color=rc.warning)
+                                test -> Label("用连续 20 分钟全力测试的平均功率 × 95% 估算 FTP。")
+                                else -> Label("填写 1–2500 W。没有测试结果时，可以从骑行记录中选择实测片段。")
+                            }
+                            if(current>0) {
+                                HorizontalDivider(color=rc.line)
+                                ValueRow("当前 FTP","$current W")
+                                prefs.getString("ftpSource",null)?.takeIf {it.isNotBlank()}?.let { Label(it) }
+                            }
+                        }
+                        if(candidate!=null) FtpZones(candidate,mass,test)
+                        if(!test && current>0) TextButton(onClick={clearing=true}) {
+                            Text("清除 FTP",color=rc.warning)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Preparation lives in a modal window. Keep that window and its sensor state underneath.
+    if(fromPreparation) Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false)) {
+        Surface(Modifier.fillMaxSize(),color=rc.bg) {content()}
+    } else content()
+    if(clearing) RoadConfirmation("清除 FTP？","清除后，新骑行将不再划分功率区间。已保存的骑行记录不会被删除。",
+        "清除",destructive=true,onDismiss={clearing=false},onConfirm={saveFtp(prefs,0,"");close()})
+}
+
+@Composable private fun FtpZones(watts:Int,mass:Double?,test:Boolean) {
+    Panel {
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+            RoadSymbol(RoadIcon.Power,rc.green)
+            Text(if(test)"估算 FTP" else "FTP",Modifier.weight(1f),color=rc.ink,fontWeight=FontWeight.SemiBold)
+            Text("$watts W",color=rc.green,fontWeight=FontWeight.Bold,fontSize=21.sp)
+        }
+        if(mass!=null) ValueRow("功率体重比","${decimal(watts/mass,2)} W/kg")
+        HorizontalDivider(color=rc.line)
+        Section("功率区间预览")
+        Column {
+            zoneNames.forEachIndexed { i,name->
+                val range=ftpZoneWatts(watts,i)
+                val label=when {
+                    range.isEmpty() -> "—"
+                    range.last==Int.MAX_VALUE -> "≥ ${range.first} W"
+                    else -> "${range.first}–${range.last} W"
+                }
+                Row(Modifier.fillMaxWidth().heightIn(min=32.dp),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    Spacer(Modifier.size(10.dp).background(trainingZoneColor(i,rc.dark),RoadShape.small))
+                    Label("Z${i+1}  $name",Modifier.weight(1f),rc.ink)
+                    Text(label,fontSize=14.sp,color=rc.ink,fontWeight=FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun FtpRidePicker(prefs: SharedPreferences, state:LazyListState, close: () -> Unit, enterTest:()->Unit) {
     val store = Engine.get(LocalContext.current).store
     var rides by remember { mutableStateOf<List<Ride>?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    var retry by remember { mutableIntStateOf(0) }
     var chosen by rememberSaveable { mutableStateOf<Long?>(null) }
-    LaunchedEffect(store) {
+    LaunchedEffect(store,retry) {
+        failed=false
         try {
             rides = withContext(Dispatchers.IO) {
                 store.history().filter { !it.isSimulated && it.avgPower != null && it.elapsedSec >= ftpTestSeconds - 1 }
             }
-        } catch (_: SQLException) { error = "读取历史失败，请重新打开。" }
+        } catch (_: SQLException) { failed=true }
     }
     val ride = rides?.firstOrNull { it.id == chosen }
-    if (ride != null) {
-        FtpRideWindow(ride, store, prefs, back = { chosen = null }, close)
-        return
-    }
-    AlertDialog(onDismissRequest = back, title = { Text("选择骑行记录") }, text = {
-        val available = rides
-        when {
-            error != null -> Label(error!!)
-            available == null -> Label("正在读取骑行记录…")
-            available.isEmpty() -> Label("还没有时长达到 20 分钟并带实测功率的骑行。")
-            else -> LazyColumn(Modifier.heightIn(max = 400.dp)) {
-                items(available, key = { it.id }) { item ->
-                    SettingLink(rideDisplayTitle(item), dateText(item.startMs) + " · " + clockText(item.movingSec),
-                        { chosen = item.id })
+    LazyColumn(Modifier.fillMaxSize(),state=state,contentPadding=PaddingValues(18.dp)) {
+        item {
+            Panel {
+                when {
+                    failed -> {
+                        Section("暂时无法读取骑行记录")
+                        TextButton(onClick={retry++}) {Text("重试")}
+                    }
+                    rides==null -> Label("正在读取骑行记录…")
+                    rides.isNullOrEmpty() -> {
+                        Section("还没有符合条件的骑行")
+                        Label("需要连续 20 分钟的实测功率。示例活动和估算功率不参与计算。")
+                        TextButton(onClick=enterTest) { Text("填写 20 分钟成绩") }
+                    }
+                    else -> Label("选择进行过全力测试的骑行，再核对连续 20 分钟的实测片段。")
                 }
             }
         }
-    }, confirmButton = { TextButton(onClick = back) { Text("上一步") } })
+        items(rides.orEmpty(), key = { it.id }) { item ->
+            SettingLink(rideDisplayTitle(item), dateText(item.startMs,"yyyy年M月d日 HH:mm") + " · " + clockText(item.movingSec),
+                { chosen = item.id })
+            HorizontalDivider(color=rc.line)
+        }
+    }
+    if (ride != null) FtpRideWindow(ride, store, prefs, back = { chosen = null }, close)
 }
 
 @Composable private fun FtpRideWindow(ride: Ride, store: Store, prefs: SharedPreferences,
@@ -120,17 +211,19 @@ private fun saveFtp(prefs: SharedPreferences, watts: Int, source: String) {
         return
     }
     var start by rememberSaveable(ride.id) { mutableLongStateOf(effort.startSec) }
-    val lastStart = rows.last().elapsedSec - ftpTestSeconds + 1
-    val end = start + ftpTestSeconds - 1
-    val selected = remember(rows, start) { selectedFtpEffort(rows, start, end, ride.isSimulated) }
+    val bounds = rows.first().elapsedSec..rows.last().elapsedSec
+    val window = ftpWindow(bounds, start)
+    val overview = rememberTimeOverview(rows, 0L..maxOf(ride.elapsedSec, bounds.last), powerOnly = true)
+    val selected = remember(rows, window) {
+        selectedFtpEffort(rows, window.first, window.last, ride.isSimulated)
+    }
     FtpEstimateDialog(ride, selected, prefs, close, back) {
-        Label("移动 20 分钟窗口，选中实际进行测试的那一段。")
-        Text(clockText(start) + " – " + clockText(end))
-        if (lastStart > rows.first().elapsedSec) {
-            Slider(value = start.toFloat(), onValueChange = { start = it.roundToLong() },
-                valueRange = rows.first().elapsedSec.toFloat()..lastStart.toFloat())
+        TimeSelection(bounds, window, TimeEdit.Fixed, overview = overview) { start = it.first }
+        if (bounds != window) {
+            TextButton(onClick = { start = effort.startSec }, enabled = window.first != effort.startSec) {
+                Text("定位最佳 20 分钟")
+            }
         }
-        TextButton(onClick = { start = effort.startSec }, enabled = start != effort.startSec) { Text("定位最佳 20 分钟") }
     }
 }
 

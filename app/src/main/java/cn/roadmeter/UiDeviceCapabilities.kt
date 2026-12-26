@@ -1,10 +1,14 @@
 package cn.roadmeter
 
-import android.content.ActivityNotFoundException
+import android.app.ActivityManager
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
@@ -33,41 +37,49 @@ import java.util.Locale
 @Composable
 internal fun DeviceCapabilitiesScreen(onBack: () -> Unit) {
     var tab by rememberSaveable {mutableIntStateOf(0)}
+    var refresh by remember {mutableIntStateOf(0)}
     BackHandler(onBack=onBack)
-    Column(Modifier.fillMaxSize()) {
-        SettingsHeader("手机能力",onBack)
-        Choices(listOf("处理器","传感器与权限"),tab,{tab=it},Modifier.padding(horizontal=18.dp,vertical=8.dp))
-        if(tab==0) ComputeCapabilitiesPage()
-        else SensorCapabilitiesPage()
+    SettingsFrame("手机能力与权限",onBack,action={
+        if(tab==0) IconButton(onClick={refresh++}) {
+            RoadSymbol(RoadIcon.Refresh, rc.green, contentDescription="刷新手机状态")
+        }
+    }) {
+        Column(Modifier.fillMaxSize()) {
+            RoadSectionTabs(listOf("传感器与权限","处理器"),tab) {tab=it;refresh=0}
+            if(tab==0) SensorCapabilitiesPage(refresh)
+            else ComputeCapabilitiesPage()
+        }
     }
 }
 
-@Composable private fun SensorCapabilitiesPage() {
+@Composable private fun SensorCapabilitiesPage(refresh:Int) {
     val context = LocalContext.current
     val lifecycle = LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
     var phone by remember(context) { mutableStateOf(readDeviceCapabilities(context)) }
-    var settingsMessage by remember { mutableStateOf<String?>(null) }
+    var background by remember(context) { mutableStateOf(readRideBackgroundStatus(context)) }
+    fun refreshStatus() {
+        phone = readDeviceCapabilities(context)
+        background = readRideBackgroundStatus(context)
+    }
+    LaunchedEffect(refresh) {
+        if(refresh>0) {
+            refreshStatus()
+            Toast.makeText(context, "已更新手机状态", Toast.LENGTH_SHORT).show()
+        }
+    }
     DisposableEffect(context, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) phone = readDeviceCapabilities(context)
+            if (event == Lifecycle.Event.ON_RESUME) refreshStatus()
         }
         lifecycle?.addObserver(observer)
         onDispose { lifecycle?.removeObserver(observer) }
     }
     fun open(action: String) {
-        settingsMessage = if (openCapabilitySetting(context, action)) null else "此手机无法直接打开该设置，请到系统设置中调整后返回。"
+        if (!openCapabilitySetting(context, action)) {
+            Toast.makeText(context, "请手动打开手机设置进行调整", Toast.LENGTH_LONG).show()
+        }
     }
     Page {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Section("传感器与权限")
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { phone = readDeviceCapabilities(context); settingsMessage = "已更新手机状态" }) {
-                RoadSymbol(RoadIcon.Refresh, rc.green, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp)); Text("刷新")
-            }
-        }
-        settingsMessage?.let { Label(it, color = rc.green) }
-
         Panel {
             CapabilityHeading("定位与海拔",RoadIcon.Location) {
                 Text("定位就绪表示权限和系统开关可用。到室外获得有效定位后，踏风开始记录轨迹、速度和距离。")
@@ -95,6 +107,8 @@ internal fun DeviceCapabilitiesScreen(onBack: () -> Unit) {
             HorizontalDivider(color = rc.line)
             CapabilityLabel("气压计", sensorLabel(phone.barometer), phone.barometer == true)
         }
+
+        RideBackgroundPanel(background, ::open)
 
         Panel {
             CapabilityHeading("蓝牙与骑行传感器",RoadIcon.Bluetooth) {
@@ -149,6 +163,70 @@ internal fun DeviceCapabilitiesScreen(onBack: () -> Unit) {
     }
 }
 
+private data class RideBackgroundStatus(
+    val restricted: Boolean?,
+    val powerSaveMessage: String?,
+    val notificationIssue: RideNotificationIssue?
+)
+
+private const val RIDE_CHANNEL_ID = "ride" // Created by RideService when recording starts.
+
+private fun readRideBackgroundStatus(context: Context): RideBackgroundStatus {
+    val notifications = runCatching { context.getSystemService(NotificationManager::class.java) }.getOrNull()
+    val power = runCatching { context.getSystemService(PowerManager::class.java) }.getOrNull()
+    return RideBackgroundStatus(
+        restricted = if (Build.VERSION.SDK_INT >= 28) runCatching {
+            context.getSystemService(ActivityManager::class.java)?.isBackgroundRestricted
+        }.getOrNull() else null,
+        powerSaveMessage = ridePowerSaveMessage(
+            runCatching { power?.isPowerSaveMode }.getOrNull(),
+            if (Build.VERSION.SDK_INT >= 28) runCatching { power?.locationPowerSaveMode }.getOrNull() else null
+        ),
+        notificationIssue = rideNotificationIssue(
+            runCatching { notifications?.areNotificationsEnabled() }.getOrNull(),
+            runCatching {
+                notifications?.getNotificationChannel(RIDE_CHANNEL_ID)?.importance?.let {
+                    it != NotificationManager.IMPORTANCE_NONE
+                }
+            }.getOrNull()
+        )
+    )
+}
+
+@Composable private fun RideBackgroundPanel(status: RideBackgroundStatus, open: (String) -> Unit) {
+    val guide = remember { rideBackgroundGuide(Build.BRAND, Build.MANUFACTURER) }
+    Panel {
+        CapabilityHeading("锁屏骑行", RoadIcon.Battery) {
+            Text("先在踏风里开始骑行，再锁屏。开启骑行通知后，可从通知栏暂停或继续记录。")
+            Text("如果轨迹正常，无需调整电池设置。允许后台运行可能增加耗电，具体选项因系统版本而异。")
+        }
+        if (status.restricted == true) {
+            CapabilityLabel("后台运行", "系统已限制", false)
+            Label(guide.steps)
+        } else {
+            Label("锁屏后轨迹中断？" + guide.steps)
+        }
+        if (guide.searchSettings) {
+            CapabilityAction("打开系统设置") { open(Settings.ACTION_SETTINGS) }
+        } else {
+            CapabilityAction("打开应用信息") { open(Settings.ACTION_APPLICATION_DETAILS_SETTINGS) }
+        }
+        status.powerSaveMessage?.let { message ->
+            HorizontalDivider(color = rc.line)
+            Label(message)
+            CapabilityAction("查看省电设置") { open(Settings.ACTION_BATTERY_SAVER_SETTINGS) }
+        }
+        status.notificationIssue?.let { issue ->
+            HorizontalDivider(color = rc.line)
+            Label("骑行通知未开启，无法从通知栏暂停或继续。")
+            CapabilityAction("查看通知设置") {
+                open(if (issue == RideNotificationIssue.ChannelBlocked) Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS
+                     else Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            }
+        }
+    }
+}
+
 private fun capabilityLabel(state: CapabilityState) = when (state) {
     CapabilityState.READY -> "已就绪"
     CapabilityState.UNSUPPORTED -> "手机不支持"
@@ -193,9 +271,31 @@ private fun sensorLabel(available: Boolean?) = when (available) {
     }
 }
 
-private fun openCapabilitySetting(context: Context, action: String): Boolean = try {
-    context.startActivity(Intent(action).apply {
-        if (action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS) data = Uri.parse("package:${context.packageName}")
-    })
-    true
-} catch (_: ActivityNotFoundException) { false } catch (_: SecurityException) { false }
+private fun openCapabilitySetting(context: Context, action: String): Boolean {
+    val candidates = when (action) {
+        Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS -> listOf(action, Settings.ACTION_APP_NOTIFICATION_SETTINGS,
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+        Settings.ACTION_APP_NOTIFICATION_SETTINGS -> listOf(action, Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+        Settings.ACTION_BATTERY_SAVER_SETTINGS -> listOf(action, Settings.ACTION_SETTINGS)
+        else -> listOf(action)
+    }
+    return candidates.any { target ->
+        val intent = Intent(target).apply {
+            when (target) {
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS -> data = Uri.fromParts("package", context.packageName, null)
+                Settings.ACTION_APP_NOTIFICATION_SETTINGS -> putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS -> {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    putExtra(Settings.EXTRA_CHANNEL_ID, RIDE_CHANNEL_ID)
+                }
+            }
+        }
+        try {
+            context.startActivity(intent)
+            true
+        } catch (_: RuntimeException) {
+            // Some vendor settings screens are missing or inaccessible to third-party apps.
+            false
+        }
+    }
+}

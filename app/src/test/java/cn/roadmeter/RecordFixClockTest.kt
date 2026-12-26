@@ -5,6 +5,39 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RecordFixClockTest {
+    @Test fun mixedAndroidIntervalsKeepRealMovingFixesAcrossSecondBoundaries() {
+        val ms=listOf(0L,999,2001,2759,3762,4263,5003,5757,6755,7754,8260,9007,9755,10262,11009,11756,12755)
+        val c=RecordFixClock()
+        assertEquals(listOf(0L,999,2001,3762,5003,5757,6755,7754,9007,9755,11009,11756,12755),
+            ms.filter {c.take(it,true)})
+        val regular=RecordFixClock()
+        val selected=(0L..120_000L step 667L).filter {regular.take(it,true)}
+        assertTrue(selected.size in 119..121)
+        assertTrue(selected.zipWithNext().all { (a,b) -> b-a>=650 })
+    }
+
+    @Test fun fastPairRequiresEvidenceAtBothEndsAndDoesNotAcceptBurstsOrDuplicates() {
+        fun fix(v:Double?,err:Double?)=TrackFix(0,0L,5.0,v,err).reliableMotionForTiming
+        assertTrue(fix(5.0,0.5))
+        assertFalse(fix(0.0,0.5))
+        assertFalse(fix(1.0,0.5))
+        assertFalse(fix(null,0.5))
+        assertFalse(fix(5.0,null))
+        assertFalse(fix(5.0,1.1))
+        assertFalse(fix(Double.NaN,0.2))
+        for (a in listOf(false,true)) for (b in listOf(false,true)) {
+            val c=RecordFixClock()
+            c.take(0);c.take(500);assertTrue(c.take(1250,a))
+            assertEquals(a && b,c.take(1950,b))
+            assertFalse(c.take(1950,true))
+            c.reset()
+            assertFalse(c.take(1950,true))
+            assertTrue(c.take(2100,false))
+        }
+        val burst=RecordFixClock()
+        assertEquals(listOf(0L,1250,2050),listOf(0L,500,1250,1820,1950,2050).filter {burst.take(it,true)})
+    }
+
     @Test fun halfSecondFixesWithJitterKeepTheOriginalNearSecondMeasurements() {
         val clock = RecordFixClock()
         val input = listOf(0L, 495, 974, 1510, 2030, 2470, 2940, 3485, 4010)
@@ -97,7 +130,7 @@ class RecordFixClockTest {
             val reference=Ride()
             for(t in 0L..60_000L step 250L) {
                 if(t>20_000L && t<20_000L+gap)continue
-                if(clock.take(100_000L+t))selected.update(t,t*.004,4.0)
+                if(clock.take(100_000L+t,true))selected.update(t,t*.004,4.0)
                 if(t%1000L==0L)reference.update(t,t*.004,4.0)
             }
             assertEquals(if(gap==8000L) 208.0 else 240.0, selected.recorded, 1e-8)
@@ -115,7 +148,7 @@ class RecordFixClockTest {
         for(t in 0L..40_000L step 250L){
             val velocity=when { t<10_125L -> 5.0; t<22_375L -> 0.0; else -> 6.0 }
             val x=t.coerceAtMost(10_125L)*.005+(t-22_375L).coerceAtLeast(0L)*.006
-            if(clock.take(100_000L+t))selected.update(t,x,velocity)
+            if(clock.take(100_000L+t,velocity>1.0))selected.update(t,x,velocity)
             if(t%1000L==0L)reference.update(t,x,velocity)
         }
         assertEquals(listOf("autoPaused" to 19_000L, "recording" to 26_000L),selected.transitions)

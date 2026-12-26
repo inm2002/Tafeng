@@ -15,6 +15,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -28,8 +29,9 @@ import kotlin.math.round
 
 // Keep the thumbnail small even for all-day rides. Inspect intervening fixes to preserve gaps.
 private fun readStamp(store:Store, id:Long):List<List<RoutePoint>> {
-    val sql = """SELECT time,segment,lat,lon FROM samples WHERE ride=? AND (lat IS NOT NULL OR lon IS NOT NULL) ORDER BY time,rowid"""
+    val sql = """SELECT $routeSampleColumns FROM samples WHERE ride=? AND (lat IS NOT NULL OR lon IS NOT NULL) ORDER BY time,rowid"""
     return store.readableDatabase.rawQuery(sql,arrayOf(id.toString())).use { c ->
+        val pauses by lazy { replayPauses(0L, store.events(id)) }
         val stride = (c.count / 160).coerceAtLeast(1)
         val runs = mutableListOf<MutableList<RoutePoint>>()
         var lastTime = -1L
@@ -42,7 +44,15 @@ private fun readStamp(store:Store, id:Long):List<List<RoutePoint>> {
             if(c.isNull(2) || c.isNull(3) || lat !in -90.0..90.0 || lon !in -180.0..180.0) {begin = true; continue}
             val time = c.getLong(0)
             val group = c.getInt(1)
-            if(group != segment || time-lastTime !in 0L..5000L) begin = true
+            if (group != segment) {
+                // Check adjacent original fixes before decimating the thumbnail.
+                if (!begin) {
+                    val right = c.routeSample()
+                    c.moveToPrevious()
+                    begin = !shouldLinkPause(c.routeSample(), right, pauses)
+                    c.moveToNext()
+                }
+            } else if (time-lastTime !in 0L..5000L) begin = true
             lastTime = time
             segment = group
             val x = lon + 360 * round(((previousLon ?: lon)-lon)/360)
@@ -98,7 +108,7 @@ internal class CourseStampCache:android.util.LruCache<String,List<List<RoutePoin
     RouteStamp(paths,if(segment)RoadIcon.Flag else RoadIcon.Route,modifier)
 }
 
-@Composable private fun RouteStamp(paths:List<List<RoutePoint>>,fallback:RoadIcon,modifier:Modifier) {
+@Composable internal fun RouteStamp(paths:List<List<RoutePoint>>,fallback:RoadIcon,modifier:Modifier) {
     val points = remember(paths) { paths.flatten() }
     val land = if(rc.dark) Color(0xFF304138) else Color(0xFFE5EBDF)
     val grid = if(rc.dark) Color(0xFF405346) else Color(0xFFD1DCCC)
@@ -134,9 +144,14 @@ internal class CourseStampCache:android.util.LruCache<String,List<List<RoutePoin
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             Text(rideDisplayTitle(ride),color=rc.ink,fontWeight=FontWeight.SemiBold,fontSize=16.sp,
                 maxLines=2,overflow=TextOverflow.Ellipsis)
-            val note = kcal?.takeIf { it >= 1.0 }?.let { "  ·  踩踏热量估算 ${decimal(it,0)} kcal" }
-                ?: ride.avgPower?.let { "  ·  平均实测功率 ${decimal(it,0)} W" }.orEmpty()
-            Text(dateText(ride.startMs,"M/d HH:mm")+note,color=rc.muted,fontSize=12.sp)
+            val note = kcal?.takeIf { it >= 1.0 }?.let { "踩踏热量估算 ${decimal(it,0)}\u00A0kcal" }
+                ?: ride.avgPower?.let { "平均实测功率 ${decimal(it,0)}\u00A0W" }
+            val date = dateText(ride.startMs,"M/d HH:mm")
+            if(note==null) Text(date,color=rc.muted,fontSize=12.sp)
+            else BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val separator=if(maxWidth.value/LocalDensity.current.fontScale < 220f) "\n" else "  ·  "
+                Text(date+separator+note,color=rc.muted,fontSize=12.sp,lineHeight=18.sp)
+            }
         }
         Column(horizontalAlignment=Alignment.End) {
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)) {

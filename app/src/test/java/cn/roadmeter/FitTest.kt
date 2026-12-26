@@ -91,6 +91,45 @@ class FitTest {
         assertEquals(0x7fffffffL, row[0])
     }
 
+    @Test fun stopBetweenTicksExportsTheFinalPositionWithoutExtendingTimerOrRepeatingPower() {
+        val end=at(10)+502
+        val finalRide=ride.copy(endMs=end,elapsedSec=10,movingSec=10,exactActiveMs=10_502,distanceM=80.0)
+        val tick=Sample(at(10)+50,10,72.0,28.8,null,null,240,84,148,0.0,0.0005,1,
+            fixObservedMs=at(9)+500,horizontalAccuracyM=3.0)
+        val tail=Sample(end,10,80.0,31.2,null,null,null,null,null,0.0,0.0006,1,
+            fixObservedMs=at(10)+500,horizontalAccuracyM=3.0)
+        val samples=recordedSlots(sequenceOf(tick,tail)).toList()
+        val messages=fields(Fit.encode(finalRide,samples,listOf(Lap(1,start,end,80.0,10,10)),
+            listOf(RideEvent(start,true),RideEvent(end,false,"finish"))))
+        val record=messages.getValue(20).single()
+        assertEquals(7158L,record[1])
+        assertEquals(8000L,record[5])
+        assertEquals(240L,record[7])
+        assertEquals(84L,record[4])
+        assertEquals(148L,record[3])
+        assertEquals(10_502L,messages.getValue(19).single()[8])
+        assertEquals(10_502L,messages.getValue(18).single()[8])
+        assertEquals(listOf(0L,4L),messages.getValue(21).map { it[1] })
+    }
+
+    @Test fun twoBlocksSharingAFitSecondPreserveBothPositionsAndOnlyOneSensorReading() {
+        val end=start+2560
+        val quick=ride.copy(endMs=end,elapsedSec=2,movingSec=2,exactActiveMs=2330,distanceM=80.0)
+        val first=Sample(at(2),2,80.0,28.8,null,null,240,84,148,0.0,0.0005,1,
+            fixObservedMs=start+1500,horizontalAccuracyM=3.0)
+        val next=Sample(end,2,80.0,15.0,null,null,null,null,null,0.0,0.0006,2,
+            fixObservedMs=start+2460,horizontalAccuracyM=3.0)
+        val positions=recordedSlots(sequenceOf(first,next)).toList()
+        val messages=fields(Fit.encode(quick,positions,listOf(Lap(1,start,end,80.0,2,2)),
+            listOf(RideEvent(start,true),RideEvent(start+2120,false,"manual"),
+                RideEvent(start+2350,true),RideEvent(end,false,"finish"))))
+        assertEquals(listOf(240L,65535L),messages.getValue(20).map { it[7] })
+        assertEquals(listOf(5965L,7158L),messages.getValue(20).map { it[1] })
+        assertEquals(listOf(0L,4L,0L,4L),messages.getValue(21).map { it[1] })
+        assertEquals(2330L,messages.getValue(19).single()[8])
+        assertEquals(2330L,messages.getValue(18).single()[8])
+    }
+
     @Test fun manualTakeoverOfAnAutomaticPauseDoesNotExportAnExtraTimerStop() {
         val takeover=events.take(2)+RideEvent(at(50),false,"manual")+events.drop(2)
         assertArrayEquals(Fit.encode(ride,emptyList(),laps,events), Fit.encode(ride,emptyList(),laps,takeover))

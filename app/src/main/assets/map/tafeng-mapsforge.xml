@@ -82,11 +82,8 @@
     <rule e="way" k="highway" v="residential|unclassified|living_street|cycleway|pedestrian" zoom-min="15">
         <pathText k="name" fill="@label" stroke="@halo" stroke-width="1.8" font-size="10" repeat-gap="200" priority="33"/>
     </rule>
-    <rule e="any" k="leisure" v="park|garden" zoom-min="14">
-        <caption k="name" position="center" fill="@label" stroke="@halo" stroke-width="1.8" font-size="10" priority="35"/>
-    </rule>
+    <!-- Named landmarks use a single, upright collision layer across the visible tiles. -->
     <rule e="any" k="amenity|shop" v="drinking_water|bicycle_repair_station|bicycle" zoom-min="16">
         <circle radius="2.7" fill="@path" stroke="@label" stroke-width="0.8"/>
-        <caption k="name" position="above" dy="-3" fill="@label" stroke="@halo" stroke-width="2" font-size="10" priority="35"/>
     </rule>
 </rendertheme>

@@ -4,6 +4,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GnssDetailTest {
+    @Test fun trafficLightsNeverRequireSatelliteStatusForNormalRecording() {
+        for (full in listOf(false,true)) {
+            assertFalse(needsSatelliteStatus(detailVisible=false,detailedLog=false,fullCapture=full))
+            for (debug in listOf(false,true))
+                assertTrue(needsSatelliteStatus(detailVisible=true,detailedLog=debug,fullCapture=full))
+        }
+        assertTrue(needsSatelliteStatus(detailVisible=false,detailedLog=true,fullCapture=true))
+        assertFalse(needsSatelliteStatus(detailVisible=false,detailedLog=true,fullCapture=false))
+        // A paused ride still needs fixes to detect movement, separate from the sky plot.
+        assertEquals(1000L,locationCapturePolicy(full=true,rideState="paused").intervalMs)
+        assertEquals(500L,locationCapturePolicy(full=true,rideState="recording").intervalMs)
+    }
+
+    @Test fun locationStatusNeverClaimsZeroMeterAccuracy() {
+        assertEquals("卫星定位 ±1 m",gnssFixSignal(0.1f).label)
+        val fix=gnssFixSignal(3.8f)
+        assertEquals("卫星定位 ±4 m",fix.label)
+        assertEquals("±4m",fix.compactLabel)
+        assertEquals("±4 m",fix.mapLabel)
+        for(value in listOf(null, 0f, -1f, Float.NaN, Float.POSITIVE_INFINITY)) {
+            assertEquals("定位已就绪",gnssFixSignal(value).label)
+            assertEquals("就绪",gnssFixSignal(value).mapLabel)
+        }
+    }
+
     @Test fun pauseAndResumePreserveActualDashboardFixButRestartDistanceAndClock() {
         for (speed in listOf(0.0, 4.0)) {
             val tracks=RideMotionTracks<Double> { a,b -> kotlin.math.abs(a-b) }
@@ -30,10 +55,33 @@ class GnssDetailTest {
     }
 
     @Test fun changingGpsSamplingIntervalPreservesReceiverStatusUntilNewFix() {
-        assertEquals("卫星定位 ±4 m",gnssSubscriptionStatus(true,"卫星定位 ±4 m"))
-        assertEquals("定位精度不足",gnssSubscriptionStatus(true,"定位精度不足"))
-        assertEquals("正在搜索卫星",gnssSubscriptionStatus(true,null))
-        assertEquals("手机定位已关闭",gnssSubscriptionStatus(false,"卫星定位 ±4 m"))
+        val fix=gnssFixSignal(4f)
+        assertSame(fix,gnssSubscriptionStatus(true,fix))
+        assertSame(GpsSignal.Inaccurate,gnssSubscriptionStatus(true,GpsSignal.Inaccurate))
+        assertSame(GpsSignal.Searching,gnssSubscriptionStatus(true,null))
+        assertSame(GpsSignal.Searching,gnssSubscriptionStatus(true,GpsSignal.Disabled))
+        assertSame(GpsSignal.Disabled,gnssSubscriptionStatus(false,fix))
+    }
+
+    @Test fun aFreshCallbackCanRestoreAStillSubscribedProviderBeforeTheEnabledNotification() {
+        val recovered=GpsSignal.Disabled.recheckReceiver({true},{true})
+        assertSame(GpsSignal.Searching,recovered)
+        assertEquals(GpsAccess.READY,recovered.access)
+        assertFalse(Live(gps=recovered).navigationFixReady)
+        val accepted=gnssFixSignal(4f)
+        // A late notification must not reset a valid fix. The normal path avoids Binder checks.
+        assertSame(accepted,accepted.recheckReceiver({error("unexpected permission check")},{error("unexpected provider check")}))
+        assertTrue(Live(gps=accepted).navigationFixReady)
+    }
+
+    @Test fun disabledRevokedOrStoppedReceiversStayClosed() {
+        assertSame(GpsSignal.Disabled,GpsSignal.Disabled.recheckReceiver({true},{false}))
+        assertSame(GpsSignal.Disabled,GpsSignal.Disabled.recheckReceiver({true},{throw IllegalStateException()}))
+        assertSame(GpsSignal.PermissionRevoked,GpsSignal.Disabled.recheckReceiver({false},{error("missing permission")}))
+        assertSame(GpsSignal.PermissionRevoked,GpsSignal.Disabled.recheckReceiver({true},{throw SecurityException()}))
+        for(stopped in listOf(GpsSignal.Waiting,GpsSignal.PermissionRevoked,GpsSignal.Unavailable)) {
+            assertSame(stopped,stopped.recheckReceiver({error("stopped")},{error("stopped")}))
+        }
     }
 
     @Test fun twoFrequenciesCountAsOneSpacecraftAndConstellationsKeepSeparateIds() {

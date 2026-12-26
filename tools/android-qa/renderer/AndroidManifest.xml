@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="cn.roadmeter.preview.renderer" android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+    <application android:debuggable="true" android:allowBackup="false" android:label="Tafeng preview Renderer QA"/>
+    <instrumentation android:name="cn.roadmeter.preview.renderer.RendererProbe"
+        android:targetPackage="cn.roadmeter.preview" android:functionalTest="true"/>
+</manifest>

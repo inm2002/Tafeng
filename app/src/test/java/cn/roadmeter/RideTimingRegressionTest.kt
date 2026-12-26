@@ -34,13 +34,13 @@ class RideTimingRegressionTest {
 
     @Test fun pauseLinksRequireObservedEndpointsAndAnActualTimerStop() {
         val fixes=listOf(row(1000,0).copy(lat=1.0,lon=2.0),row(12000,0,2).copy(lat=1.0,lon=2.0001))
-        val pauses=listOf(ReplayPause(2000,11000,true),ReplayPause(13000,null,false))
+        val pauses=listOf(ReplayPause(2000,11000,"auto"),ReplayPause(13000,null,null))
         assertNull(pauses.pauseAt(1000))
         assertTrue(pauses.pauseAt(10999)!!.automatic)
         assertNull(pauses.pauseAt(11000))
         assertEquals(1,pauseEndpoints(fixes,pauses).size)
         assertTrue(pauseEndpoints(fixes,emptyList()).isEmpty())
-        assertTrue(pauseEndpoints(fixes,listOf(ReplayPause(2000,6000,false))).isEmpty())
+        assertTrue(pauseEndpoints(fixes,listOf(ReplayPause(2000,6000,null))).isEmpty())
     }
 
     @Test fun highCadenceCoastRestartsWithFreshCrankInterval() {

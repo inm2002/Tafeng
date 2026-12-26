@@ -18,6 +18,42 @@ internal enum class DashboardPage(val title: String) {
 internal val dashboardPageNames = DashboardPage.entries.map { it.title }
 internal val defaultDashboardFields = listOf("hr", "cadence", "grade", "distance", "ascent", "altitude")
 
+/** Layout depends on the selected devices, never on a single missing packet. */
+internal data class DashboardEquipment(val powerMeter:Boolean, val heartRate:Boolean, val canEstimate:Boolean) {
+    val lapTraining get() = !powerMeter && !canEstimate
+    val hasMapSensors get() = !lapTraining || heartRate
+}
+
+/** The displayed clock rounds at ride boundaries. Use the exact active interval for the average. */
+internal val Live.lapAverageKmh:Double?
+    get() {
+        val active=lapMovingMs ?: (lapMovingSec * 1000L)
+        // The first fix after a lap press may span both laps. Wait for several seconds of movement.
+        return if (active>=5000L && lapDistanceM>0 && lapDistanceM.isFinite())
+            rideAverageSpeed(lapDistanceM, active, null) else null
+    }
+
+/** Choose once when opening the ride. A lost signal must never rearrange the rider's fields. */
+internal fun recommendedDashboardFields(powerMeter:Boolean,heartRate:Boolean):List<String> = listOf(
+    if(heartRate) "hr" else "ascent", if(powerMeter) "cadence" else "speedMax",
+    "grade","distance",if(heartRate) "ascent" else "lapDistance","altitude"
+)
+
+internal enum class OverviewSecondary(val label:String) {
+    Auto("自动"), Average("平均速度"), Power("功率");
+
+    /** Preview and a ride with neither reading start on the configured instrument. */
+    fun showsAverage(equipment: DashboardEquipment, live: Live? = null): Boolean = when (this) {
+        Average -> true
+        Power -> false
+        Auto -> when {
+            live?.displayPower3s != null -> false // Includes zero watts and valid estimates.
+            live?.rideAvgSpeedKmh != null -> true
+            else -> equipment.lapTraining
+        }
+    }
+}
+
 internal fun dashboardOverviewCount(storedCount: Int, hasSavedFields: Boolean): Int = when (storedCount) {
     4, 6 -> storedCount
     else -> if (hasSavedFields) 6 else 4

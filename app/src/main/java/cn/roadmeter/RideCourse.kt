@@ -7,20 +7,38 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-internal class ChosenCourse(val entry:CourseEntry,val course:BikeCourse,val navigator:CourseNavigator) {
+internal class ChosenCourse(val entry:CourseEntry,val course:BikeCourse,val navigator:CourseNavigator,
+                            private val source:TemporaryRoute?=null) {
+    val key get()=source?.key ?: entry.id
+    val recorded get()=source as? RecordedRoute
+    val returning get()=source as? ReturnRoute
     val diagnosticRevision by lazy { segmentReviewKey(entry,course) }
+    fun withDetails(details:CourseEntry) =
+        ChosenCourse(details.copy(distanceM=entry.distanceM),course.copy(name=details.name),navigator,source)
+}
+
+/** A route and a personal segment can have the same content ID in separate libraries. */
+internal class CourseSelection(private val riding: Boolean, private val route: String?,
+                               pendingChallenge: String?, activeChallenge: String?) {
+    val target = if (riding) activeChallenge else pendingChallenge
+    fun canRemove(id: String, segment: Boolean) = !riding || id != (if (segment) target else route)
 }
 
 /** One selection for the current outing. Loading and spatial-index construction stay off the recorder thread. */
 internal class RideCourse(private val context:Context, recoveredRideId:Long?, private val store:Store) {
     val segments=RideSegments(context.applicationContext,store,recoveredRideId)
     val library=CourseLibrary(context.applicationContext)
+    val routeCompletions = RouteCompletionIndex()
     private val diagnostics=Diagnostics.get(context.applicationContext)
     private val prefs=context.getSharedPreferences("course-navigation",Context.MODE_PRIVATE)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private var revision=0
     private var loader:Job?=null
     private val selectionWrites=Mutex()
+    private var removing:Pair<String,Boolean>?=null
+    val removingSelection:Boolean get()=removing?.let { (id,segment) ->
+        if(segment) segments.pendingChallenge==id else selectedValue.value?.entry?.id==id
+    } ?: false
     private val selectedValue=MutableStateFlow<ChosenCourse?>(null)
     private val progressValue=MutableStateFlow(CourseProgress())
     private val turnPrompts=TurnPromptTracker()
@@ -62,20 +80,37 @@ internal class RideCourse(private val context:Context, recoveredRideId:Long?, pr
         segments.debugModeChanged(enabled)
         if(enabled)captureSelection("active_at_enable")
     }
+    private fun restore(key:String,recoveredId:Long):ChosenCourse? {
+        ReturnRoute.parse(key)?.let { return if(it.id==recoveredId) loadReturn(recoveredId,it) else null }
+        val source=RecordedRoute.parse(key)
+        if(source!=null) return source.resolve(store::ride) { ride ->
+            derivedRecordedCourse(context,ride.recordedRouteTitle(),historyObservations(store.samples(ride.id)),
+                replayPauses(ride,store.events(ride.id)))
+        }
+        val entry=library.get(key) ?: return null
+        val course=library.loadForNavigation(context,key) ?: return null
+        return ChosenCourse(entry.copy(distanceM=course.distanceM),course,CourseNavigator(course))
+    }
     init {
         val previous=prefs.getLong("rideId",-1)
         val id=prefs.getString("course",null)
         if (id != null && recoveredRideId != null && previous == recoveredRideId) {
             val token=revision
             loader=scope.launch { selectionWrites.withLock {
-                val restored=withContext(Dispatchers.IO) { runCatching {
-                    library.get(id)?.let { entry->library.loadForNavigation(context,id)?.let {
-                        ChosenCourse(entry.copy(distanceM=it.distanceM),it,CourseNavigator(it))
-                    } }
-                }.getOrNull() }
-                if(token==revision) {if(restored==null)clear() else { selectedValue.value=restored;captureSelection("route_restored") }}
+                val restored=withContext(Dispatchers.IO) { runCatching { restore(id,recoveredRideId) }.getOrNull() }
+                if(token==revision) {
+                    if(restored==null || restored.returning?.belongsTo(rideId,rideStart)==false) clear()
+                    else { selectedValue.value=restored;captureSelection("route_restored") }
+                }
             } }
         } else if (id != null || previous >= 0) finish()
+    }
+    private fun applySelection(chosen:ChosenCourse) {
+        turnPrompts.reset();turnValue.value=null
+        lastFixMs=0;progressValue.value=CourseProgress()
+        selectedValue.value=chosen
+        prefs.edit().putString("course",chosen.key).apply()
+        captureSelection("route_selected")
     }
     suspend fun select(entry:CourseEntry,course:BikeCourse) {
         val token=++revision
@@ -85,23 +120,79 @@ internal class RideCourse(private val context:Context, recoveredRideId:Long?, pr
             val current = withContext(Dispatchers.IO) { library.get(entry.id) }
                 ?: throw java.io.IOException("这条路书已移除。")
             if(token!=revision)return
-            turnPrompts.reset();turnValue.value=null
-            lastFixMs=0;progressValue.value=CourseProgress()
-            selectedValue.value=ChosenCourse(current.copy(distanceM=course.distanceM),course.copy(name=current.name),navigator)
-            prefs.edit().putString("course",entry.id).apply()
-            captureSelection("route_selected")
+            applySelection(ChosenCourse(current.copy(distanceM=course.distanceM),course.copy(name=current.name),navigator))
         }
+    }
+    suspend fun selectRecorded(source:RecordedRoute,prepared:Lazy<BikeCourse>,stillHere:()->Boolean):Boolean {
+        val token=revision
+        fun valid()=token==revision && rideId==null && removing==null && stillHere()
+        if(!valid())return false
+        val chosen=withContext(Dispatchers.IO) {
+            source.resolve(store::ride) { prepared.value }
+        }
+        return selectionWrites.withLock {
+            if(!valid())return@withLock false
+            if(chosen==null)throw java.io.IOException("这次骑行已无法提供路线。")
+            revision++
+            applySelection(chosen)
+            true
+        }
+    }
+    private fun loadReturn(id:Long,source:ReturnRoute?=null):ChosenCourse? {
+        val ride=store.ride(id) ?: return null
+        val samples=store.samples(id)
+        val route=source ?: ReturnRoute.capture(ride,samples) ?: return null
+        return route.resolve(ride,samples,store.events(id),localPauseRoadLookup(context))
+    }
+    suspend fun prepareReturn(id:Long):ChosenCourse? = withContext(Dispatchers.IO) { loadReturn(id) }
+    suspend fun selectReturn(chosen:ChosenCourse,previous:ChosenCourse?):Boolean = selectionWrites.withLock {
+        val source=chosen.returning ?: return@withLock false
+        if(!source.belongsTo(rideId,rideStart) || selectedValue.value!==previous || removing!=null)
+            return@withLock false
+        revision++
+        loader?.cancel()
+        externalGuidance=false
+        voiceStatus.value=""
+        applySelection(chosen)
+        true
+    }
+    fun recordedRideChanged(ride:Ride,removed:Boolean=false) {
+        val source=RecordedRoute.from(ride) ?: return
+        val current=selectedValue.value?.takeIf { it.recorded==source } ?: return
+        if(removed)clear()
+        else selectedValue.value=current.withDetails(current.entry.copy(name=ride.recordedRouteTitle()))
     }
     suspend fun updateDetails(id:String,name:String,category:String):CourseEntry = selectionWrites.withLock {
         withContext(NonCancellable + Dispatchers.Main.immediate) {
             val entry=withContext(Dispatchers.IO){library.updateDetails(id,name,category)}
             selectedValue.value?.takeIf {it.entry.id==id}?.let { active ->
-                selectedValue.value=ChosenCourse(entry.copy(distanceM=active.course.distanceM),active.course.copy(name=entry.name),active.navigator)
+                selectedValue.value=active.withDetails(entry)
             }
             entry
         }
     }
+    suspend fun removeEntry(id: String, segment: Boolean): Boolean = selectionWrites.withLock {
+        // After the rider confirms removal, finish clearing the same library's live state
+        // even when the page closes or switches tabs while the file is being deleted.
+        withContext(NonCancellable + Dispatchers.Main.immediate) {
+            val current = CourseSelection(rideId != null, selectedValue.value?.entry?.id,
+                segments.pendingChallenge, segments.activeChallenge)
+            if (!current.canRemove(id, segment)) return@withContext false
+            val target = if (segment) segments.library else library
+            removing=id to segment
+            try {
+                if (!withContext(Dispatchers.IO) { target.remove(id) }) return@withContext false
+                if (segment) {
+                    if (segments.pendingChallenge == id) segments.pendingChallenge = null
+                    segments.refresh()
+                } else if (selectedValue.value?.entry?.id == id) clear()
+                true
+            } finally { removing=null }
+        }
+    }
     fun bindRide(id:Long,startMs:Long?=null) {
+        // Restart can reuse a library route, never a trace from the discarded outing.
+        if(selectedValue.value?.returning!=null) clear()
         rideId=id;rideStart=startMs ?: store.ride(id)?.startMs
         turnPrompts.reset();selectedValue.value?.navigator?.reset();prefs.edit().putLong("rideId",id).apply()
         resume();captureSelection("route_bound")
@@ -179,7 +270,7 @@ internal enum class TurnStage(val durationMs: Long) {
 }
 
 internal val CourseProgress.hasTurnGuidance get() =
-    state==CourseState.ON_ROUTE || (state==CourseState.OFF_ROUTE && rejoinApproach)
+    (state==CourseState.ON_ROUTE && !matchPending) || (state==CourseState.OFF_ROUTE && rejoinApproach)
 
 internal data class TurnPrompt(val cueId: String, val turn: CourseTurn, val label: String,
                                val stage: TurnStage, val untilMs: Long, val detail:String?=null) {
@@ -208,7 +299,7 @@ internal class TurnPromptTracker {
             next
         }
         return TurnPrompt(id,maneuver.turn,maneuver.label,stage,now+stage.durationMs,
-            maneuver.detail ?: progress.landmark)
+            progress.upcomingTurn(speedKmh)?.hint ?: maneuver.detail ?: progress.landmark)
     }
 }
 
@@ -217,7 +308,7 @@ internal fun advanceCueMeters(speedKmh: Double?): Double =
 
 internal class CourseAnnouncements {
     private val turns=TurnPromptTracker()
-    private val spokenStraights=mutableSetOf<String>()
+    private val spokenPreviews=mutableSetOf<String>()
     private var key:String?=null
     private var ride:Long?=null
     private var reachedDestination=false
@@ -232,10 +323,10 @@ internal class CourseAnnouncements {
     private var stage=0
     @JvmOverloads
     fun next(selection:String?,progress:CourseProgress,speedKmh:Double?,recording:Boolean,enabled:Boolean,
-             rideId:Long?=null,canSpeakConfirmation:Boolean=true):String? {
+             rideId:Long?=null,canSpeakConfirmation:Boolean=true,allowLinkedTurn:Boolean=true):String? {
         if(key!=selection || ride!=rideId) {
             turns.reset();key=selection;ride=rideId;offRoute=false;cue=null;stage=0
-            entered=false;spokenStraights.clear()
+            entered=false;spokenPreviews.clear()
             pendingRejoin=false;confirmationPlaying=false
             reachedDestination=false
         }
@@ -259,7 +350,7 @@ internal class CourseAnnouncements {
             }
             return null
         }
-        if(state==CourseState.WAITING) {furtherSince=null;return null}
+        if(state==CourseState.WAITING || progress.matchPending) {furtherSince=null;return null}
         if(state==CourseState.JOINING)return null
         if(state==CourseState.OFF_ROUTE) {
             val distance=progress.offRouteM ?: 0.0
@@ -286,14 +377,14 @@ internal class CourseAnnouncements {
         val imminent=progress.maneuver!=null && progress.nextCueM?.let { TurnStage.at(it,speedKmh) }==TurnStage.IMMINENT
         if(progress.rejoinedUntilMs==0L)pendingRejoin=false
         if(pendingRejoin) {
-            if(imminent)cueSpeech(progress,speedKmh)?.let {pendingRejoin=false;return it}
+            if(imminent)cueSpeech(progress,speedKmh,false)?.let {pendingRejoin=false;return it}
             if(!canSpeakConfirmation)return null
             pendingRejoin=false;confirmationPlaying=true
             return "已回到原路线。"
         }
         if(confirmationPlaying && !canSpeakConfirmation && !imminent)return null
         confirmationPlaying=false
-        val instruction=cueSpeech(progress,speedKmh)
+        val instruction=cueSpeech(progress,speedKmh,allowLinkedTurn)
         if(instruction!=null) {
             entered=true
             return instruction
@@ -304,7 +395,7 @@ internal class CourseAnnouncements {
         entered=true;confirmationPlaying=true
         return "已进入路线。"
     }
-    private fun cueSpeech(progress:CourseProgress,speedKmh:Double?):String? {
+    private fun cueSpeech(progress:CourseProgress,speedKmh:Double?,allowLinkedTurn:Boolean):String? {
         val name=progress.nextCueName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val distance=progress.nextCueM ?: return null
         val id=progress.nextCueId ?: return null
@@ -316,7 +407,7 @@ internal class CourseAnnouncements {
         // Only an explicit junction can have this instruction. Keep it in the compact banner
         // and say it once, even when the cyclist waits at the junction.
         if(progress.maneuver?.turn==CourseTurn.STRAIGHT) {
-            if(distance>ahead || !spokenStraights.add(id))return null
+            if(distance>ahead || !spokenPreviews.add(id))return null
             if(distance<=near)return "$action。"
             val rounded=(kotlin.math.round(distance/10.0).toInt()*10).coerceAtLeast(10)
             return "前方${rounded}米，${action}。"
@@ -327,6 +418,13 @@ internal class CourseAnnouncements {
             // At high speed a distance sentence could run into the final instruction.
             if(turn.stage==TurnStage.APPROACH && distance-TurnStage.nearMeters(speedKmh)<metersPerSecond*3) return null
             val rounded=(kotlin.math.round(distance/10.0).toInt()*10).coerceAtLeast(10)
+            // Leave time before the next stage. A preview never consumes the next junction's own turn.
+            val following=progress.upcomingTurn(speedKmh)
+            val nextStageM=if(turn.stage==TurnStage.ADVANCE) 50.0 else TurnStage.nearMeters(speedKmh)
+            if(allowLinkedTurn && following!=null && action.length<=8 &&
+                distance-nextStageM>=metersPerSecond*5.5 && spokenPreviews.add(id)) {
+                return "前方${rounded}米，${action}，随后${following.meters}米${following.turn.spoken}。"
+            }
             return "前方${rounded}米，${action}。"
         }
         if(distance<=near && stage<2) {stage=2;return "前方，$action。"}

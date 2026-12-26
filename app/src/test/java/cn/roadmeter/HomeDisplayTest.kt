@@ -7,10 +7,21 @@ import java.time.ZoneId
 
 class HomeDisplayTest {
     @Test fun recordingGetsHalfSecondFixesAndPreviewKeepsItsOwnCadence() {
-        assertEquals(LocationCapturePolicy(500,true,5000),locationCapturePolicy(full=false,recording=true))
-        assertEquals(LocationCapturePolicy(500,true,5000),locationCapturePolicy(full=true,recording=true))
+        assertEquals(LocationCapturePolicy(500,true,5000),locationCapturePolicy(full=false,rideState="recording"))
+        assertEquals(LocationCapturePolicy(500,true,5000),locationCapturePolicy(full=true,rideState="recording"))
         assertEquals(LocationCapturePolicy(1000,true,5000),locationCapturePolicy(full=true))
         assertEquals(LocationCapturePolicy(10000,false,20000),locationCapturePolicy(full=false))
+    }
+
+    @Test fun trafficLightsKeepTheReceiverRunningUntilTheRiderChoosesManualPause() {
+        val ride = locationCapturePolicy(true, "recording")
+        val manual = locationCapturePolicy(true, "paused")
+        assertEquals(1000L, manual.intervalMs)
+        assertEquals(ride, locationCapturePolicy(true, "autoPaused"))
+        assertEquals(ride, locationCapturePolicy(false, "autoPaused"))
+        assertEquals(listOf(500L, 500L, 500L, 500L, 1000L, 500L),
+            listOf("recording", "autoPaused", "recording", "autoPaused", "paused", "recording")
+                .map { locationCapturePolicy(true, it).intervalMs })
     }
 
     private val zone=ZoneId.of("Asia/Shanghai")
@@ -19,14 +30,15 @@ class HomeDisplayTest {
         homeDisplayKey(live,"4iiii",powerStatus,"COROS","接收中",at,zone)
 
     @Test fun nonHomeSensorChangesDoNotInvalidateHomeButReadingsAndConnectionDo() {
-        val baseline=Live(gpsStatus="等待定位",power=0,hr=88,pressureHpa=1000.0)
+        val baseline=Live(power=0,hr=88,pressureHpa=1000.0)
         assertEquals(key(baseline),key(baseline.copy(pressureHpa=1000.01,elapsedSec=900,
             altitudeM=80.0,grade=1.2,recentPowerSeries=listOf(200,250,null))))
         assertNotEquals(key(baseline),key(baseline.copy(power=null)))
         assertNotEquals(key(baseline),key(baseline.copy(power=123)))
         assertNotEquals(key(baseline),key(baseline.copy(hr=90)))
         assertNotEquals(key(baseline),key(baseline,powerStatus="暂未连接 · 点按重试"))
-        assertNotEquals(key(baseline),key(baseline.copy(gpsStatus="正在搜索卫星")))
+        assertNotEquals(key(baseline),key(baseline.copy(gps=GpsSignal.Searching)))
+        assertEquals(key(baseline.copy(gps=gnssFixSignal(3.1f))),key(baseline.copy(gps=gnssFixSignal(3.2f))))
     }
 
     @Test fun batteryChangesRefreshHomeEvenWhenSensorReadingsStayStill() {

@@ -15,10 +15,18 @@ android {
         minSdk = 26
         targetSdk = 35
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
-        versionCode = 65
-        versionName = "1.1.1"
+        versionCode = 87
+        versionName = "1.2.0"
     }
     buildTypes {
+        // Side-by-side testing must never reuse the production app's database or signing key.
+        create("preview") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".preview"
+            matchingFallbacks += "debug"
+            // New Android Studio imports should run the isolated app unless explicitly changed.
+            isDefault = true
+        }
         if (hasShowcase) create("optimized") {
             initWith(getByName("release"))
             signingConfig = signingConfigs.getByName("debug")

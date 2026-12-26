@@ -13,28 +13,6 @@ import android.speech.tts.Voice
 import kotlinx.coroutines.*
 import java.io.File
 import java.util.UUID
-import kotlin.math.roundToInt
-
-/** Start at the current odometer on recovery, so reopening a ride never replays old milestones. */
-internal class DistanceAnnouncements {
-    private var rideId: Long? = null
-    private var lastBucket = 0
-    private var configured = 0
-    fun next(live: Live, interval: Int): String? {
-        val bucket = if (interval in listOf(5,10)) (live.distanceM / (interval * 1000)).toInt() else 0
-        if (live.rideId != rideId || interval != configured) {
-            rideId=live.rideId; configured=interval; lastBucket=bucket; return null
-        }
-        if (rideId==null || live.state!="recording" || bucket<=lastBucket) return null
-        lastBucket=bucket
-        return buildString {
-            append("已骑行${bucket*interval}公里。")
-            live.rideAvgSpeedKmh?.let { append("平均时速${it.roundToInt()}公里。") }
-            live.power3s?.let { append("功率${it}瓦。") }
-            live.hr?.let { append("心率每分钟${it}次。") }
-        }
-    }
-}
 
 internal fun voicePreferences(p:SharedPreferences)=VoicePreferences(
     p.getString("voiceEngine",null),p.getString("voiceName",null),

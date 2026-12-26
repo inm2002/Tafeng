@@ -98,7 +98,7 @@ class HistorySegmentReviewTest {
     @Test fun pauseIntervalsAndClimbCountersStayInsideBoundaries() {
         val parent = activity(listOf(sample(2, null, 120.0, 5.0), sample(3, null, 140.0, 7.0),
             sample(8, null, 145.0, 40.0, 1), sample(9, null, 160.0, 44.0, 1))).copy(
-            pauses = listOf(ReplayPause(1_000_000, 1_002_600, true), ReplayPause(1_004_100, 1_008_100, true)))
+            pauses = listOf(ReplayPause(1_000_000, 1_002_600, "auto"), ReplayPause(1_004_100, 1_008_100, "auto")))
         val view = segmentReview(parent, SegmentResult("x", "爬坡", 1_002_100, 1_009_100))
         assertEquals(2_500L, view.ride.timerMs)
         assertEquals(6.0, view.ride.recordedAscent(false)!!, 0.001)
@@ -152,7 +152,7 @@ class HistorySegmentReviewTest {
         val outside = phases.filter { it.kind == HistoryPhaseKind.OUTSIDE }.sumOf { trace.between(it.start, it.end) ?: 0.0 }
         assertEquals(10.0, inside, .0001)
         assertEquals(25.0, outside, .0001)
-        val paused = HistoryDistanceTrace(samples, listOf(ReplayPause(start + 1200, start + 1600, true)))
+        val paused = HistoryDistanceTrace(samples, listOf(ReplayPause(start + 1200, start + 1600, "auto")))
         assertNull(paused.between(start + 1100, start + 1900))
     }
 

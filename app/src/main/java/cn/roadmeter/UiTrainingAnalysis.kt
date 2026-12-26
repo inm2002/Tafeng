@@ -180,7 +180,7 @@ private fun metricSource(metric: TrainingMetric): String? = when (metric) {
             }
         }
         HorizontalDivider(color=rc.line)
-        ReportNote("实测功率有效时长 ${clockText(energy.coveredSeconds)}。热量按正向做功折算。")
+        ReportNote("实测功率时长 ${clockText(energy.coveredSeconds)}")
     }
     if(explain && energy!=null) AlertDialog(onDismissRequest={explain=false},shape=RoadShape.sheet,
         title={Text("做功与热量计算说明")},text={
@@ -327,7 +327,7 @@ internal fun effortTitle(seconds: Int) = when {
     else -> "${seconds / 60} 分 ${seconds % 60} 秒"
 }
 
-private val zoneNames = listOf("恢复","耐力","节奏","阈值","最大摄氧","无氧","冲刺")
+internal val zoneNames = listOf("恢复","耐力","节奏","阈值","最大摄氧","无氧","冲刺")
 
 @Composable internal fun TrainingZones(data:TrainingReview) {Panel {TrainingZoneRows(data)}}
 

@@ -36,7 +36,12 @@ internal class RoadColors(val dark: Boolean) {
     val onGreen = if (dark) Color(0xFF203225) else Color.White
     val tint = if (dark) Color(0xFF344338) else Color(0xFFE6ECDE)
     val warning = if (dark) Color(0xFFFFC080) else Color(0xFF8B4918)
-    val hero = Color(0xFF1B2B23)
+    // Large reading surfaces follow the app's theme, even when independent of Android.
+    val hero = if (dark) instrument else surface
+    // Orange foreground on cards. Filled action buttons use fieldOrange and onFieldOrange.
+    val accent = if (dark) fieldOrange else Color(0xFFB43A11)
+    val award = if (dark) Color(0xFFF3CC83) else Color(0xFF754B0C)
+    val awardBackground = if (dark) Color(0xFF443B27) else Color(0xFFF4E4BA)
 
     fun materialScheme(): ColorScheme {
         val base = if (dark) darkColorScheme() else lightColorScheme()

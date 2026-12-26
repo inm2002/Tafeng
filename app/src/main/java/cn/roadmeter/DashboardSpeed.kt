@@ -7,7 +7,8 @@ import kotlin.math.sqrt
 
 /** Display-only estimator. Coordinates are metres in one local east/north frame; times are monotonic. */
 internal class DashboardSpeed {
-    private data class Fix(val time: Long, val x: Double, val y: Double, val accuracy: Double, val speed: Double?)
+    private data class Fix(val time: Long, val x: Double, val y: Double, val accuracy: Double,
+                           val speed: Double?, val stopCandidate: Boolean)
     private data class Velocity(val x: Double, val y: Double, val error: Double, val span: Double) {
         val speed = hypot(x, y)
         fun agrees(other: Velocity, cosine: Double) = x * other.x + y * other.y > cosine * speed * other.speed
@@ -59,7 +60,9 @@ internal class DashboardSpeed {
             }
         }
         val speed = speedMps?.takeIf { it in 0.0..40.0 && (speedErrorMps == null || speedErrorMps in 0.0..2.0) }
-        val fix = Fix(timeMs, x, y, max(accuracyM, 0.5), speed)
+        val stopCandidate = speed != null && speed <= 0.12 && speedErrorMps != null &&
+            speedErrorMps in 0.0..0.65 && accuracyM <= 8.0
+        val fix = Fix(timeMs, x, y, max(accuracyM, 0.5), speed, stopCandidate)
         while (fixes.isNotEmpty() && (timeMs - fixes.first().time > 12_000 || fixes.size >= 512)) fixes.removeFirst()
         fixes.addLast(fix)
         val filtered = filter.update(fix)
@@ -92,6 +95,15 @@ internal class DashboardSpeed {
             }
         }
         pendingSpike = null
+        // A zero with moderate speed uncertainty alone cannot distinguish a stop from
+        // a slow climb. Once nearby fixes confirm it, don't show pre-braking motion
+        // from the 4–6 second position fit while the rider is already stationary.
+        if (fix.stopCandidate && confirmedStop(fix)) {
+            trustedAt = timeMs
+            trustedSpeed = 0.0
+            publish(0.0, timeMs, "native_checked")
+            return
+        }
         val previousSpeed = previous?.speed
         if (speed != null && speedErrorMps == null && previous != null && previousSpeed != null && normal != null && normal.span >= 3.0) {
             val dt = (timeMs - previous.time) / 1000.0
@@ -108,6 +120,20 @@ internal class DashboardSpeed {
             }
         }
         publish(positionSpeed(fix, normal, filtered), timeMs, "position")
+    }
+
+    private fun confirmedStop(last: Fix): Boolean {
+        for (i in fixes.size - 2 downTo 0) {
+            val prior = fixes[i]
+            val age = last.time - prior.time
+            if (fixes[i + 1].time - prior.time > 1600 || !prior.stopCandidate) return false
+            // Deliberately tighter than the horizontal accuracy radius. Nearby samples
+            // drifting steadily in one direction should still use the movement estimator.
+            if (hypot(last.x - prior.x, last.y - prior.y) > 0.12 + 0.30 * age / 1000.0) return false
+            // Some receivers repeat a coordinate between one-second position updates.
+            if (age >= 1000) return true
+        }
+        return false
     }
 
     /** Compare the velocity fit with native speeds over the same period, not just the last fix. */

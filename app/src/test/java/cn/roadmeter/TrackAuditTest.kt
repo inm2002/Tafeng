@@ -9,6 +9,49 @@ class TrackAuditTest {
     private fun fix(s:Int,x:Double,v:Double?=null,error:Double?=null,a:Double=4.0)=
         tracker.update(TrackFix(x,(s+1L)*1000,a,v,error))
 
+    @Test fun newTimestampsOnFrozenMovingCoordinatesCannotAddPhantomDistance() {
+        fix(0,0.0,6.0,0.5)
+        assertEquals(6.0,fix(1,6.0,6.0,0.5)!!.meters,0.0)
+        for(i in 2..31) {
+            assertNull(fix(i,6.0,6.0,0.5))
+            assertTrue(tracker.repeatedMovingFix)
+        }
+        val back=fix(32,192.0,6.0,0.5)!!
+        assertTrue(back.gap)
+        assertFalse(tracker.repeatedMovingFix)
+        assertEquals(0.0,back.meters,0.0)
+        assertEquals(6.0,fix(33,198.0,6.0,0.5)!!.meters,0.0)
+    }
+    @Test fun sameReceiverCannotSeedAPausedSegmentFromStaleMovingCoordinates() {
+        val tracks=RideMotionTracks<Double> { a,b -> abs(a-b) }
+        fun sample(s:Int,x:Double,v:Double)=tracks.recorder.update(TrackFix(x,s*1000L,5.0,v,0.5))
+        sample(1,0.0,5.0)
+        for(t in 2..31) {
+            if(t==12 || t==14) tracks.resetSegment(keepReceiver=true)
+            assertNull(sample(t,0.0,5.0+(t%2)*0.01))
+            assertTrue(tracks.recorder.repeatedMovingFix)
+        }
+        assertEquals(0.0,sample(32,155.0,5.0)!!.meters,0.0)
+        assertEquals(5.0,sample(33,160.0,5.0)!!.meters,0.0)
+        tracks.resetSegment(keepReceiver=false)
+        assertEquals(0.0,sample(34,160.0,5.0)!!.meters,0.0)
+    }
+    @Test fun lowSpeedMovementAndStopReportsRemainFresh() {
+        fix(0,0.0,0.8,0.1)
+        assertEquals(0.8,fix(1,0.8,0.8,0.1)!!.meters,0.0)
+        for(i in 2..12) assertEquals(0.0,fix(i,0.8,0.0,0.3)!!.mps!!,0.0)
+        assertFalse(tracker.repeatedMovingFix)
+        assertFalse(fix(13,1.6,0.8,0.1)!!.gap)
+    }
+    @Test fun aSingleDuplicateDoesNotSplitContinuousMovement() {
+        fix(0,0.0,5.0,0.25)
+        assertNull(fix(1,0.0,5.0,0.25))
+        val back=fix(2,10.0,5.0,0.25)!!
+        assertFalse(back.gap)
+        assertEquals(10.0,back.meters,0.0)
+        tracker.reset()
+        assertNotNull(fix(3,10.0,5.0,0.25))
+    }
     @Test fun stationaryPositionNoiseDoesNotAddDistance() {
         var distance=0.0
         for (i in 0..180) distance+=fix(i,if(i%2==0) -3.5 else 3.5)!!.meters
