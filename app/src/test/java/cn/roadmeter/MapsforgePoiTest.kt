@@ -96,6 +96,19 @@ class MapsforgePoiTest {
         assertTrue(calls <= 64)
     }
 
+    @Test fun englishOnlyPlacesMatchMapsforgeLanguageTaggedNames() {
+        val tile = Tile(109_500, 55_000, 17, 256)
+        val center = tile.boundingBox.centerPoint
+        fun coffee(tags: String) = requireNotNull(decodeMapPoi("amenity=cafe\r$tags", center))
+        val data = MapReadResult()
+        data.pois.add(coffee("name=en\bodd coffee"))
+        data.pois.add(coffee("name=en route"))
+        val extra = listOf(coffee("name:en=odd coffee"), coffee("name:en=Niiice coffee"),
+            coffee("name:zh=中文名\rname:en=English"))
+        assertEquals(listOf("odd coffee", "en route", "Niiice coffee", "中文名"),
+            mapLandmarks(data, tile, extra).map { it.name })
+    }
+
     @Test fun combinedPlacesKeepTheBaseAnchorAndIgnoreTransportNoise() {
         val tile = Tile(109_500, 55_000, 17, 256)
         val center = tile.boundingBox.centerPoint
@@ -113,8 +126,51 @@ class MapsforgePoiTest {
         )
         assertEquals(listOf("水上巴士南塘码头", "明镜公园", "新江南人家", "海曙区行政中心", "罗森"),
             mapLandmarks(data, tile, supplemental).map { it.name })
-        assertNull(decodeMapPoi("amenity=drinking_water", center))
+        assertNull(decodeMapPoi("amenity=restaurant", center))
         assertNull(decodeMapPoi("name=乱码\rfoo", center))
+    }
+
+    @Test fun downloadedIndexKeepsOnlyPublicFacilitiesAndExplicitAccessPoints() {
+        val tile = Tile(109_500, 55_000, 17, 256)
+        val at = tile.boundingBox.centerPoint
+        val extra = listOf(
+            "amenity=toilets\raccess=yes",
+            "amenity=drinking_water",
+            "amenity=bicycle_repair_station",
+            "amenity=toilets\raccess=customers\rname=顾客卫生间",
+            "amenity=drinking_water\rdrinking_water=no\rname=非饮用水",
+            "amenity=bicycle_repair_station\raccess=private\rname=内部修车点",
+            "amenity=toilets\rindoor=yes\rname=室内卫生间",
+            "name=东门口\rhighway=bus_stop\rpublic_transport=platform"
+        ).map { requireNotNull(decodeMapPoi(it, at)) }
+        assertEquals(mapOf("卫生间" to "toilet", "饮水点" to "water", "修车点" to "bike", "东门口" to "bus"),
+            mapLandmarks(MapReadResult(), tile, extra).associate { it.name to it.kind })
+    }
+
+    @Test fun entranceAndAddressTagsSurviveTheDownloadedIndexDecoder() {
+        val tile = Tile(438_000, 220_000, 19, 256)
+        val at = tile.boundingBox.centerPoint
+        val extra = listOf("addr:housenumber=B12", "railway=subway_entrance\rref=2", "barrier=gate\rname=北门")
+            .map { requireNotNull(decodeMapPoi(it, at)) }
+        assertEquals(mapOf("B12" to "number", "2号口" to "gate", "北门" to "gate"),
+            mapLandmarks(MapReadResult(), tile, extra).associate { it.name to it.kind })
+    }
+
+    @Test fun placeIndexRestrictionsSurviveWhenBaseMapHasLostAccessTags() {
+        val tile = Tile(109_500, 55_000, 17, 256)
+        val at = tile.boundingBox.centerPoint
+        val extra = listOf(
+            "amenity=toilets\raccess=customers",
+            "amenity=drinking_water\rindoor=yes\rlevel=2",
+            "amenity=bicycle_repair_station\raccess=private",
+            "amenity=toilets\raccess=yes",
+            "amenity=drinking_water\raccess=public",
+            "shop=bicycle\rname=自行车店"
+        ).map { requireNotNull(decodeMapPoi(it, at)) }
+        val result = landmarkTile(MapReadResult(), tile, extra)
+        assertEquals(listOf("toilet", "water", "bike"), result.restricted.map { it.kind })
+        assertTrue(result.restricted.all { it.at == at })
+        assertTrue(landmarkTile(MapReadResult(), tile, emptyList()).restricted.isEmpty())
     }
 
     @Test fun traditionalMapNameAndSimplifiedTranslationDoNotCompete() {

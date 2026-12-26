@@ -15,8 +15,8 @@ android {
         minSdk = 26
         targetSdk = 35
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
-        versionCode = 87
-        versionName = "1.2.0"
+        versionCode = 88
+        versionName = "1.2.1"
     }
     buildTypes {
         // Side-by-side testing must never reuse the production app's database or signing key.

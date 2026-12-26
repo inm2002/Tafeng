@@ -105,7 +105,7 @@
             } else if(!want && local){map.removeLayer(local);local=null;}
         }
         function state() {
-            var s={names:new Map(),labels:[],missing:false,pending:false,center:null,known:false},focus=io.focus(),seen=false;
+            var s={names:new Map(),labels:[],cover:[],supplement:new Map(),missing:false,pending:false,center:null,known:false},focus=io.focus(),seen=false;
             var preferOnline=priority==="online" && navigator.onLine!==false;
             var decoded=preferOnline?onlineTiles():[];
             function leaf(n) {
@@ -122,7 +122,11 @@
                 (n.pieces||[]).forEach(function(piece){
                     var r=piece.rect;
                     if(!overlap(r,view))return;
-                    if(!preferNet)s.names.set(piece.pack.id,piece.pack);
+                    if(!preferNet){
+                        s.names.set(piece.pack.id,piece.pack);
+                        // A local bitmap may already contain its own lettering, even without a POI index.
+                        s.cover.push({c:n.c,rect:r});
+                    }
                     // A cell can mix providers. Only name features on the visible part of this actual tile.
                     if(!preferNet && piece.pack.mapsforge && n.c.z>=14)
                         s.labels.push({id:piece.pack.id,c:n.c,rect:r});
@@ -263,11 +267,40 @@
                 }
             } catch(e){if(key==="vector")vectorUnavailable();else bad(true);}
         }
+        // When the online map fills the screen, supplement it from installed
+        // Mapsforge data without starting a second bitmap renderer underneath.
+        function supplement(s) {
+            var z=Math.round(map.getZoom()),view=io.visibleBounds(),world=Math.pow(2,z);
+            if(!io.packs().some(function(p){
+                return p.mapsforge && z>=p.min && io.packBounds(p,view.getCenter().lng).intersects(view);
+            }))return;
+            var start=map.project(view.getNorthWest(),z),end=map.project(view.getSouthEast(),z);
+            for(var y=Math.max(0,Math.floor(start.y/256));y<=Math.min(world-1,Math.floor(end.y/256));y++){
+                for(var x=Math.floor(start.x/256);x<=Math.floor(end.x/256);x++){
+                    var c={z:z,x:(x%world+world)%world,y:y};
+                    // Adjacent regions can share a tile. Use the same preferred-region
+                    // ordering as the offline renderer, down to the part inside each pack.
+                    var rest=[full];
+                    available(c).forEach(function(pack){
+                        if(!pack.mapsforge || z<pack.min || !rest.length)return;
+                        var extent=part(c,io.packBounds(pack,bounds(c).getCenter().lng)),next=[];
+                        rest.forEach(function(r){
+                            var piece=overlap(r,extent);
+                            if(!piece){next.push(r);return;}
+                            s.labels.push({id:pack.id,c:c,rect:piece});
+                            s.supplement.set(pack.id,pack);
+                            next.push.apply(next,minus(r,piece));
+                        });
+                        rest=next;
+                    });
+                }
+            }
+        }
         function report(s) {
             var localPacks=Array.from(s.names.values()),net=online && onlineHas(io.focus()) && onlineKey,pack=s.center;
             var preferOnline=priority==="online" && navigator.onLine!==false;
             var actual=net && preferOnline?net:pack?"pack-"+pack.id:net || null;
-            var localNames=localPacks.map(function(p){return p.credit || p.name;});
+            var localNames=localPacks.concat(Array.from(s.supplement.values())).map(function(p){return p.credit || p.name;});
             var summary=Array.from(new Set(localNames.concat(onlineKey?[io.layers[onlineKey].shortCredit]:[])
                 .reduce(function(tokens,line){return tokens.concat(line.split(/\s+·\s+/));},[]))).join(" · ");
             var link=summary?'<a href="#credits" class="credit">'+io.escape(summary)+'</a>':"";
@@ -297,8 +330,12 @@
             var wantLocal=priority==="offline" || !connected || blocked || !!local && !healthy;
             localOn(wantLocal);
             var s=state();
-            if(io.labels)io.labels(s.labels);
             onlineOn(connected && !blocked && (priority==="online" || s.missing || s.pending && !!online || !io.packs().length));
+            if(io.labels){
+                var gl=onlineKey==="vector" && map.getZoom()>=13.5 ? online.getMaplibreMap() : null;
+                if(gl && !local && io.packs().length && onlineTiles().some(visibleCell))supplement(s);
+                io.labels(s.labels,gl,s.cover,s.supplement.size>0);
+            }
             report(s);
         }
         this.apply=function(nextPriority,nextStyle,nextRegion,reset) {

@@ -5,7 +5,7 @@ import org.json.JSONObject
 import org.mapsforge.map.rendertheme.StreamRenderTheme
 
 /** Both renderers take their colours from the standard map bundled with this APK. */
-internal fun tafengMapTheme(assets: AssetManager, dark: Boolean): StreamRenderTheme {
+internal fun tafengMapTheme(assets: AssetManager, dark: Boolean, rideNames: Boolean): StreamRenderTheme {
     fun asset(path: String) = assets.open("map/$path").bufferedReader().use { it.readText() }
     val style = if (dark) "online-dark.json" else "online-positron.json"
     val layers = JSONObject(asset(style)).getJSONArray("layers")
@@ -16,7 +16,8 @@ internal fun tafengMapTheme(assets: AssetManager, dark: Boolean): StreamRenderTh
     fun line(layer: String) = color(layer, "line-color")
     val city = if (dark) "place_city" else "label_city"
     val town = if (dark) "place_town" else "label_town"
-    val colors = mapOf(
+    val values = mapOf(
+        "roadNameMax" to if (rideNames) (rideNamesZoom - 1).toString() else "21",
         "land" to color("background", "background-color"),
         "residential" to fill("landuse_residential"),
         "park" to fill(if (dark) "landuse_park" else "park"),
@@ -37,7 +38,7 @@ internal fun tafengMapTheme(assets: AssetManager, dark: Boolean): StreamRenderTh
         "halo" to color(town, "text-halo-color")
     )
     val xml = Regex("@([A-Za-z]+)").replace(asset("tafeng-mapsforge.xml")) {
-        colors.getValue(it.groupValues[1])
+        values.getValue(it.groupValues[1])
     }
     return StreamRenderTheme("", xml.byteInputStream())
 }

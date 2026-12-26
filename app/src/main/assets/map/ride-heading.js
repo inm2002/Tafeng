@@ -125,6 +125,7 @@ window.rideHeadingCamera = function(map, reducedMotion) {
             if(active && courseUp && following && !overview && heading!==null)turn(heading,false);
         },
         pointerCount:function(){return pointers.size;},
+        bearing:function(){return moving?heading:null;},
         follow:function(value){following=value;overview=false;if(!value)cancel();else if(active && courseUp && heading!==null && !pointers.size)turn(heading,false);},
         fit:function(){overview=true;turn(0,true);},
         active:function(value){active=value;previousFix=null;if(!active){cancel();pointers.clear();}else if(courseUp && following && heading!==null)turn(heading,false);},

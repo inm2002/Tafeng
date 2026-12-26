@@ -11,22 +11,62 @@ button:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
 /* Tile labels stay under the course, markers and controls. The child cancels the map rotation. */
 .leaflet-landmarks-pane { z-index:310;pointer-events:none; }
 .map-landmark,.landmark-body { position:absolute;left:0;top:0;pointer-events:none; }
-.landmark-body { transform-origin:0 0;transform:rotate(calc(0deg - var(--map-turn, 0deg)));color:#42566a;--halo:#fffefa; }
-.landmark-body.park,.landmark-body.bike { color:#246545; }
-.landmark-body.school,.landmark-body.station { color:#395a85; }
-.landmark-body.health { color:#a43e34; }
-.landmark-body.sight,.landmark-body.shop { color:#874b29; }
-.dark .landmark-body { color:#c5d5df;--halo:#15232c; }
-.dark .landmark-body.park,.dark .landmark-body.bike { color:#a1e1b4; }
-.dark .landmark-body.school,.dark .landmark-body.station { color:#bdd5fc; }
-.dark .landmark-body.health { color:#ffb2a6; }
-.dark .landmark-body.sight,.dark .landmark-body.shop { color:#ffd395; }
-/* Older Android WebViews support paint-order on SVG but can stroke over HTML glyphs. */
-.landmark-line { display:flex;align-items:center;column-gap:4px;position:absolute;white-space:nowrap;font:600 13px/20px Roboto,sans-serif;
-    text-shadow:0 1px 1px var(--halo),0 -1px 1px var(--halo),1px 0 1px var(--halo),-1px 0 1px var(--halo); }
-.landmark-body.large .landmark-line {font-size:14px;}
-.landmark-line svg { flex:none;width:16px;height:16px;fill:none;background:currentColor;border-radius:50%;
-    box-shadow:0 0 0 1.4px var(--halo);stroke:var(--halo);stroke-width:1.25;stroke-linecap:round;stroke-linejoin:round; }
+.ride-road-name {
+    position:fixed;z-index:590;transform:translateX(-50%);pointer-events:none;
+    background:var(--paper);color:var(--ink);border:1px solid var(--edge);
+    border-radius:18px;box-shadow:0 2px 8px #203b3426;padding:5px 14px;
+    font:600 16px/21px Roboto,"Noto Sans SC",sans-serif;letter-spacing:.04em;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-sizing:border-box;
+}
+.ride-road-cross {
+    position:absolute;white-space:nowrap;left:0;top:0;color:#40505b;
+    font:600 12px/16px Roboto,"Noto Sans SC",sans-serif;
+    transform:translate(-50%,-50%) rotate(calc(var(--road-angle) - var(--map-turn,0deg)));
+    --rim:#fffefa;text-shadow:0 1px 1px var(--rim),0 -1px 1px var(--rim),1px 0 1px var(--rim),
+        -1px 0 1px var(--rim),0 0 3px var(--rim);
+}
+.ride-road-cross.vertical {writing-mode:vertical-rl;text-orientation:upright;}
+.ride-road-cross.major {font-size:13px;color:#293d47;}
+.dark .ride-road-cross {--rim:#162330;color:#cbd8e2;}
+.dark .ride-road-cross.major {color:#f0f4f5;}
+.landmark-body {
+    transform-origin:0 0;transform:rotate(calc(0deg - var(--map-turn, 0deg)));
+    --halo:#fffefa;--secondary-ink:#425663;--detail-ink:#58616a;
+    color:var(--symbol-day,#344e5d);
+}
+.dark .landmark-body {
+    --halo:#14232e;--secondary-ink:#ccdae3;--detail-ink:#b0c0cb;
+    color:var(--symbol-night,#d5e4eb);
+}
+.landmark-body.park,.landmark-body.bike { --symbol-day:#146347;--symbol-night:#9fe3bd; }
+.landmark-body.station,.landmark-body.ferry,.landmark-body.bus,.landmark-body.school { --symbol-day:#315c90;--symbol-night:#adceff; }
+.landmark-body.water,.landmark-body.toilet { --symbol-day:#136282;--symbol-night:#94d8f0; }
+.landmark-body.health { --symbol-day:#a33347;--symbol-night:#ffafa9; }
+.landmark-body.sight { --symbol-day:#844d29;--symbol-night:#f8ce99; }
+.landmark-body.shop,.landmark-body.hotel { --symbol-day:#664d78;--symbol-night:#d7bde9; }
+.landmark-body.food,.landmark-body.coffee { --symbol-day:#984a1f;--symbol-night:#f4bb81; }
+/* Landmarks.js measures each tier. Keep these dimensions identical to the collision boxes.
+   Older WebViews can stroke over Chinese glyphs, so use a shadow for the outline. */
+.landmark-line {
+    position:absolute;display:flex;align-items:center;width:max-content;height:20px;
+    gap:var(--name-gap);white-space:nowrap;
+    font:var(--name-weight) var(--name-size)/20px Roboto,"Noto Sans SC",sans-serif;
+    text-shadow:0 1px 1px var(--halo),0 -1px 1px var(--halo),1px 0 1px var(--halo),-1px 0 1px var(--halo);
+}
+.landmark-line svg {
+    flex:none;width:var(--icon-size);height:var(--icon-size);fill:none;background:var(--halo);
+    border-radius:50%;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;
+}
+/* Reserve solid badges and coloured lettering for the most recognisable landmarks. */
+.tier-main .landmark-line svg {
+    background:currentColor;box-shadow:0 0 0 1.25px var(--halo);stroke:var(--halo);stroke-width:1.35;
+}
+.landmark-text { padding:0 1px; }
+.tier-secondary .landmark-text { color:var(--secondary-ink); }
+.tier-detail .landmark-text { color:var(--detail-ink); }
+.landmark-body.stacked .landmark-line { flex-direction:column;gap:1px;height:auto;line-height:17px; }
+.landmark-body.stacked.above .landmark-line { flex-direction:column-reverse; }
+.landmark-body.icon-only .landmark-text,.landmark-body.text-only svg,.landmark-body.number svg { display:none; }
 .map-actions { position:fixed; z-index:800; right:12px; bottom:116px; display:flex; flex-direction:column; gap:8px; }
 #fit { width:48px; padding:0; }
 #fit:disabled { opacity:.45; cursor:default; }

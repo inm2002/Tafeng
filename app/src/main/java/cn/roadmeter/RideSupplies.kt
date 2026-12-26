@@ -32,7 +32,6 @@ private fun supplyLabel(data: String): Pair<String, SupplyKind>? {
     var tap = false
     var potable = false
     var customers = false
-    var english: String? = null
     val name = readPoiTags(data) { key, value ->
         when (key) {
             "access" -> when (value) {
@@ -46,7 +45,6 @@ private fun supplyLabel(data: String): Pair<String, SupplyKind>? {
             "shop" -> shop = value
             "amenity" -> amenity = value
             "man_made" -> tap = value == "water_tap"
-            "name:en" -> english = value
         }
     }
     val kind = when {
@@ -57,7 +55,7 @@ private fun supplyLabel(data: String): Pair<String, SupplyKind>? {
         amenity == "drinking_water" || (potable && (tap || amenity == "water_point")) -> SupplyKind.WATER
         else -> return null
     }
-    val label = (name ?: english)?.trim()?.takeIf { it.isNotBlank() } ?: kind.label
+    val label = name?.trim()?.takeIf { it.isNotBlank() } ?: kind.label
     return label.take(80) to kind
 }
 

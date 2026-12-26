@@ -2,11 +2,13 @@ package cn.roadmeter
 
 import android.content.Context
 import org.mapsforge.core.graphics.TileBitmap
+import org.mapsforge.core.model.Rotation
 import org.mapsforge.core.model.Tile
 import org.mapsforge.core.util.Parameters
 import org.mapsforge.map.android.graphics.AndroidGraphicFactory
 import org.mapsforge.map.datastore.MapReadResult
 import org.mapsforge.map.layer.cache.InMemoryTileCache
+import org.mapsforge.map.layer.labels.TileBasedLabelStore
 import org.mapsforge.map.layer.renderer.DatabaseRenderer
 import org.mapsforge.map.layer.renderer.RendererJob
 import org.mapsforge.map.model.DisplayModel
@@ -36,7 +38,7 @@ private class RenderingMapFile(file: File) : MapFile(file, "zh") {
 }
 
 internal class MapsforgeTiles private constructor(private val map: RenderingMapFile, factory: AndroidGraphicFactory,
-    renderTheme: StreamRenderTheme, private val pixels:Int, poiFile: File) : OfflineTileReader {
+    renderTheme: StreamRenderTheme, private val pixels:Int, poiFile: File, private val rideNames: Boolean) : OfflineTileReader {
     // The geographic tile is always 256 CSS pixels. Scale the theme and its bitmap together.
     private val model = DisplayModel().apply {
         setFixedTileSize(pixels)
@@ -45,7 +47,10 @@ internal class MapsforgeTiles private constructor(private val map: RenderingMapF
     private val theme = RenderThemeFuture(factory, renderTheme, model).apply { run(); get() }
     private val cache = InMemoryTileCache((24 * 256 * 256 / (pixels * pixels)).coerceAtLeast(2))
     private val labels = LandmarkTileCache<Tile>(cache.capacity)
-    private val renderer = DatabaseRenderer(map, factory, cache, null, true, false, null)
+    // DatabaseRenderer records its label candidates here after drawing. Consume
+    // them immediately, retaining only the rectangles, never bitmaps or paints.
+    private val captions = TileBasedLabelStore(1)
+    private val renderer = DatabaseRenderer(map, factory, cache, captions, true, false, null)
     private val poi = MapsforgePoi.open(poiFile)
 
     override fun tile(z: Int, x: Int, y: Int): OfflineMapTile? {
@@ -53,13 +58,19 @@ internal class MapsforgeTiles private constructor(private val map: RenderingMapF
         if (!map.supportsTile(tile)) return null
         val job = RendererJob(tile, map, theme, model, 1f, false, false)
         val image = cache.get(job) ?: map.renderIfPresent(tile) { data ->
-            val points = mapLandmarks(data, tile, poi?.points(tile).orEmpty())
-            renderer.executeJob(job)?.also { labels[tile] = points }
+            val features = landmarkTile(data, tile, poi?.points(tile).orEmpty(), rideNames)
+            renderer.executeJob(job)?.also {
+                val text = captions.remove(tile).orEmpty()
+                val boxes = if (z < 14) emptyList() else text.mapNotNull { label ->
+                    label.getClashRect(Rotation.NULL_ROTATION)?.let(tile::labelBox)
+                }
+                labels[tile] = features.copy(boxes = boxes)
+            }
         } ?: return null
         return try {
             val out = ByteArrayOutputStream()
             image.compress(out)
-            OfflineMapTile("image/png", out.toByteArray(), labels[tile].orEmpty())
+            OfflineMapTile("image/png", out.toByteArray(), labels[tile])
         } finally {
             image.decrementRefCount()
         }
@@ -67,6 +78,7 @@ internal class MapsforgeTiles private constructor(private val map: RenderingMapF
 
     override fun close() {
         poi?.close()
+        captions.destroy()
         cache.destroy()
         theme.decrementRefCount()
         map.close()
@@ -74,7 +86,7 @@ internal class MapsforgeTiles private constructor(private val map: RenderingMapF
 
     companion object {
         private var initialized = false
-        @Synchronized fun open(context: Context, file: File, dark: Boolean, pixels:Int): MapsforgeTiles {
+        @Synchronized fun open(context: Context, file: File, dark: Boolean, pixels:Int, rideNames: Boolean): MapsforgeTiles {
             if (!initialized) {
                 // RGB565 shifts the pale day colours and merges adjacent night shades.
                 Parameters.ANDROID_32BIT_COLOR = true
@@ -82,8 +94,8 @@ internal class MapsforgeTiles private constructor(private val map: RenderingMapF
                 initialized = true
             }
             val map = RenderingMapFile(file)
-            try { return MapsforgeTiles(map, AndroidGraphicFactory.INSTANCE, tafengMapTheme(context.assets, dark),
-                pixels, File(file.parentFile, MapsforgePoi.FILE_NAME)) }
+            try { return MapsforgeTiles(map, AndroidGraphicFactory.INSTANCE, tafengMapTheme(context.assets, dark, rideNames),
+                pixels, File(file.parentFile, MapsforgePoi.FILE_NAME), rideNames) }
             catch (e: Exception) { map.close(); throw IOException("离线地图绘制失败", e) }
         }
 

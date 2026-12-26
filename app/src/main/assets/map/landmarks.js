@@ -1,108 +1,134 @@
-// Names come from the exact Mapsforge tiles already drawn by the Android reader.
-// Keep them separate from the bitmap so they remain upright as the camera turns.
-window.offlineLandmarks=function(map,camera,read,viewState) {
+// One layout for online and offline landmarks keeps labels upright as the camera turns.
+window.mapLandmarks=function(map,camera,read,viewState) {
     "use strict";
     var pane=map.createPane("landmarks"), cache=new Map(), cells=[], busy=false, next=0, generation=0;
+    var vector=window.vectorLandmarks(camera),online=[],cover=[],overlay=false;
     pane.classList.add("leaflet-zoom-hide");
-    var measure=document.createElement("canvas").getContext("2d");
-    var icons={
-        park:"M0 -5L-3 0H-1.6L-4 2.8H4L1.6 0H3ZM0 3V4.7",
-        school:"M-5 -1.4L0 -4L5 -1.4L0 1ZM-3 0V2Q0 4.5 3 2V0M5 -1V2",
-        building:"M-3 4V-4H3V4M-4 4H4M-1 -2H1M-1 0H1M0 2V4",
-        sight:"M-4.5 -1.7L0 -4.3L4.5 -1.7ZM-3 0V2M0 0V2M3 0V2M-4 4H4",
-        health:"M-1.3 -4H1.3V-1.3H4V1.3H1.3V4H-1.3V1.3H-4V-1.3H-1.3Z",
-        station:"M-3.5 -4H3.5V2H-3.5ZM-3.5 -1H3.5M-1.7 2L-3.5 4M1.7 2L3.5 4",
-        bike:"M-3 -1a2 2 0 1 0 .01 0M3 -1a2 2 0 1 0 .01 0M-3 1L-1 -2L1 1L3 -2H1",
-        shop:"M-4 4V-1H4V4ZM-5 -1L-3.5 -4H3.5L5 -1M0 4V1"
-    };
-    function label(item,offset,large) {
+    var layout=window.landmarkLayout(),icons=window.landmarkIcons;
+    var streets=camera?window.rideRoadLabels(map,camera):null;
+    function label(item,offset,style,large) {
         var marker=L.DomUtil.create("div","map-landmark");
         L.DomUtil.setPosition(marker,item.anchor);
-        var body=L.DomUtil.create("div","landmark-body "+item.kind+(large?" large":""),marker);
+        var body=L.DomUtil.create("div","landmark-body "+item.kind+" tier-"+style.tier+" "+offset.mode+(large?" large":""),marker);
+        body.style.setProperty("--icon-size",style.icon+"px");
+        body.style.setProperty("--name-gap",style.gap+"px");
+        body.style.setProperty("--name-size",style.size+"px");
+        body.style.setProperty("--name-weight",style.weight);
         var line=L.DomUtil.create("span","landmark-line",body);
-        line.style.transform="translate("+offset.x+"px,"+offset.y+"px)";
-        if(offset.reverse)line.style.flexDirection="row-reverse";
-        var ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg");
-        svg.setAttribute("viewBox","-8 -8 16 16");
-        svg.setAttribute("aria-hidden","true");
-        var path=document.createElementNS(ns,"path");
-        path.setAttribute("d",icons[item.kind]);svg.appendChild(path);
-        line.appendChild(svg);
-        line.appendChild(document.createTextNode(item.name));
+        line.style.transform="translate("+offset.dx+"px,"+offset.dy+"px)";
+        if(offset.mode==="left")line.style.flexDirection="row-reverse";
+        if(offset.mode!=="text-only"){
+            var ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg");
+            svg.setAttribute("viewBox","-8 -8 16 16");
+            svg.setAttribute("aria-hidden","true");
+            var path=document.createElementNS(ns,"path");
+            path.setAttribute("d",icons[item.kind]);svg.appendChild(path);line.appendChild(svg);
+        }
+        if(offset.mode==="icon-only")body.setAttribute("aria-label",item.name);
+        else L.DomUtil.create("span","landmark-text",line).textContent=item.name;
         return marker;
     }
-    function position(latlng) {
-        var point=map.latLngToContainerPoint(latlng);
-        return camera?camera.toScreen(point):point;
+    function toScreen(p){return camera?camera.toScreen(p):p;}
+    function position(latlng){return toScreen(map.latLngToContainerPoint(latlng));}
+    function inside(row,cell){
+        var c=cell.c,r=cell.rect,t=map.project([row[0],row[1]],c.z);
+        var x=t.x/256-c.x,y=t.y/256-c.y;
+        return x>=r[0] && x<r[2] && y>=r[1] && y<r[3];
+    }
+    function printedLabels(cell,boxes,captions){
+        if(!boxes.length)return;
+        var c=cell.c,scale=map.getZoomScale(map.getZoom(),c.z);
+        var origin=map.unproject([c.x*256,c.y*256],c.z);
+        origin.lng+=360*Math.round((map.getCenter().lng-origin.lng)/360);
+        var start=map.latLngToContainerPoint(origin);
+        function screen(x,y){return toScreen(start.add([x*scale,y*scale]));}
+        boxes.forEach(function(r){
+            var clip=cell.rect;
+            if(clip && (r[2]<=clip[0]*256 || r[0]>=clip[2]*256 || r[3]<=clip[1]*256 || r[1]>=clip[3]*256))return;
+            var b=L.bounds([screen(r[0],r[1]),screen(r[2],r[3]),screen(r[0],r[3]),screen(r[2],r[1])]);
+            captions.push([b.min.x,b.min.y,b.max.x,b.max.y]);
+        });
+    }
+    // Leaflet has already simplified and clipped each track. Only the outer
+    // stroke is needed here, including on a ride with hours of recorded points.
+    function routeSegments(layer,lines){
+        if(!(layer instanceof L.Polyline) || layer instanceof L.Polygon || layer.options.weight<7)return;
+        var course=layer.options.renderer && layer.options.renderer.options.pane==="courseLines";
+        if(course && camera && layer.options.weight<12)return;
+        (layer._parts||[]).forEach(function(part){
+            var prev;
+            part.forEach(function(p){
+                var pt=toScreen(map.layerPointToContainerPoint(p));
+                if(prev)lines.push([prev,pt,course]);
+                prev=pt;
+            });
+        });
     }
     function draw() {
         var state=viewState(),zoom=map.getZoom();
-        if(!state.active || zoom<13.5 || !cells.length){pane.textContent="";return;}
+        if(!state.active || zoom<13.5 || !cells.length && !online.length && !vector.roads().length){
+            if(streets)streets.hide();
+            pane.textContent="";return;
+        }
         var size=camera?camera.screenSize():map.getSize(),w=size.x,h=camera?size.y:(state.height||size.y);
-        var following=state.following,large=following && !state.compact,items=[],blocked=[],names=new Set();
-        var cap=state.compact?3:Math.min(following?5:12,Math.max(2,Math.round(w*h/(following?53000:24000))));
-        var gap=following?15:7,near=map.getCenter().lng;
+        var following=state.following,items=[],blocked=[],captions=[],lines=[],near=map.getCenter().lng;
+        var restricted=[],roads=[];
+        function candidate(row,cell){
+            if(!Object.prototype.hasOwnProperty.call(icons,row[3]) || !row[2] || row[5]>Math.round(zoom))return;
+            var geo=L.latLng(row[0],row[1]+360*Math.round((near-row[1])/360)),p=position(geo);
+            if(p.x<10 || p.x>w-10 || p.y<12 || p.y>h-20)return;
+            if(cell && cell.rect && !inside(row,cell))return;
+            if(!cell && cover.some(function(part){return inside(row,part);}))return;
+            items.push({name:row[2],kind:row[3],rank:row[4],order:row[6]||0,vector:!cell || overlay,
+                key:row.slice(0,4).join("/"),lat:row[0],lon:row[1],point:geo,
+                x:p.x,y:p.y,anchor:map.latLngToLayerPoint(geo)});
+        }
         cells.forEach(function(cell){
-            var list=cache.get(cell.key);
-            if(!list)return;
-            list.forEach(function(row){
-                if(!icons[row[3]] || !row[2])return;
-                var geo=L.latLng(row[0],row[1]+360*Math.round((near-row[1])/360)),p=position(geo);
-                if(p.x<14 || p.x>w-14 || p.y<14 || p.y>h-26)return;
-                if(cell.rect){
-                    var c=cell.c,r=cell.rect,t=map.project([row[0],row[1]],c.z);
-                    var x=t.x/256-c.x,y=t.y/256-c.y;
-                    if(x<r[0] || x>=r[2] || y<r[1] || y>=r[3])return;
-                }
-                items.push({name:row[2],kind:row[3],rank:row[4],x:p.x,y:p.y,anchor:map.latLngToLayerPoint(geo)});
+            var data=cache.get(cell.key);
+            if(!data)return;
+            if(streets && data.roads)data.roads.forEach(function(road){roads.push(road);});
+            if(data.restricted)data.restricted.forEach(function(r){restricted.push(r);});
+            data.points.forEach(function(row){candidate(row,cell);});
+            printedLabels(cell,data.boxes,captions);
+        });
+        online.forEach(function(row){candidate(row,null);});
+        // Even adjacent tiles may contain a rounded copy without access tags.
+        // Match the physical facility, not every toilet on the same street.
+        if(restricted.length)items=items.filter(function(item){
+            return !restricted.some(function(r){
+                return item.kind===r[2] && item.point.distanceTo([r[0],r[1]])<=3;
             });
         });
-        if(!items.length){pane.textContent="";return;}
-        // Prefer recognisable landmarks; when an area is sparse a named building is useful, too.
-        items.sort(function(a,b){return b.rank-a.rank || a.y-b.y || a.x-b.x;});
+        if(!items.length && !streets){pane.textContent="";return;}
         // The route editor's crosshair and native guidance cards aren't Leaflet markers.
         if(state.mode==="draw")blocked.push([w/2-10,h/2-10,w/2+10,h/2+10]);
         if(state.mode==="trim")blocked.push([0,0,Math.min(w-70,195),65]);
-        if(state.guidance){
-            var inset=state.guidance.topLeft;
-            blocked.push(w>h?[0,0,inset[0],h]:[0,0,w,inset[1]]);
-            blocked.push([0,h-state.guidance.bottomRight[1],w,h]);
-        }
         map.eachLayer(function(layer){
+            routeSegments(layer,lines);
             if(!(layer instanceof L.Marker || layer instanceof L.CircleMarker))return;
             var p=position(layer.getLatLng()),radius=following?32:20;
             blocked.push([p.x-radius,p.y-radius,p.x+radius,p.y+radius]);
         });
-        document.querySelectorAll("#tools,#fit,#follow,#source,#mapNorth,#legend").forEach(function(el){
+        document.querySelectorAll("#tools,#fit,#follow,#source,#mapNorth,#legend,#message,.leaflet-control-scale").forEach(function(el){
             var r=el.getBoundingClientRect();
             if(r.width && r.height)blocked.push([r.left,r.top,r.right,r.bottom]);
         });
-        var fragment=document.createDocumentFragment(),anchors=[];
-        measure.font="600 "+(large?14:13)+"px Roboto, sans-serif";
-        for(var i=0;i<items.length && names.size<cap;i++){
-            var item=items[i];
-            if(names.has(item.name) || anchors.some(function(a){
-                return Math.hypot(a.x-item.x,a.y-item.y)<(following?80:40);
-            }))continue;
-            var width=Math.ceil(measure.measureText(item.name).width)+24;
-            var options=[{x:-8,y:-10},{x:8-width,y:-10,reverse:true}];
-            // Keep the central road free when a label fits on the outside.
-            if(item.x<w/2)options.reverse();
-            if(state.mode==="draw" && Math.abs(item.y-h/2)<28 && Math.abs(item.x-w/2)<width){
-                var above=item.y<h/2;
-                options.push({x:-width/2,y:above?-41:21});
-            }
-            for(var j=0;j<options.length;j++){
-                var offset=options[j],left=item.x+offset.x,top=item.y+offset.y;
-                if(left<5 || left+width>w-5 || top<4 || top+20>h-18)continue;
-                if(blocked.some(function(r){
-                    return left+width+gap>r[0] && left-gap<r[2] && top+20+gap>r[1] && top-gap<r[3];
-                }))continue;
-                blocked.push([left,top,left+width,top+20]);
-                anchors.push(item);names.add(item.name);
-                fragment.appendChild(label(item,offset,large));break;
-            }
+        var fragment=document.createDocumentFragment();
+        if(streets){
+            var network=vector.roads();
+            if(cover.length)network=network.filter(function(road){
+                var pts=road[3];
+                for(var i=0;i<pts.length;i+=2){
+                    if(!cover.some(function(c){return inside([pts[i],pts[i+1]],c);}))return true;
+                }
+                return false;
+            });
+            streets.paint(network.concat(roads),state,size,blocked,captions,lines,fragment);
         }
+        layout(items,{w:w,h:h,zoom:zoom,following:following,mode:state.mode,compact:state.compact},
+            blocked,captions,lines,vector.occupied,function(item,offset,metric,large){
+                fragment.appendChild(label(item,offset,metric,large));
+            });
         pane.textContent="";pane.appendChild(fragment);
     }
     function refresh(){
@@ -119,19 +145,25 @@ window.offlineLandmarks=function(map,camera,read,viewState) {
         function finish(data){
             if(requested!==generation)return;
             busy=false;
-            keys.forEach(function(k){cache.set(k,data && Array.isArray(data[k])?data[k]:[]);});
+            keys.forEach(function(k){cache.set(k,data && data[k] || null);});
             refresh();
         }
-        read("landmarks.json?tiles="+encodeURIComponent(keys.join(",")),finish,function(){finish(null);});
+        read("landmarks.json?tiles="+encodeURIComponent(keys.join(","))+(overlay?"&overlay=1":"")+
+            (streets?"&rideNames=1":""),finish,function(){finish(null);});
     }
-    function setCells(visible){
+    function setCells(visible,gl,occluded,supplement){
+        if(overlay!==!!supplement){
+            generation++;busy=false;cache.clear();overlay=!!supplement;
+        }
+        online=vector.read(gl);
+        cover=occluded||[];
         cells=visible;
         var keys=new Set();
         cells.forEach(function(t){
             t.key=[t.id,t.c.z,t.c.x,t.c.y].join("/");keys.add(t.key);
         });
         cache.forEach(function(_,key){if(!keys.has(key))cache.delete(key);});
-        if(!cells.length && !pane.firstChild)return;
+        if(!streets && !cells.length && !online.length && !pane.firstChild)return;
         refresh();
     }
     // The downloaded-region preview uses a single Leaflet layer, without mixed-provider policy.
@@ -152,7 +184,7 @@ window.offlineLandmarks=function(map,camera,read,viewState) {
     }
     // Installing a place index can change the labels but leave the road tile IDs unchanged.
     function invalidate(){
-        generation++;busy=false;cache.clear();setCells([]);
+        generation++;busy=false;cache.clear();overlay=false;setCells([]);
     }
     return {setCells:setCells,watchArea:watchArea,refresh:refresh,invalidate:invalidate};
 };

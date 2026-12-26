@@ -93,7 +93,9 @@ internal object MapsforgePoi {
             if (failed || tile.zoomLevel < 14) return emptyList()
             return try {
                 buildList {
-                    read(index.positions(tile.boundingBox)) { point, data -> decodeMapPoi(data, point)?.let { add(it) } }
+                    // The index is not ordered by cartographic importance. In city
+                    // centres, filter a larger bounded sample before selecting labels.
+                    read(index.positions(tile.boundingBox, 512)) { point, data -> decodeMapPoi(data, point)?.let { add(it) } }
                 }
             } catch (_: RuntimeException) {
                 failed = true
@@ -191,6 +193,7 @@ internal fun poiPositions(bounds: BoundingBox, node: (Long) -> ByteArray, limit:
 internal inline fun readPoiTags(data: String, tag: (String, String) -> Unit): String? {
     var local: String? = null
     var chinese: String? = null
+    var english: String? = null
     for (line in data.lineSequence()) {
         val split = line.indexOf('=')
         if (split <= 0 || split == line.lastIndex) continue
@@ -198,12 +201,14 @@ internal inline fun readPoiTags(data: String, tag: (String, String) -> Unit): St
         val value = line.substring(split + 1)
         when (key) {
             "name" -> local = value
+            "name:en" -> if (value.isNotBlank()) english = value
             "name:zh", "name:zh-hans", "name:zh-Hans" -> if (value.isNotBlank()) chinese = value
             else -> tag(key, value)
         }
     }
     // Match the local map spelling to avoid duplicate labels on translated features.
-    return local?.takeIf { it.isNotEmpty() && it.first() in '一'..'鿿' } ?: chinese ?: local
+    return local?.takeIf { it.isNotEmpty() && it.first() in '一'..'鿿' }
+        ?: chinese ?: local?.takeIf { it.isNotBlank() } ?: english
 }
 
 internal fun decodeMapPoi(data: String, at: LatLong): PointOfInterest? {
@@ -211,10 +216,12 @@ internal fun decodeMapPoi(data: String, at: LatLong): PointOfInterest? {
     val label = readPoiTags(data) { key, value ->
         when (key) {
             "amenity", "building", "shop", "office", "landuse", "tourism", "historic", "leisure",
-            "railway", "public_transport", "place", "highway", "waterway", "natural" -> tags.add(Tag(key, value))
+            "railway", "public_transport", "place", "highway", "waterway", "natural",
+            "access", "indoor", "drinking_water", "entrance", "barrier", "ref", "addr:housenumber" ->
+                tags.add(Tag(key, value))
         }
-    } ?: return null
-    if (tags.isEmpty()) return null
-    tags.add(Tag("name", label))
+    }
+    if (tags.isEmpty() || label == null && !hasLandmarkDetail(tags)) return null
+    if (label != null) tags.add(Tag("name", label))
     return PointOfInterest(0, tags, at)
 }

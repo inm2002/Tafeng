@@ -58,10 +58,10 @@
     <rule e="node" k="place" v="country|state|province" zoom-max="7">
         <caption k="name" position="center" fill="@city" stroke="@halo" stroke-width="2.6" font-size="14" priority="120"/>
     </rule>
-    <rule e="node" k="place" v="city" zoom-min="6">
+    <rule e="node" k="place" v="city" zoom-min="6" zoom-max="14">
         <caption k="name" position="center" fill="@city" stroke="@halo" stroke-width="2.5" font-size="14" font-style="bold" priority="105"/>
     </rule>
-    <rule e="node" k="place" v="town|county|borough" zoom-min="10">
+    <rule e="node" k="place" v="town|county|borough" zoom-min="10" zoom-max="15">
         <caption k="name" position="center" fill="@label" stroke="@halo" stroke-width="2" font-size="12" priority="80"/>
     </rule>
     <rule e="node" k="place" v="village|suburb|quarter" zoom-min="13">
@@ -76,10 +76,10 @@
     <rule e="way" k="waterway" v="river|canal" zoom-min="13">
         <pathText k="name" fill="@waterLabel" stroke="@halo" stroke-width="1.7" font-size="10" repeat-gap="240" priority="38"/>
     </rule>
-    <rule e="way" k="highway" v="primary|secondary|tertiary|motorway|trunk" zoom-min="13">
+    <rule e="way" k="highway" v="primary|secondary|tertiary|motorway|trunk" zoom-min="13" zoom-max="@roadNameMax">
         <pathText k="name" fill="@label" stroke="@halo" stroke-width="2" font-size="11" repeat-gap="240" priority="52"/>
     </rule>
-    <rule e="way" k="highway" v="residential|unclassified|living_street|cycleway|pedestrian" zoom-min="15">
+    <rule e="way" k="highway" v="residential|unclassified|living_street|cycleway|pedestrian" zoom-min="15" zoom-max="@roadNameMax">
         <pathText k="name" fill="@label" stroke="@halo" stroke-width="1.8" font-size="10" repeat-gap="200" priority="33"/>
     </rule>
     <!-- Named landmarks use a single, upright collision layer across the visible tiles. -->

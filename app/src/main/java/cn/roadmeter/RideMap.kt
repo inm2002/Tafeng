@@ -62,6 +62,11 @@ internal fun prepareRideMapProvider(app: Context) {
 
 private val mapAssets = mapOf("index.html" to "text/html", "leaflet.js" to "application/javascript",
     "landmarks.js" to "application/javascript",
+    "landmark-icons.js" to "application/javascript",
+    "landmark-layout.js" to "application/javascript",
+    "vector-landmarks.js" to "application/javascript",
+    "road-match.js" to "application/javascript",
+    "ride-road-labels.js" to "application/javascript",
     "maplibre-gl.js" to "application/javascript", "leaflet-maplibre-gl.js" to "application/javascript",
     "maplibre-gl.css" to "text/css", "online-positron.json" to "application/json", "online-dark.json" to "application/json",
     "ride.js" to "application/javascript", "ride-heading.js" to "application/javascript", "map-policy.js" to "application/javascript", "viewport.js" to "application/javascript", "replay.js" to "application/javascript", "leaflet.css" to "text/css", "ride.css" to "text/css")
@@ -94,7 +99,7 @@ private class RideMapView(context:Context,private val initialSource:MapSources,p
         if (pageReady && hostActive) sendDirection()
     }
     private fun sendDirection() {
-        direction?.let { evaluateJavascript("window.setRideDirection && window.setRideDirection(${it.courseUp},${it.moving},${it.bearing},${it.zoom})", null) }
+        direction?.let { evaluateJavascript("window.setRideDirection && window.setRideDirection(${it.courseUp},${it.moving},${it.bearing},${it.zoom},${it.fixReady})", null) }
     }
     private var pendingReplay:String?=null
     private var sentReplay:String?=null
@@ -341,7 +346,7 @@ private class RideMapClient(context: Context, private val route: List<List<Route
                             private val showLayers: (WebView,String?,Boolean,String?,Boolean) -> Unit) : WebViewClient() {
     private val app = context.applicationContext
     private val offline = OfflineMaps.get(app)
-    private val landmarks = LandmarkTileCache<String>(128)
+    private val landmarks = LandmarkTileCache<Pair<String, Boolean>>(128)
     private val terrain by lazy { TerrainElevationStore(app) }
     private fun response(type: String, bytes: ByteArray, status: Int = 200) =
         WebResourceResponse(type, if (type.startsWith("image/")) null else "UTF-8", status,
@@ -399,17 +404,42 @@ private class RideMapClient(context: Context, private val route: List<List<Route
                         return response("application/json", store.routeUpdates(ride, t, row).toByteArray())
                     }
                     "landmarks.json" -> {
-                        val keys = landmarkTileKeys(uri.getQueryParameter("tiles"))
+                        val overlay = uri.getQueryParameter("overlay") == "1"
+                        val rideNames = uri.getQueryParameter("rideNames") == "1"
+                        val keys = landmarkTileKeys(uri.getQueryParameter("tiles"), overlay)
                             ?: return response("application/json", "{}".toByteArray(), 400)
+                        val extra = if (overlay) offline.landmarkOverlay(keys, rideNames) else null
                         val result = JSONObject()
                         for (key in keys) {
-                            val points = landmarks[key] ?: continue
+                            val tile = if (extra == null) landmarks[key to rideNames] else extra[key]
+                            if (tile == null) continue
                             val rows = JSONArray()
-                            for (point in points) {
+                            for (point in tile.points) {
                                 rows.put(JSONArray().put(point.lat).put(point.lon).put(point.name)
                                     .put(point.kind).put(point.priority))
                             }
-                            result.put(key, rows)
+                            val boxes = JSONArray()
+                            for (box in tile.boxes) {
+                                boxes.put(JSONArray().put(box.left).put(box.top).put(box.right).put(box.bottom))
+                            }
+                            val entry = JSONObject().put("points", rows).put("boxes", boxes)
+                            if (rideNames) {
+                                val roads = JSONArray()
+                                for (road in tile.roads) {
+                                    val coords = JSONArray()
+                                    for (coordinate in road.coords) coords.put(coordinate)
+                                    roads.put(JSONArray().put(road.name).put(road.kind).put(road.layer).put(coords))
+                                }
+                                entry.put("roads", roads)
+                            }
+                            if (tile.restricted.isNotEmpty()) {
+                                val restricted = JSONArray()
+                                for ((at, kind) in tile.restricted) {
+                                    restricted.put(JSONArray().put(at.latitude).put(at.longitude).put(kind))
+                                }
+                                entry.put("restricted", restricted)
+                            }
+                            result.put(key, entry)
                         }
                         return response("application/json", result.toString().toByteArray())
                     }
@@ -428,11 +458,13 @@ private class RideMapClient(context: Context, private val route: List<List<Route
                 }
                 val parts = localTile.matchEntire(name)?.groupValues
                 if (parts != null) {
+                    val rideNames = uri.getQueryParameter("rideNames") == "1"
                     val tile = offline.tile(parts[1], parts[2].toInt(), parts[3].toInt(), parts[4].toInt(),
                         dark = uri.getQueryParameter("theme") == "dark",
-                        pixels = uri.getQueryParameter("pixels")?.toIntOrNull() ?: 256)
+                        pixels = uri.getQueryParameter("pixels")?.toIntOrNull() ?: 256,
+                        rideNames = rideNames)
                     if (tile != null) {
-                        tile.landmarks?.let { landmarks[name.removePrefix("tiles/")] = it }
+                        tile.landmarks?.let { landmarks[name.removePrefix("tiles/") to rideNames] = it }
                         return response(tile.mime, tile.bytes)
                     }
                 }
@@ -523,7 +555,7 @@ internal fun trimPickIndices(payload:String?,route:List<List<RoutePoint>>):List<
 
 internal data class MapTrim(val from:Double,val to:Double,val fit:Boolean,
                             val focus:Double?=null,val focusRequest:Int=0)
-internal data class RideMapDirection(val courseUp:Boolean, val moving:Boolean, val bearing:Int?, val zoom:Double?=null)
+internal data class RideMapDirection(val courseUp:Boolean, val moving:Boolean, val bearing:Int?, val zoom:Double?, val fixReady:Boolean)
 internal data class LiveMapState(val detached:Boolean, val tools:Boolean)
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -672,7 +704,7 @@ internal data class LiveMapState(val detached:Boolean, val tools:Boolean)
                     // Supply the initial camera before the first local track response.
                     // The normal pageFinished bridge still sends the latest state.
                     val cursor=if(mode=="live" && rideDirection!=null) {
-                        "&courseUp=${rideDirection.courseUp}&moving=${rideDirection.moving}" +
+                        "&courseUp=${rideDirection.courseUp}&moving=${rideDirection.moving}&fixReady=${rideDirection.fixReady}" +
                             (rideDirection.bearing?.let { "&bearing=$it" } ?: "")
                     } else focus?.let { "&lat=${it.lat}&lon=${it.lon}&supply=$supplyPin" }.orEmpty()
                     val obscured=if(bottomObscuredFraction.isFinite())bottomObscuredFraction.coerceIn(0f,1f) else 0f
@@ -714,7 +746,8 @@ internal data class LiveMapState(val detached:Boolean, val tools:Boolean)
     val moving=live.state=="recording" && (live.recordedSpeedKmh ?: 0.0)>=5.0 &&
         live.fixMeasurementMs>0 && android.os.SystemClock.elapsedRealtime()-live.fixMeasurementMs in 0L..5_000L
     val zoom=if(moving && live.navigationFixReady) rideCameraZoom(progress,live.recordedSpeedKmh,wide) else null
-    val direction=RideMapDirection(courseUp,moving,live.headingDeg?.takeIf {moving && it.isFinite()}?.let {Math.round(it).toInt() % 360},zoom)
+    val direction=RideMapDirection(courseUp,moving,live.headingDeg?.takeIf {moving && it.isFinite()}?.let {Math.round(it).toInt() % 360},
+        zoom,live.navigationFixReady && live.state=="recording")
     val browsingState=remember(live.rideId,rc.dark,plannedCourse) { mutableStateOf(false) }
     // Pager precomposes the map next to the climb page. Draw native guidance first
     // and leave the WebView out of the page transition. Once mounted, keep its

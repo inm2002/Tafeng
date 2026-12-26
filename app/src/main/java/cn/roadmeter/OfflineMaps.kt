@@ -91,9 +91,9 @@ internal enum class MapClarity(val label:String) {
         fun supported(pixels:Int)=pixels==256 || pixels==384 || pixels==512 || pixels==768
     }
 }
-private data class ReaderKey(val id:String,val dark:Boolean,val pixels:Int)
+private data class ReaderKey(val id:String,val dark:Boolean,val pixels:Int,val rideNames:Boolean)
 internal data class OfflineMapTile(
-    val mime: String, val bytes: ByteArray, val landmarks: List<MapLandmark>? = null
+    val mime: String, val bytes: ByteArray, val landmarks: LandmarkTile? = null
 )
 internal interface OfflineTileReader : Closeable {
     fun tile(z: Int, x: Int, y: Int): OfflineMapTile?
@@ -276,11 +276,14 @@ internal class OfflineMaps private constructor(private val app: Context) {
         SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
         DatabaseErrorHandler { /* Imported archives must remain read-only, including on SQLite errors. */ })
 
-    fun tile(id: String, z: Int, x: Int, y: Int, dark: Boolean = false, pixels:Int = 256): OfflineMapTile? = synchronized(tileLock) {
+    fun tile(id: String, z: Int, x: Int, y: Int, dark: Boolean = false, pixels:Int = 256,
+             rideNames: Boolean = false): OfflineMapTile? = synchronized(tileLock) {
         if (!idPattern.matches(id) || offlineTileRow(z, x, y, true) == null) return null
         try {
             if (!MapClarity.supported(pixels)) return null
-            val key = ReaderKey(id,dark,pixels)
+            // Each renderer owns its bitmap and label caches. Never reuse a bitmap without
+            // printed road names when switching back to an ordinary browsing page.
+            val key = ReaderKey(id, dark, pixels, rideNames && z >= rideNamesZoom)
             val (pack, reader) = handles[key] ?: run {
                 val dir = File(root, id)
                 if (!dir.isDirectory) return null
@@ -290,7 +293,8 @@ internal class OfflineMaps private constructor(private val app: Context) {
                 }
                 val info = readInfo(dir)
                 val file = File(dir, "tiles.db")
-                val handle = if (info.mapsforge) MapsforgeTiles.open(app, file, dark, pixels) else rasterReader(file, info.xyz)
+                val handle = if (info.mapsforge) MapsforgeTiles.open(app, file, dark, pixels, key.rideNames)
+                    else rasterReader(file, info.xyz)
                 (info to handle).also { handles[key] = it }
             }
             if (z !in pack.minZoom..(if(pack.mapsforge) 21 else pack.maxZoom)) return null
@@ -298,6 +302,33 @@ internal class OfflineMaps private constructor(private val app: Context) {
         } catch (_: IOException) { null }
           catch (_: RuntimeException) { null }
           catch (_: org.json.JSONException) { null }
+    }
+
+    /** One short-lived reader per installed region in this batch. No renderer, bitmap or stale POI handles. */
+    fun landmarkOverlay(tileKeys: List<String>, rideNames: Boolean = false): Map<String, LandmarkTile> = buildMap {
+        val installed = synchronized(mapChoiceLock) { installedIds }
+        for ((id, requests) in tileKeys.groupBy { it.substringBefore('/') }) {
+            if (id !in installed) continue
+            synchronized(tileLock) {
+                try {
+                    val dir = File(root, id)
+                    val file = File(dir, "tiles.db")
+                    if (!file.isFile) return@synchronized
+                    val pack = readInfo(dir)
+                    if (!pack.mapsforge) return@synchronized
+                    val map = org.mapsforge.map.reader.MapFile(file, "zh")
+                    try {
+                        MapsforgePoi.open(File(dir, MapsforgePoi.FILE_NAME)).use { poi ->
+                            putAll(overlayTileLandmarks(requests, pack.minZoom,
+                                { tile -> if (map.supportsTile(tile)) map.readMapData(tile) else null },
+                                { tile -> poi?.points(tile).orEmpty() }, rideNames))
+                        }
+                    } finally { map.close() }
+                } catch (_: Exception) {
+                    // A damaged or removed region must not hide the other regions or the online map.
+                }
+            }
+        }
     }
 
     internal fun <T> withCoverageReader(pack: OfflineMapPack, block: ((Int,Int,Int)->Boolean)->T): T {

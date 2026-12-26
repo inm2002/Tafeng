@@ -27,10 +27,38 @@ async function snapshot(page,name){
     await page.waitForFunction(()=>Array.from(document.querySelectorAll(".leaflet-tile-loaded")).every(tile=>Number(getComputedStyle(tile).opacity)===1));
     await page.screenshot({path:path.join(shotDir,name+".png")});
 }
+// Test MapLibre's real source decoding, including overzoom of z14 road tiles.
+// A minimal MVT v2 point layer: string attributes, one MoveTo per feature.
+function poiLayer(url,points,layer="poi"){
+    const [z,x,y]=url.pathname.replace(/\.pbf$/,"").split("/").slice(-3).map(Number);
+    const n=2**z, extent=4096, keys=[],values=[],features=[];
+    const uint=v=>v<128?[v]:[(v&127)|128,...uint(v>>>7)];
+    const bytes=(tag,data)=>[tag,...uint(data.length),...data];
+    const str=(tag,s)=>bytes(tag,Buffer.from(s));
+    const index=(arr,v)=>arr.includes(v)?arr.indexOf(v):arr.push(v)-1;
+    for(const [lat,lon,props,extra=[]] of points){
+        const u=(lon+180)/360*n-x,v=(1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*n-y;
+        if(u<0 || u>=1 || v<0 || v>=1)continue;
+        const tags=Object.entries(props).flatMap(([k,val])=>[...uint(index(keys,k)),...uint(index(values,val))]);
+        // MVT can encode several addresses with one set of tags.
+        let px=Math.round(u*extent),py=Math.round(v*extent);
+        const zig=value=>(value<<1)^(value>>31);
+        const move=[...uint(9+8*extra.length),...uint(zig(px)),...uint(zig(py))];
+        for(const [a,b] of extra){
+            const dx=Math.round(((b+180)/360*n-x)*extent);
+            const dy=Math.round(((1-Math.asinh(Math.tan(a*Math.PI/180))/Math.PI)/2*n-y)*extent);
+            move.push(...uint(zig(dx-px)),...uint(zig(dy-py)));px=dx;py=dy;
+        }
+        features.push(...bytes(18,[...bytes(18,tags),24,1,...bytes(34,move)]));
+    }
+    if(!features.length)return Buffer.alloc(0);
+    return Buffer.from(bytes(26,[...str(10,layer),...features,...keys.flatMap(k=>str(26,k)),
+        ...values.flatMap(v=>bytes(34,str(10,v))),40,...uint(extent),120,2]));
+}
 async function fixture(browser,query,{site=origin,packs=localPacks,landmarks={},track=[],routePoints=recorded,pauseLinks=[],failRoute=false,noWebGL=false,terrainInfo={available:false,enabled:false},terrainCells=[[3414,1686,true],[3415,1686,false]],size={width:320,height:420},deviceScaleFactor=1,touch=false,onlineFailure=false,localFailure,vectorFixture=false,clock=false,offline=false,liveStart={}}={}){
     const page = await browser.newPage({viewport:size,deviceScaleFactor,hasTouch:touch,isMobile:touch});
     const state = {persisted:[],shadeTiles:0,onlineTiles:0,failTiles:onlineFailure,failRoute,track,packs,localTiles:[],onlineFailures:0,onlineSuccesses:0,onlineUrls:[],blockedTiles:0};
-    state.liveEvents=[];state.trimPicks=[];state.landmarkKeys=[];
+    state.liveEvents=[];state.trimPicks=[];state.landmarkKeys=[];state.landmarkOverlays=0;
     if(clock)await page.clock.install();
     if(offline)await page.addInitScript(()=>Object.defineProperty(navigator,"onLine",{configurable:true,get:()=>false}));
     const errors = [];
@@ -45,7 +73,9 @@ async function fixture(browser,query,{site=origin,packs=localPacks,landmarks={},
                 state.onlineSuccesses++;
                 // A full-width road through the centre of each tile, in a real MVT layer.
                 const mvt=Buffer.from([26,26,10,5,114,111,97,100,115,18,12,24,2,34,8,9,0,128,32,10,254,63,0,40,128,32,120,2]);
-                return route.fulfill({contentType:"application/x-protobuf",headers:{"Access-Control-Allow-Origin":"*"},body:mvt});
+                const body=vectorFixture.poi?Buffer.concat([mvt,poiLayer(u,vectorFixture.poi),
+                    poiLayer(u,vectorFixture.addresses||[],"housenumber")]):mvt;
+                return route.fulfill({contentType:"application/x-protobuf",headers:{"Access-Control-Allow-Origin":"*"},body});
             }
             if(state.failTiles==="stall")return;
             const failure=typeof state.failTiles==="function"?state.failTiles(u):state.failTiles;
@@ -79,14 +109,19 @@ async function fixture(browser,query,{site=origin,packs=localPacks,landmarks={},
         }
         if(file==="landmarks.json"){
             const json={},keys=(u.searchParams.get("tiles")||"").split(",");
+            if(u.searchParams.get("overlay")==="1")state.landmarkOverlays++;
             if(keys.length>32)return route.fulfill({status:400});
             for(const key of keys){
                 state.landmarkKeys.push(key);
                 const [id,z,x,y]=key.split("/"), size=2**Number(z);
                 // Unlike the PNG request, tile keys never include theme or bitmap size.
-                json[key]=(landmarks[id]||[]).filter(([lat,lon])=>
+                const inTile=([lat,lon])=>
                     Math.floor((lon+180)/360*size)===Number(x) &&
-                    Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*size)===Number(y));
+                    Math.floor((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*size)===Number(y);
+                const points=(landmarks[id]||[]).filter(inTile);
+                const roads=u.searchParams.get("rideNames")==="1" && Number(z)>=16 ?
+                    liveStart.roads?.filter(r=>inTile(r[3])):undefined;
+                json[key]={points,roads,restricted:state.restricted?.filter(inTile),boxes:state.printedLabels?.(Number(z),Number(x),Number(y))||[]};
             }
             return route.fulfill({json});
         }
@@ -111,10 +146,11 @@ async function fixture(browser,query,{site=origin,packs=localPacks,landmarks={},
             }
             return route.fulfill({contentType:"image/png",body:png});
         }
-        if(vectorFixture && file==="online-positron.json")return route.fulfill({json:{version:8,
-            sources:{openmaptiles:{type:"vector",tiles:["https://tiles.openfreemap.org/test/{z}/{x}/{y}.pbf"],maxzoom:18}},
+        if(vectorFixture && (file==="online-positron.json" || file==="online-dark.json"))return route.fulfill({json:{version:8,
+            sources:{openmaptiles:{type:"vector",tiles:["https://tiles.openfreemap.org/test/{z}/{x}/{y}.pbf"],maxzoom:vectorFixture.poi?14:18}},
             layers:[{id:"paper",type:"background"},{id:"line",source:"openmaptiles","source-layer":"roads",type:"line",
-                paint:{"line-color":"#ff1200","line-width":5}}]}});
+                paint:{"line-color":"#ff1200","line-width":5}},
+                {id:"street-name",type:"symbol",source:"openmaptiles","source-layer":"transportation_name"}]}});
         if(!/^[a-z.\-]+$/.test(file) || !fs.existsSync(path.join(assets,file)))return route.fulfill({status:404});
         if(noWebGL && (file==="maplibre-gl.js" || file==="leaflet-maplibre-gl.js"))return route.fulfill({contentType:types[".js"],body:""});
         let body=fs.readFileSync(path.join(assets,file),"utf8");
@@ -169,7 +205,204 @@ function visibleLandmarks(){
         const r=el.getBoundingClientRect();
         return r.width>0 && r.height>0 && r.right>0 && r.bottom>0 && r.left<innerWidth && r.top<innerHeight &&
             getComputedStyle(el).visibility!=="hidden";
-    }).map(el=>el.textContent.trim());
+    }).map(el=>el.textContent.trim()).filter(Boolean);
+}
+async function assertLabelsSeparated(page){
+    const collisions=await page.locator(".landmark-line").evaluateAll(labels=>{
+        const rects=labels.map(el=>el.getBoundingClientRect());
+        return labels.filter((el,i)=>{
+            const a=rects[i];
+            return rects.slice(0,i).some(b=>a.right>b.left && a.left<b.right && a.top<b.bottom && a.bottom>b.top);
+        }).map(el=>el.textContent||"icon");
+    });
+    assert.deepEqual(collisions,[],"landmark text and icons should never overlap");
+}
+const vectorPlaces={poi:[
+    [27.7825,120.649,{class:"park",name:"Riverside","name:zh":"沿江公園","name:zh-Hans":"沿江公园"}],
+    [27.7813,120.649,{class:"park",name:"沿江公园"}],
+    [27.7780,120.64945,{class:"hospital",name:"City Hospital","name:zh":"市医院"}],
+    [27.7792,120.651,{class:"shop",subclass:"convenience",name:"滨江便利店"}],
+    [27.7809,120.651,{class:"pharmacy",name:"云桥药房"}]
+]};
+async function expectLandmarks(page,...names){
+    await page.waitForFunction(expected=>{
+        const actual=Array.from(document.querySelectorAll(".landmark-text"),el=>el.textContent.trim());
+        return actual.length===expected.length && expected.every(name=>actual.includes(name));
+    },names,{timeout:5000}).catch(async error=>{
+        throw new Error(`${error.message}: expected ${names}, saw ${await page.evaluate(visibleLandmarks)}`);
+    });
+    assert.deepEqual((await page.evaluate(visibleLandmarks)).sort(),names.sort());
+}
+async function morePlacesAtStreetLevel(browser){
+    const poi=[
+        [27.7813,120.64865,{class:"cafe",name:"拐角咖啡"}],
+        [27.7813,120.64869,{class:"cafe",name:"拐角咖啡"}],
+        [27.7781,120.65135,{class:"cafe",name:"拐角咖啡"}],
+        [27.7804,120.65036,{class:"entrance",subclass:"subway_entrance",ref:"A"}],
+        [27.7795,120.6487,{class:"restaurant",name:"胡桃里"}],
+        [27.7798,120.6513,{class:"toilets",access:"private"}],
+        [27.7816,120.6515,{class:"shop",name:"室内店",indoor:"1"}],
+        [27.7826,120.651,{class:"drinking_water"}]
+    ];
+    const addresses=[[27.7796,120.6497,{housenumber:"166"},[[27.78045,120.64965]]]];
+    const {page,errors}=await fixture(browser,"mode=draw&source=vector&theme=dark&lat=27.78&lon=120.65",{
+        size:landmarkView,packs:[],vectorFixture:{poi,addresses}
+    });
+    const zoom=z=>page.evaluate(z=>testMap.setZoom(z,{animate:false}),z);
+    await zoom(17);
+    await expectLandmarks(page,"拐角咖啡","拐角咖啡","胡桃里","饮水点");
+    await assertLabelsSeparated(page);
+    const sizes=await page.evaluate(()=>["water","food"].map(k=>
+        parseFloat(getComputedStyle(document.querySelector("."+k+" .landmark-text")).fontSize)));
+    assert.ok(sizes[0]>sizes[1],"a drinking water point needs more emphasis than a shop");
+    await zoom(18);
+    await expectLandmarks(page,"A口");
+    await zoom(19);
+    await expectLandmarks(page,"A口","166","166");
+    assert.equal(await page.locator(".number.text-only svg").count(),0);
+    await zoom(17);
+    await expectLandmarks(page,"拐角咖啡","拐角咖啡","胡桃里","饮水点");
+    assert.deepEqual(errors,[]);await page.close();
+}
+async function respectFacilityAccess(browser){
+    // The index retains access=customers or indoor=yes, even when both the
+    // map file and the online source have dropped the restriction.
+    const poi=[[27.781,120.649,{class:"toilets"}],[27.779,120.649,{class:"drinking_water"}]];
+    const {page,state,errors}=await fixture(browser,"mode=draw&source=vector&priority=online&lat=27.78&lon=120.65",{
+        size:landmarkView,packs:[landmarkMap],vectorFixture:{poi},
+        landmarks:{[landmarkMap.id]:[[27.781,120.649,"卫生间","toilet",69],[27.779,120.649,"饮水点","water",88],
+            [27.781,120.651,"沿江公厕","toilet",69],[27.779,120.651,"村口饮水点","water",88]]}
+    });
+    state.restricted=[[27.781009,120.649,"toilet"],[27.779,120.64901,"water"],[27.781,120.651,"water"]];
+    await page.evaluate(()=>testMap.setZoom(17,{animate:false}));
+    await expectLandmarks(page,"沿江公厕","村口饮水点");
+    assert.ok(state.landmarkOverlays>0);
+    await page.evaluate(()=>setMapPolicy("vector","offline",""));
+    await page.waitForFunction(()=>document.querySelector("#source").textContent==="沿江区");
+    await expectLandmarks(page,"沿江公厕","村口饮水点");
+    assert.deepEqual(errors,[]);await page.close();
+}
+async function localLabelAvoidance(browser){
+    const lat=27.781,lon=120.651;
+    const {page,state,errors}=await offlineFixture(browser,"mode=draw&priority=offline&lat=27.78&lon=120.65",{
+        size:landmarkView,packs:[landmarkMap],landmarks:{[landmarkMap.id]:[[lat,lon,"桥边咖啡","coffee",40]]}
+    });
+    await expectLandmarks(page,"桥边咖啡");
+    // Reserve the bitmap's actual caption space. The anchor is on a road name.
+    state.printedLabels=(z,x,y)=>{
+        const u=((lon+180)/360*2**z-x)*256,v=((1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*2**z-y)*256;
+        return u>=0&&u<256&&v>=0&&v<256?[[u-12,v-5,u+12,v+5]]:[];
+    };
+    await page.evaluate(()=>testMap.setZoom(17,{animate:false}));
+    await expectLandmarks(page);
+    await page.evaluate(()=>testMap.setZoom(16,{animate:false}));
+    await expectLandmarks(page);
+    state.printedLabels=null;
+    await page.evaluate(()=>testMap.setZoom(17,{animate:false}));
+    await expectLandmarks(page,"桥边咖啡");
+    // A newly drawn line, even without a camera move, must update the layout.
+    await page.evaluate(()=>setCourseOverlay([[[27.779,120.651],[27.783,120.651]]]));
+    await expectLandmarks(page);
+    await page.evaluate(()=>setCourseOverlay([]));
+    await expectLandmarks(page,"桥边咖啡");
+    assert.deepEqual(errors,[]);await page.close();
+}
+async function onlineLandmarks(browser){
+    // Production styles must keep Chinese road labels alongside the DOM landmarks.
+    for(const style of ["online-positron.json","online-dark.json"]){
+        const {layers}=JSON.parse(fs.readFileSync(path.join(assets,style),"utf8"));
+        const cities=layers.filter(l=>l["source-layer"]==="place" && /_city(?:_|$)/.test(l.id));
+        assert.ok(cities.length && cities.every(l=>l.maxzoom<=14),"hide city names at street level in "+style);
+        assert.ok(layers.some(l=>l.type==="symbol" && l["source-layer"]==="transportation_name" &&
+            l.layout?.visibility!=="none" && JSON.stringify(l.layout?.["text-field"])?.includes("name:zh")),style);
+    }
+    const {page,state,errors}=await fixture(browser,"mode=draw&source=vector&priority=online&lat=27.78&lon=120.65",{
+        size:landmarkView,packs:[],vectorFixture:vectorPlaces
+    });
+    await page.waitForFunction(()=>{
+        const gl=Object.values(testMap._layers).find(l=>l.getMaplibreMap)?.getMaplibreMap();
+        return gl?.isStyleLoaded() && gl.querySourceFeatures("openmaptiles",{sourceLayer:"poi"}).length>=5;
+    },null,{timeout:8000});
+    const names=["沿江公园","市医院","滨江便利店","云桥药房"];
+    for(const z of [17,16,15,14,13,17]){
+        await page.evaluate(z=>testMap.setZoom(z,{animate:false}),z);
+        await expectLandmarks(page,...names.slice(0,z-13));
+    }
+    assert.equal(await page.locator(".landmark-body.shop svg path").count(),1);
+    assert.equal(await page.locator(".landmark-body.health svg path").count(),2);
+    for(const style of ["street","cycle"]){
+        await page.evaluate(style=>setMapPolicy(style,"online",""),style);
+        await page.locator("."+style+"-tiles .leaflet-tile-loaded").first().waitFor({timeout:5000});
+        await expectLandmarks(page);
+        await page.evaluate(()=>setMapPolicy("vector","online",""));
+        await expectLandmarks(page,...names);
+    }
+    assert.deepEqual(state.landmarkKeys,[],"online labels must not need a downloaded pack");
+    assert.deepEqual(errors,[]);await page.close();
+}
+async function landmarksAvoidStreetNames(browser){
+    const {page,errors}=await fixture(browser,"mode=draw&source=vector&priority=online&lat=27.78&lon=120.65",{
+        size:landmarkView,packs:[],vectorFixture:vectorPlaces
+    });
+    await page.evaluate(()=>testMap.setZoom(17,{animate:false}));
+    await expectLandmarks(page,"沿江公园","市医院","滨江便利店","云桥药房");
+    // Cover one side of the shop and both sides of each health icon. Keep real
+    // tile decoding and layout, substituting only GL's glyph hit test.
+    const roads=await page.evaluate(()=>{
+        const gl=Object.values(testMap._layers).find(l=>l.getMaplibreMap).getMaplibreMap();
+        const roads=Array.from(document.querySelectorAll(".landmark-body.health svg,.landmark-body.shop .landmark-line"),el=>{
+            const {x,y,width,height}=el.getBoundingClientRect();
+            return {left:x+width/2-14,right:x+width/2+14,top:y+height/2-6,bottom:y+height/2+6};
+        });
+        const query=gl.queryRenderedFeatures.bind(gl);
+        gl.queryRenderedFeatures=(box,options)=>{
+            if(!options?.layers?.includes("street-name"))return query(box,options);
+            const [[left,top],[right,bottom]]=box;
+            return roads.filter(r=>left<r.right && right>r.left && top<r.bottom && bottom>r.top);
+        };
+        testMap.fire("moveend");
+        return roads;
+    });
+    await expectLandmarks(page,"沿江公园","市医院","滨江便利店");
+    // A tile may finish loading between two browser calls and replace the
+    // label nodes. Capture all the visible boxes from the same frame.
+    const boxes=await page.locator(".landmark-line").evaluateAll(lines=>Object.fromEntries(
+        lines.map(el=>[el.textContent,el.getBoundingClientRect().toJSON()])));
+    for(const name of ["市医院","滨江便利店"]){
+        assert.ok(boxes[name]?.width && boxes[name].height,name+" remains visible");
+        const {x,y,width,height}=boxes[name];
+        assert.ok(roads.every(r=>x+width<=r.left || x>=r.right || y+height<=r.top || y>=r.bottom),
+            name+" moves clear of street names");
+    }
+    assert.deepEqual(errors,[]);await page.close();
+}
+async function mixedLandmarks(browser){
+    // The offline pack ends inside a tile. Only its western points
+    // should replace the vector labels; uncovered eastern points must remain.
+    const west={...landmarkMap,bounds:[120.55,27.7,120.65,27.86]};
+    const {page,state,errors}=await fixture(browser,"mode=draw&source=vector&priority=offline&theme=dark&lat=27.78&lon=120.65",{
+        size:landmarkView,packs:[west],vectorFixture:vectorPlaces,
+        landmarks:{[west.id]:[[27.7802,120.6486,"离线学校","school",90]]}
+    });
+    const combined=["沿江公园","市医院","离线学校","滨江便利店","云桥药房"];
+    await page.evaluate(()=>testMap.setZoom(17,{animate:false}));
+    await page.waitForFunction(()=>document.querySelector("#source").textContent.includes("混合"),null,{timeout:8000});
+    await expectLandmarks(page,"离线学校","滨江便利店","云桥药房");
+    const localCount=state.localTiles.length;
+    await page.evaluate(()=>setMapPolicy("vector","online",""));
+    await expectLandmarks(page,...combined);
+    assert.ok(state.landmarkOverlays>0,"supplement online places with installed landmarks");
+    assert.equal(state.localTiles.length,localCount,"supplementing places must not render more offline tiles");
+    await page.evaluate(()=>setMapPolicy("vector","offline",""));
+    await expectLandmarks(page,"离线学校","滨江便利店","云桥药房");
+    // Completing offline coverage must also remove labels from the old vector map.
+    state.packs=[landmarkMap];
+    await page.evaluate(()=>refreshMapCatalog());
+    await page.waitForFunction(()=>document.querySelector("#source").textContent==="沿江区",null,{timeout:5000});
+    await expectLandmarks(page,"离线学校");
+    await page.evaluate(()=>setMapPolicy("vector","online",""));
+    await expectLandmarks(page,...combined);
+    assert.deepEqual(errors,[]);await page.close();
 }
 async function offlineLandmarks(browser){
     const west={...landmarkMap,id:"b".repeat(64),name:"江畔西区",bounds:[120.55,27.7,120.65,27.86]};
@@ -228,7 +461,8 @@ async function areaLandmarkDensity(browser){
     await page.evaluate(()=>{testMap.stop();testMap.setView([27.78,120.65],17,{animate:false});});
     await page.getByText("市医院",{exact:true}).first().waitFor({timeout:5000});
     const names=await page.evaluate(visibleLandmarks);
-    assert.ok(names.length>1 && names.length<=12,"the preview should thin out a crowded block: "+names);
+    assert.ok(names.length>12,"available streets should not be lost to the old 12-name ceiling: "+names);
+    await assertLabelsSeparated(page);
     assert.ok(!names.includes("书院10"),"a building must yield to the hospital at the same point");
     assert.equal(new Set(names).size,names.length);
     // The same road file can acquire a place index after its preview is already open.
@@ -269,7 +503,9 @@ async function liveLandmarkHeading(browser){
     await page.waitForFunction(()=>Math.abs(parseFloat(document.body.style.getPropertyValue("--map-turn")))===180);
     await label.waitFor({timeout:5000});
     const names=await page.evaluate(visibleLandmarks);
-    assert.ok(names.includes("沿江车站") && names.length<=5,"a moving rider should see only the most useful places: "+names);
+    assert.ok(names.includes("沿江车站"),"a station takes priority over nearby parks: "+names);
+    await assertLabelsSeparated(page);
+    assert.ok(await page.locator(".landmark-body.large").count()>=names.length);
     assert.ok(await label.evaluate(el=>{
         // Measure glyphs on screen: a 180° camera turn must not turn the text upside down.
         const tree=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),r=new Range();
@@ -282,6 +518,89 @@ async function liveLandmarkHeading(browser){
     }),"landmark text stays upright and cannot intercept a map gesture");
     assert.equal(state.onlineTiles,0);
     assert.deepEqual(errors,[]);await page.close();
+}
+async function currentRoadMatch(){
+    const scope={};
+    require("node:vm").runInNewContext(fs.readFileSync(path.join(assets,"road-match.js"),"utf8"),{window:scope});
+    const {current,read}=scope.rideRoadGeometry;
+    const straight=["滨江路","primary",0,[-.002,0,.002,0]];
+    const turn=["沿江街","secondary",0,[0,-.002,0,.002]];
+    const parallel=["辅路","service",0,[-.002,.00006,.002,.00006]];
+    const roads=[straight,turn];
+    assert.equal(current(roads,[0,0],0,""),"滨江路");
+    assert.equal(current(roads,[0,0],180,""),"滨江路");
+    assert.equal(current(roads,[0,0],90,"滨江路"),"沿江街");
+    assert.equal(current(roads,[0,0],null,""),"");
+    assert.equal(current(roads,[0,0],null,"滨江路"),"滨江路");
+    assert.equal(current([straight,parallel],[0,.00003],0,""),"");
+    assert.equal(current([straight,parallel],[0,.00003],0,"滨江路"),"滨江路");
+    assert.equal(current([straight,parallel],[0,.00006],0,"滨江路"),"辅路");
+    assert.equal(current([straight,["","cycleway",0,parallel[3]]],[0,.00006],0,""),"");
+    assert.equal(current([straight,["地下通道","footway",-1,straight[3]]],[0,0],0,""),"滨江路");
+    assert.equal(current([["高速","motorway",1,straight[3]]],[0,0],0,""),"");
+    assert.equal(current(roads,[.01,.01],0,"滨江路"),"");
+    assert.equal(current(roads,null,90,"沿江街"),"");
+    const parts=read({querySourceFeatures:()=>[{properties:{name:"Coastal Rd","name:zh":"滨海路",class:"primary"},
+        geometry:{type:"MultiLineString",coordinates:[[[120,27],[120.01,27]],[[120.04,27],[120.05,27]]]}}]});
+    assert.equal(current(parts,[27,120.004],90,""),"滨海路");
+    assert.equal(current(parts,[27,120.02],90,""),"","do not bridge multipart gaps");
+}
+async function liveRoadLabels(browser){
+    const roads=[["滨江路","primary",0,[27.778,120.65,27.783,120.65]],
+        ["沿江街","secondary",0,[27.781,120.648,27.781,120.652]]];
+    const {page,errors}=await liveFixture(browser,{region:landmarkMap.id,packs:[landmarkMap],
+        bearing:0,liveStart:{roads},track:[[Date.now(),1,1,27.78,120.65]]});
+    const badge=page.locator(".ride-road-name");
+    await badge.waitFor({timeout:4000});
+    assert.equal(await badge.textContent(),"滨江路");
+    await page.evaluate(()=>setCourseOverlay([[[27.78,120.65],[27.781,120.65],[27.781,120.652]]]));
+    await page.waitForFunction(()=>document.querySelector(".ride-road-cross")?.textContent==="沿江街");
+    assert.equal(await page.locator(".ride-road-cross",{hasText:"滨江路"}).count(),0);
+    await page.evaluate(()=>setLiveMapState(true,true,true));
+    await badge.waitFor({state:"hidden",timeout:2000});
+    await page.locator(".ride-road-cross",{hasText:"滨江路"}).waitFor({timeout:3000});
+    await page.evaluate(()=>setLiveMapState(true,false,false));
+    await badge.waitFor({timeout:2000});
+    await page.evaluate(()=>setRideDirection(false,true,0,null,false));
+    await badge.waitFor({state:"hidden",timeout:2000});
+    await page.evaluate(()=>setRideDirection(false,true,0,null,true));
+    await badge.waitFor({timeout:2000});
+    await page.evaluate(()=>setHostActive(false));
+    await badge.waitFor({state:"hidden",timeout:2000});
+    assert.deepEqual(errors,[]);await page.close();
+}
+async function navigationLabelsStayClear(browser){
+    // The labels rotate in the opposite direction to the map. Compare the
+    // actual glyph boxes to the projected path, not just the unrotated anchors.
+    const poi=[];
+    for(let i=-3;i<=3;i++)for(let j=-3;j<=3;j++){
+        poi.push([27.78+i*.0009,120.65+j*.0009,{class:["park","bus_stop","cafe","convenience"][poi.length%4],name:"沿江"+poi.length}]);
+    }
+    for(const [theme,width,height] of [["light",393,790],["dark",816,412]]){
+        const {page,errors}=await liveFixture(browser,{offline:false,packs:[],region:"",bearing:0,
+            size:{width,height},theme,vectorFixture:{poi},track:[[Date.now(),1,1,27.78,120.65]]});
+        await page.locator(".rider-dot").waitFor();
+        await page.evaluate(()=>setCourseOverlay([[[27.775,120.65],[27.785,120.65]]]));
+        await page.locator(".landmark-text").first().waitFor();
+        for(const angle of [0,43,180,270]){
+            await page.evaluate(a=>setRideDirection(true,true,a),angle);
+            await page.waitForFunction(a=>Math.abs((parseFloat(document.body.style.getPropertyValue("--map-turn")||"0")+a)%360)<.01,angle);
+            await page.evaluate(()=>new Promise(resolve=>testMap.fire("moveend") && requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))));
+            await assertLabelsSeparated(page);
+            const layout=await page.evaluate(()=>{
+                const path=document.querySelector(".leaflet-courseLines-pane path");
+                const pts=[],matrix=path.getScreenCTM();
+                for(let i=0;i<path.getTotalLength();i+=3)pts.push(path.getPointAtLength(i).matrixTransform(matrix));
+                const rider=document.querySelector(".rider-dot").getBoundingClientRect();
+                const labels=Array.from(document.querySelectorAll(".landmark-line"),l=>l.getBoundingClientRect());
+                return {path:pts.length,labels:labels.length,overlap:labels.some(r=>
+                    r.left<rider.right && r.right>rider.left && r.top<rider.bottom && r.bottom>rider.top ||
+                    pts.some(p=>p.x>r.left-4 && p.x<r.right+4 && p.y>r.top-4 && p.y<r.bottom+4))};
+            });
+            assert.ok(layout.labels && layout.path && !layout.overlap,JSON.stringify({theme,angle,layout}));
+        }
+        assert.deepEqual(errors,[]);await page.close();
+    }
 }
 async function offlineTileThemes(browser){
     for(const [mapsforge,theme] of [[true,"light"],[true,"dark"],[false,"dark"]]){
@@ -1388,7 +1707,7 @@ async function rideHeadingAndRotatedGestures(browser){
     const browser=await chromium.launch(process.env.MAP_BROWSER?{executablePath:process.env.MAP_BROWSER}:{channel:"chrome"});
     try {
         if(!process.env.MAP_TEST || process.env.MAP_TEST==="landmarks"){
-            for(const test of [offlineLandmarks,landmarkClearOfCrosshair,areaLandmarkDensity,liveLandmarkHeading]){
+            for(const test of [currentRoadMatch,liveRoadLabels,offlineLandmarks,landmarkClearOfCrosshair,areaLandmarkDensity,liveLandmarkHeading,onlineLandmarks,landmarksAvoidStreetNames,mixedLandmarks,morePlacesAtStreetLevel,respectFacilityAccess,localLabelAvoidance,navigationLabelsStayClear]){
                 await test(browser);console.log("PASS",test.name);
             }
             if(process.env.MAP_TEST==="landmarks")return;

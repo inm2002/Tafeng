@@ -31,8 +31,12 @@
     map.attributionControl.setPrefix(false);
     var camera=live?window.rideHeadingCamera(map,reducedMotion):null;
     var directLive=false, inputEnabled=false, tapTimer=0, skipTap=false;
-    if(camera)window.setRideDirection=function(courseUp,moving,bearing,zoom){
+    var fixReady=query.get("fixReady")!=="false";
+    if(camera)window.setRideDirection=function(courseUp,moving,bearing,zoom,ready){
+        var changed=fixReady!==(ready!==false) || camera.bearing()!==(moving?bearing:null);
+        fixReady=ready!==false;
         camera.set(courseUp,moving,bearing);
+        if(changed && landmarks)landmarks.refresh();
         var desired=moving && Number.isFinite(zoom) && zoom>=16.5 && zoom<=18 ? zoom : null;
         if(desired!==targetZoom){targetZoom=desired;planScale();}
     };
@@ -226,14 +230,15 @@
         };
         xhr.onerror = xhr.ontimeout = fail; xhr.send();
     }
-    var landmarks=window.offlineLandmarks(map, camera, requestJson, function(){
+    var landmarks=window.mapLandmarks(map, camera, requestJson, function(){
         return {following:live && follow, height:viewport && viewport.visible, active:hostActive, compact:preview,
+            fix:live && fixReady && priorRow && time-priorTime<=5000 && Math.abs(Date.now()-priorTime)<=6000?last:null,
             mode:mode, guidance:directLive && viewport};
     });
     var tilePixels=Number(query.get("pixels")) || 256;
     function packTileUrl(p) {
         var path="tiles/"+p.id+"/{z}/{x}/{y}";
-        return p.mapsforge ? path+"?pixels="+tilePixels+(query.get("theme")==="dark"?"&theme=dark":"") : path;
+        return p.mapsforge ? path+"?pixels="+tilePixels+(query.get("theme")==="dark"?"&theme=dark":"")+(live?"&rideNames=1":"") : path;
     }
     window.setOfflineTilePixels=function(pixels) {
         if([256,384,512,768].indexOf(pixels)<0 || pixels===tilePixels)return;
@@ -808,6 +813,7 @@
     }
     var guideMarker=null;
     window.setGuidePoint=function(point) {
+        landmarks.refresh();
         if(guideMarker){ map.removeLayer(guideMarker); guideMarker=null; }
         if(point)guideMarker=L.circleMarker(point,{radius:live?7:9,color:"#ffffff",weight:3,
             fillColor:live?"#f56735":"#cb682d",fillOpacity:1,interactive:false}).addTo(map);
@@ -831,6 +837,7 @@
         updateFitAvailable();
     }
     window.setCourseOverlay=function(segments) {
+        landmarks.refresh();
         courseData=Array.isArray(segments)?segments:null;
         if(mode==="draw") drawSketch(courseData);
         else {
@@ -1172,6 +1179,7 @@
                 }
                 var fresh=time-priorTime<=5000 && Date.now()-lastUpdate<=5500;
                 var dot=endPin.getElement();if(dot)dot.classList.toggle("stale",!fresh);
+                if(batch.length || !fresh)landmarks.refresh();
                 setLayer(false);
                 if(!fresh)locationHint="显示最近一次定位";
             } else initialFit();
@@ -1180,6 +1188,7 @@
             if(hostActive && !document.hidden)timer=setTimeout(refresh,1800);
         },function(){
             fetching=false;routeError="暂时无法读取轨迹，正在重试";
+            landmarks.refresh();
             startLiveLayer();showMessage();
             if(hostActive && !document.hidden)timer=setTimeout(refresh,3500);
         });
