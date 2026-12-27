@@ -57,9 +57,11 @@ internal fun bicycleManeuver(type:String,modifier:String,road:String,exit:Int=0)
             side==null -> if(type=="turn" && modifier=="straight")"直行" else null
             modifier.startsWith("slight") -> "沿路向${side}转弯"
             else -> {
-                val street=road.filterNot {it.isISOControl()}.trim().take(32)
                 val action=if(modifier.startsWith("sharp")) "向${side}急转" else side+"转"
-                action+(if(street.isBlank())"" else "进入"+street)
+                // Leave ellipsizing to the display. Never save a partial name as a spoken cue.
+                val street=road.filterNot { it.isISOControl() }.trim()
+                if (street.isEmpty() || action.length + "进入".length + street.length > maxCourseNameLength) action
+                else action + "进入" + street
             }
         }
         else -> null

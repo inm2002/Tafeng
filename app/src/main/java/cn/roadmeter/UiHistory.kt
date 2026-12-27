@@ -95,7 +95,7 @@ internal class RepeatRideAction(val guidance:RideCourse,val stillHere:()->Boolea
             }
         }
     } else {
-        TrainingDetail(data, onBack, { onExport(data.ride) }, onRemove = { deleteError = null; remove = true },batterySamples=batterySamples,
+        TrainingDetail(store, data, onBack, { onExport(data.ride) }, onRemove = { deleteError = null; remove = true },batterySamples=batterySamples,
             onRename={titleInput=data.ride.title.orEmpty();titleError=null;renaming=true},repeatRide=repeatRide)
     }
     if(renaming && data != null)AlertDialog(onDismissRequest={if(!savingTitle)renaming=false},shape=RoadShape.sheet,
@@ -147,7 +147,7 @@ internal class RepeatRideAction(val guidance:RideCourse,val stillHere:()->Boolea
         dismissButton = { TextButton(enabled = !removing, onClick = { remove = false }) { Text("取消") } })
 }
 
-@Composable internal fun TrainingDetail(data: TrainingReview, onBack: () -> Unit, onExport: () -> Unit,
+@Composable internal fun TrainingDetail(store: Store, data: TrainingReview, onBack: () -> Unit, onExport: () -> Unit,
                                        onRemove: () -> Unit, initialTab: Int = 0,
                                        batterySamples:List<BatterySample> = emptyList(),onRename:(()->Unit)?=null,
                                        repeatRide:RepeatRideAction?=null) {
@@ -254,7 +254,8 @@ internal class RepeatRideAction(val guidance:RideCourse,val stillHere:()->Boolea
     if (segmentView) reports.SaveableStateProvider("segments") {
         SegmentHistory(data, segments, header, availability, startSegment)
     } else reports.SaveableStateProvider("entireRide") {
-        HistoryReport(data, header, phases = segments?.phases.orEmpty(), batterySamples = batterySamples,
+        HistoryReport(data, header, onScores = rememberMatchedRideComparison(store, data),
+            phases = segments?.phases.orEmpty(), batterySamples = batterySamples,
             availability = availability,
             initialData = initialTab == 1, onWarmupChanged = { phaseEdits++ })
     }
@@ -288,6 +289,8 @@ internal class RepeatRideAction(val guidance:RideCourse,val stillHere:()->Boolea
     }
 }
 
+private enum class AnalysisMode { Fixed, Window, Climb }
+
 /** Both history tabs render this same map, draggable sheet and set of recorded metrics. */
 @Composable internal fun HistoryReport(
     data: TrainingReview,
@@ -306,9 +309,16 @@ internal class RepeatRideAction(val guidance:RideCourse,val stillHere:()->Boolea
     var editingRange by rememberSaveable { mutableStateOf(false) }
     var markingWarmup by rememberSaveable(ride.id) { mutableStateOf(false) }
     var showReplay by rememberSaveable(ride.id) { mutableStateOf(false) }
+    var replayStart by rememberSaveable(ride.id) { mutableStateOf<Long?>(null) }
+    fun replay(second: Long? = null) {
+        replayStart = second
+        showReplay = true
+    }
+    val highlights = if (attempts == null && data.route.isNotEmpty()) rememberRideHighlights(data) else null
     var focusFrom by rememberSaveable(ride.id) { mutableLongStateOf(0L) }
     var focusTo by rememberSaveable(ride.id) { mutableLongStateOf(data.endSec) }
     var focusName by rememberSaveable(ride.id) { mutableStateOf("") }
+    var focusMode by rememberSaveable(ride.id) { mutableStateOf(AnalysisMode.Fixed) }
     var focusLap by rememberSaveable(ride.id) { mutableStateOf<Int?>(null) }
     var wallFrom by rememberSaveable(ride.id) { mutableStateOf<Long?>(null) }
     var wallUntil by rememberSaveable(ride.id) { mutableStateOf<Long?>(null) }
@@ -358,14 +368,16 @@ internal class RepeatRideAction(val guidance:RideCourse,val stillHere:()->Boolea
     }
     if (editingRange && selectedCourse != null) {
         HistorySegmentEditor(rideDisplayTitle(ride), focusedSamples, data.pauses, Engine.get(context).course.segments,
-            prepared={selectedCourse.value}) { editingRange = false }
+            prepared={selectedCourse.value}, forSegment = focusMode == AnalysisMode.Climb) { editingRange = false }
         return
     }
-    fun focus(label: String, from: Long, to: Long, lapNumber: Int? = null, showPowerFirst: Boolean = false) {
+    fun focus(label: String, from: Long, to: Long, lapNumber: Int? = null, showPowerFirst: Boolean = false,
+              mode: AnalysisMode = AnalysisMode.Fixed) {
         focusFrom = from.coerceIn(0, data.endSec)
         focusTo = to.coerceIn(focusFrom, data.endSec)
         wallFrom=null; wallUntil=null
         focusName = label
+        focusMode = mode
         focusLap = lapNumber
         focusPower = showPowerFirst
     }
@@ -379,7 +391,11 @@ internal class RepeatRideAction(val guidance:RideCourse,val stillHere:()->Boolea
         AnalysisDetail(data,focusedSamples,analysis,focusFrom,focusTo,analysisCache,coreMetrics,
             environmentMetrics,hasWeather,focusPower,comparedMetrics,{comparedMetrics=it},
             onWarmupChanged=onWarmupChanged,canSave=canSaveRange,saveSegment={editingRange=true},
-            openRange={from,to->focus("时段分析",from,to)}) {focusName=""}
+            mode = focusMode, replayAt={replay(it)},
+            openRange={from,to->
+                if (focusMode == AnalysisMode.Climb) focus("坡段分析",from,to,mode=AnalysisMode.Climb)
+                else focus("时段分析",from,to,mode=AnalysisMode.Window)
+            }) {focusName=""}
     }
     else Column(Modifier.fillMaxSize()) {
         header()
@@ -392,7 +408,7 @@ internal class RepeatRideAction(val guidance:RideCourse,val stillHere:()->Boolea
                     active=mapActive,interactive=true,bottomObscuredFraction=obscured)
                 Surface(Modifier.align(Alignment.TopStart).padding(16.dp),shape=RoadShape.control,
                     color=rc.surface.copy(alpha=.96f),shadowElevation=1.dp) {
-                    TextButton(onClick={showReplay=true},modifier=Modifier.heightIn(min=48.dp),
+                    TextButton(onClick={replay()},modifier=Modifier.heightIn(min=48.dp),
                         shape=RoadShape.control,contentPadding=PaddingValues(horizontal=14.dp)) {
                         RoadSymbol(RoadIcon.Play,rc.ink,Modifier.size(18.dp))
                         Spacer(Modifier.width(7.dp))
@@ -402,7 +418,11 @@ internal class RepeatRideAction(val guidance:RideCourse,val stillHere:()->Boolea
             }
         }) {
             item(key = "overview",contentType="overview") {
-                HistoryOverview(data, analysisCache, attempt = attempts?.selected, onScores = onScores)
+                HistoryOverview(data, analysisCache, attempt = attempts?.selected, onScores = onScores) {
+                    if (highlights != null) RideHighlightRows(highlights,
+                        showClimb={focus("坡段分析",it.fromSec,it.toSec,mode=AnalysisMode.Climb)},
+                        showGap={replay(it.fromSec)})
+                }
                 RidePhases(ride,phases) {phase ->
                     focus(phase.kind.title,(phase.start-ride.startMs)/1000,(phase.end-ride.startMs)/1000)
                     wallFrom=phase.start
@@ -427,7 +447,7 @@ internal class RepeatRideAction(val guidance:RideCourse,val stillHere:()->Boolea
                 if(lapsExpanded) lapRows()
             }
             if(rangeHint!=null) item(key="selectRange",contentType="tool") {
-                SettingLink("选时段",rangeHint,{focus("时段分析",0,data.endSec)},RoadIcon.History)
+                SettingLink("选时段",rangeHint,{focus("时段分析",0,data.endSec,mode=AnalysisMode.Window)},RoadIcon.History)
             } else if(onWarmupChanged!=null && data.endSec>1) item(key="markWarmup",contentType="tool") {
                 SettingLink(if(warmupEnd==null)"标记热身" else "调整热身终点",
                     warmupEnd?.let { "当前终点 "+clockText((it-ride.startMs)/1000) } ?: "按骑行总用时选择热身终点",
@@ -480,7 +500,8 @@ internal class RepeatRideAction(val guidance:RideCourse,val stillHere:()->Boolea
     }
     }
     }
-    if (showReplay && data.route.isNotEmpty()) RideReplay(data,initialPanelAnchor=.25f,initialPlaying=true) { showReplay = false }
+    if (showReplay && data.route.isNotEmpty()) RideReplay(data,initialSecond=replayStart,initialPanelAnchor=.25f,
+        initialPlaying=replayStart==null) { showReplay = false }
     }
 }
 
@@ -551,12 +572,13 @@ internal fun hasAnalysisReadings(samples:List<Sample>,metrics:List<TrainingMetri
 @Composable private fun AnalysisDetail(data:TrainingReview,samples:List<Sample>,title:String,start:Long,end:Long,
     cache:ReportTraceCache,metrics:List<TrainingMetric>,environmentMetrics:List<TrainingMetric>,hasWeather:Boolean,
     showPowerFirst:Boolean,selection:List<String>,selectMetrics:(List<String>)->Unit,onWarmupChanged:(()->Unit)?,
-    canSave:Boolean,saveSegment:()->Unit,openRange:(Long,Long)->Unit,back:()->Unit) {
+    canSave:Boolean,saveSegment:()->Unit,mode:AnalysisMode,replayAt:(Long)->Unit,
+    openRange:(Long,Long)->Unit,back:()->Unit) {
     val hasReadings = remember(data,samples) {
         if(samples===data.samples) data.metrics.isNotEmpty() || hasWeather
         else hasAnalysisReadings(samples,data.metrics,hasWeather)
     }
-    val canMarkWarmup = onWarmupChanged != null && end in 1 until data.endSec
+    val canMarkWarmup = mode != AnalysisMode.Climb && onWarmupChanged != null && end in 1 until data.endSec
     var warmupConfirm by remember {mutableStateOf(false)}
     if(warmupConfirm && canMarkWarmup) HistoryWarmupDialog(data,end,adjustable=false,
         dismiss={warmupConfirm=false},saved={warmupConfirm=false;onWarmupChanged?.invoke();back()})
@@ -580,13 +602,16 @@ internal fun hasAnalysisReadings(samples:List<Sample>,metrics:List<TrainingMetri
             }
         }
         LazyColumn(state=rememberLazyListState(),contentPadding=PaddingValues(18.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
-            if(title=="时段分析" && data.endSec>0)item(key="rangeControl"){
+            if (mode == AnalysisMode.Climb) item(key="climbSummary") {
+                RecordedClimbSummary(samples, cache, start, end, replayAt)
+            }
+            if(mode != AnalysisMode.Fixed && data.endSec>0)item(key="rangeControl"){
                 HistoryRangeSelection(data.ride.id,0,data.endSec,start,end,recordedSeconds=data.recordedSeconds,samples=data.samples,
                     originLabel=if(onWarmupChanged==null)"当趟用时" else "骑行总用时",open=openRange)
             }
             if (canSave || canMarkWarmup) item(key="rangeActions") {
                 Row {
-                    if(canSave) TextButton(onClick=saveSegment) {Text("截取路线")}
+                    if(canSave) TextButton(onClick=saveSegment) {Text(if(mode==AnalysisMode.Climb)"存为赛段" else "截取路线")}
                     if(canMarkWarmup) TextButton(onClick={warmupConfirm=true}) {Text("设为热身终点")}
                 }
             }
@@ -599,7 +624,7 @@ internal fun hasAnalysisReadings(samples:List<Sample>,metrics:List<TrainingMetri
                     }
                     else Panel {
                         Section(if(canSave)"这段时间仅记录了轨迹" else "这段时间没有可分析的数据")
-                        if(data.endSec>0 && title!="时段分析" && (canSave || data.metrics.isNotEmpty() || hasWeather))
+                        if(data.endSec>0 && mode==AnalysisMode.Fixed && (canSave || data.metrics.isNotEmpty() || hasWeather))
                             OutlinedButton(onClick={choosingRange=true},shape=RoadShape.control,
                             modifier=Modifier.heightIn(min=48.dp)) {Text("重新选择时段")}
                     }
@@ -631,7 +656,7 @@ internal fun hasAnalysisReadings(samples:List<Sample>,metrics:List<TrainingMetri
     Column(modifier) {
         Caption(title,12,rc.muted)
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            ReportNumber(value,22,rc.ink)
+            ReportNumber(value,22)
             if (value != "—" && unit.isNotEmpty()) Caption(unit,10,rc.muted,Modifier.padding(bottom=2.dp))
         }
     }

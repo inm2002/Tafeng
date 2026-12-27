@@ -2,12 +2,14 @@ package cn.roadmeter
 
 import android.content.Context
 import org.mapsforge.core.model.BoundingBox
+import org.mapsforge.map.datastore.PointOfInterest
 import java.io.File
 import java.util.concurrent.CancellationException
 import kotlin.math.*
 
 internal data class SupplySearch(
-    val stops: List<SupplyStop>, val hasData: Boolean, val dateMs: Long?, val failed: Boolean = false
+    val stops: List<SupplyStop>, val hasData: Boolean, val dateMs: Long?, val failed: Boolean = false,
+    val mapOnly: Boolean = false
 )
 
 internal enum class SupplyKind(val label:String) {
@@ -15,31 +17,35 @@ internal enum class SupplyKind(val label:String) {
 }
 
 internal data class SupplyStop(
-    val name: String, val category: SupplyKind, val point: RoutePoint, val aheadM: Double, val offsetM: Double
+    val name: String, val category: SupplyKind, val point: RoutePoint, val aheadM: Double, val offsetM: Double,
+    val segment: Int
 ) {
     val kind get() = category.label
 }
 
 internal const val SUPPLY_WINDOW_M = 10_000.0
-private const val radiusM = 250.0
+internal const val SUPPLY_RADIUS_M = 250.0
 private const val spacingM = 500.0
 
+internal fun supplyOffsetLabel(offsetM: Double) =
+    if (offsetM < 10) "路线旁" else "距路线约 ${offsetM.roundToInt()} 米"
+
 /** A POI is only evidence of a mapped location. Neither hours nor availability can be inferred. */
-private fun supplyLabel(data: String): Pair<String, SupplyKind>? {
-    if ("shop=" !in data && "amenity=" !in data && "water_tap" !in data) return null
+private inline fun supplyLabel(read: ((String, String) -> Unit) -> String?): Pair<String, SupplyKind>? {
     var shop: String? = null
     var amenity: String? = null
     var tap = false
     var potable = false
     var customers = false
-    val name = readPoiTags(data) { key, value ->
+    var restricted = false
+    val name = read { key, value ->
         when (key) {
             "access" -> when (value) {
-                "private", "no" -> return null
+                "private", "no" -> restricted = true
                 "customers" -> customers = true
             }
             "drinking_water" -> when (value) {
-                "no" -> return null
+                "no" -> restricted = true
                 "yes" -> potable = true
             }
             "shop" -> shop = value
@@ -47,6 +53,7 @@ private fun supplyLabel(data: String): Pair<String, SupplyKind>? {
             "man_made" -> tap = value == "water_tap"
         }
     }
+    if (restricted) return null
     val kind = when {
         shop == "convenience" -> SupplyKind.SHOP
         shop == "supermarket" -> SupplyKind.SUPERMARKET
@@ -61,7 +68,7 @@ private fun supplyLabel(data: String): Pair<String, SupplyKind>? {
 
 /** Use a circle enclosing each half-step plus the corridor, splitting at the antimeridian. */
 private fun searchBounds(at: RoutePoint): List<BoundingBox> {
-    val arc = (radiusM + spacingM / 2 + 1) / 6_371_000
+    val arc = (SUPPLY_RADIUS_M + spacingM / 2 + 1) / 6_371_000
     val south = max(-90.0, at.lat - Math.toDegrees(arc))
     val north = min(90.0, at.lat + Math.toDegrees(arc))
     if (south == -90.0 || north == 90.0) return listOf(BoundingBox(south, -180.0, north, 180.0))
@@ -92,13 +99,37 @@ internal class SupplyCorridor(course: BikeCourse, fromM: Double, private val che
     private var inspected = 0
     private var projections = 0
 
-    fun accept(point: RoutePoint, data: String) {
+    private fun inspect() {
         if (inspected % 64 == 0) checkActive()
         require(++inspected <= 16_384)
-        val (name, kind) = supplyLabel(data) ?: return
+    }
+
+    fun accept(point: RoutePoint, data: String) {
+        inspect()
+        if ("shop=" !in data && "amenity=" !in data && "water_tap" !in data) return
+        val label = supplyLabel { readPoiTags(data, it) } ?: return
+        add(point, label)
+    }
+
+    /** MapFile already chose the localised name. Keep tags structured even if a name contains line breaks. */
+    fun accept(poi: PointOfInterest) {
+        if (poi.tags.none { it.key == "shop" || it.key == "amenity" || it.key == "man_made" }) return
+        inspect()
+        val label = supplyLabel { consume ->
+            var name: String? = null
+            for (tag in poi.tags) {
+                if (tag.key == "name") name = tag.value else consume(tag.key, tag.value)
+            }
+            name
+        } ?: return
+        add(RoutePoint(poi.position.latitude, poi.position.longitude), label)
+    }
+
+    private fun add(point: RoutePoint, label: Pair<String, SupplyKind>) {
+        val (name, kind) = label
         require(++projections <= 512)
-        val hit = path.project(point, radiusM) ?: return
-        candidates.add(SupplyStop(name, kind, point, hit.aheadM, hit.offsetM))
+        val hit = path.project(point, SUPPLY_RADIUS_M) ?: return
+        candidates.add(SupplyStop(name, kind, point, hit.aheadM, hit.offsetM, hit.segment))
     }
 
     fun scan(reader: MapsforgePoi.Reader, areas: List<BoundingBox>) {
@@ -135,35 +166,42 @@ internal fun findRideSupplies(context: Context, course: BikeCourse, fromM: Doubl
     var loaded = 0
     var oldest: Long? = null
     var failed = false
+    var hasIndex = false
     return try {
         checkActive()
         require(fromM.isFinite() && fromM >= 0)
         val search = SupplyCorridor(course, fromM, checkActive)
+        val fallback = MapSupplyReader(checkActive)
         for ((pack, tiles) in OfflineMaps.installedRoadMaps(context)) {
             checkActive()
             val file = File(tiles.parentFile, MapsforgePoi.FILE_NAME)
-            if (!file.isFile) continue
             val areas = search.windows.filter(pack::overlaps)
             if (areas.isEmpty()) continue
             if (++attempted > 8) { failed = true; break }
-            val reader = MapsforgePoi.open(file)
-            if (reader == null) { failed = true; continue }
             try {
-                reader.use {
-                    val date = it.dataDateMs()
-                    oldest = if (loaded == 0) date else oldest?.let { prior -> date?.coerceAtMost(prior) }
-                    loaded++
-                    search.scan(it, areas)
+                val date = if (file.isFile) {
+                    val reader = MapsforgePoi.open(file)
+                    if (reader == null) { failed = true; continue }
+                    reader.use {
+                        hasIndex = true
+                        search.scan(it, areas)
+                        it.dataDateMs()
+                    }
+                } else {
+                    fallback.scan(tiles, areas, search)
                 }
+                oldest = if (loaded == 0) date else oldest?.let { prior -> date?.coerceAtMost(prior) }
+                loaded++
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: RuntimeException) {
+            } catch (_: Exception) {
                 // A broken regional index must not hide results already read in another province.
                 failed = true
             }
         }
         checkActive()
-        SupplySearch(search.stops(), loaded > 0, oldest, failed)
+        val stops = search.stops()
+        SupplySearch(stops, loaded > 0 || stops.isNotEmpty(), oldest, failed, mapOnly = !hasIndex)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: RuntimeException) {

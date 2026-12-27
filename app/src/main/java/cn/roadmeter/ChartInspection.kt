@@ -22,24 +22,30 @@ import androidx.compose.ui.window.PopupProperties
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Show the first reading on down. Only take horizontal drags on plots that own them. */
+/** Transient readouts start on down. Sticky selections wait for a tap or horizontal drag
+ * so scrolling a report or dismissing its sheet never moves the distance cursor. */
 internal fun Modifier.chartInspection(
     key: Any?,
     consumeHorizontalDrag: Boolean = true,
+    retainSelection: Boolean = false,
     onFraction: (Float?) -> Unit
 ): Modifier = composed {
     val report by rememberUpdatedState(onFraction)
-    pointerInput(key, consumeHorizontalDrag) {
+    pointerInput(key, consumeHorizontalDrag, retainSelection) {
         awaitEachGesture {
             val down = awaitFirstDown(pass = PointerEventPass.Initial)
             if (currentEvent.changes.size != 1) return@awaitEachGesture
             fun fraction(x: Float) = (x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
             var horizontalDrag = false
             try {
-                report(fraction(down.position.x))
+                if (!retainSelection) report(fraction(down.position.x))
                 while (true) {
                     val finger = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
-                    if (finger.id != down.id || !finger.pressed || finger.isConsumed) break
+                    if (finger.id != down.id || finger.isConsumed) break
+                    if (!finger.pressed) {
+                        if (retainSelection) report(fraction(finger.position.x))
+                        break
+                    }
                     if (!horizontalDrag) {
                         val delta = finger.position - down.position
                         if (delta.getDistance() > viewConfiguration.touchSlop) {
@@ -48,10 +54,10 @@ internal fun Modifier.chartInspection(
                         }
                     }
                     if (horizontalDrag && consumeHorizontalDrag) finger.consume()
-                    report(fraction(finger.position.x))
+                    if (!retainSelection || horizontalDrag) report(fraction(finger.position.x))
                 }
             } finally {
-                report(null)
+                if (!retainSelection) report(null)
             }
         }
     }

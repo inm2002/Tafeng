@@ -198,7 +198,7 @@ internal fun comparisonReadout(metrics:List<TrainingMetric>,sample:Sample?):List
         val transform=android.graphics.Matrix()
         val matrixValues=floatArrayOf(1f,0f,0f,0f,1f,0f,0f,0f,1f)
         val scratch=Path()
-        stats?.built(traces.values.sumOf {it.points.size}+(if(details!=null)detailedTraces?.values?.sumOf {it.points.size} ?: 0 else 0),System.nanoTime()-began)
+        stats?.built(traces.values.sumOf {it.points.size}+(if(details!=null)detailedTraces.values.sumOf {it.points.size} else 0),System.nanoTime()-began)
         onDrawBehind {
             val drawBegan=if(stats!=null)System.nanoTime() else 0L
             val view=renderViewport.value

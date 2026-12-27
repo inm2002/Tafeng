@@ -31,7 +31,7 @@ import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
-@Composable internal fun ReportNumber(value: String, size: Int, color: Color = rc.ink, modifier: Modifier = Modifier) {
+@Composable internal fun ReportNumber(value: String, size: Int, modifier: Modifier = Modifier, color: Color = rc.ink) {
     Text(value, modifier, color = color, fontSize = size.sp, fontWeight = FontWeight.SemiBold,
         fontFamily = FontFamily.SansSerif, style = TextStyle(fontFeatureSettings = "tnum"),
         maxLines = 1, softWrap = false, letterSpacing = (-.5).sp)

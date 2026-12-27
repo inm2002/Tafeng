@@ -41,6 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -158,7 +159,8 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
                         play = {
                             if (second >= duration) position = (data.samples.firstOrNull()?.elapsedSec ?: 0L).toDouble()
                             playing = !playing
-                        }, setRate = { rate = it }, modifier = modifier,paneChoices=paneChoices)
+                        }, setRate = { rate = it }, modifier = modifier, paneChoices = paneChoices,
+                        compactMap = paneChoices != null && panelAnchor == .25f)
                 }
                 Row(Modifier.fillMaxWidth().heightIn(min=52.dp).padding(horizontal=8.dp),
                     verticalAlignment=Alignment.CenterVertically) {
@@ -235,7 +237,7 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
                                       selectLayer: (ReplayLayer) -> Unit, sample: Sample?, second: Long, duration: Long,
                                       playing: Boolean, rate: Int,
                                       seek: (Long) -> Unit, play: () -> Unit, setRate: (Int) -> Unit, modifier: Modifier,
-                                      paneChoices:(@Composable ()->Unit)?=null) {
+                                      paneChoices:(@Composable ()->Unit)?, compactMap: Boolean) {
     val color = layer.metric?.let {trainingChartColor(it,rc.dark)} ?: rc.green
     val chartMetric = layer.metric ?: if (TrainingMetric.ALTITUDE in data.metrics) TrainingMetric.ALTITUDE else TrainingMetric.SPEED
     val trace by produceState<TrainingTrace?>(null, data, chartMetric) {
@@ -270,9 +272,15 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
                     }
                 }
             }
-            Spacer(Modifier.weight(1f))
-            Text(if(second>=duration)"播放完成" else if (pauseText!=null) pauseText else if (sample == null) "记录间断" else decimal(sample.distanceM / 1000, 2) + " km",
-                fontSize = 12.sp, color = rc.muted)
+            val status = when {
+                second >= duration -> "播放完成"
+                pauseText != null -> pauseText
+                sample == null -> "记录间断"
+                else -> decimal(sample.distanceM / 1000, 2) + " km"
+            }
+            // The timeline is below the fold in map mode. Keep a seek target visible.
+            Text(if (compactMap) clockText(second) + "  ·  " + status else status,
+                Modifier.weight(1f), textAlign = TextAlign.End, fontSize = 12.sp, color = rc.muted)
 
         }
         val metric=layer.metric
@@ -466,8 +474,8 @@ private tailrec fun Context.replayActivity():Activity?=when(this) {
     }
 }
 
-@Composable private fun ReplayGlyph(kind: String, color: Color, modifier: Modifier = Modifier.size(24.dp)) {
-    Canvas(modifier) {
+@Composable private fun ReplayGlyph(kind: String, color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(24.dp)) {
         val u = size.minDimension / 24f
         fun point(x: Float, y: Float) = Offset(x * u, y * u)
         fun line(x: Float, y: Float, toX: Float, toY: Float) =

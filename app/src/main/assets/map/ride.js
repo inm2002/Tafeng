@@ -378,7 +378,10 @@
         refreshLayerPicker();
     };
     window.refreshMapCatalog=function(){
-        if(!packsReady)return;
+        // The native catalog can change while the first packs.json is still in
+        // flight. Replace the outdated request but keep its startup callback.
+        // loadPacks ignores older responses via packRequest.
+        if(!packsReady){loadPacks(startWithPacks);return;}
         loadPacks(function(changed){
             if(!changed)return;
             landmarks.invalidate();
@@ -743,10 +746,10 @@
         else if(directLive && pendingRideCenter && follow)centerRider(rideZoom);
     });
     window.addEventListener("resize",function(){ if(camera)camera.resize();map.invalidateSize({animate:false,pan:false});updateViewport();initialFit();drawLayerIcon(); });
-    function marker(point,end) {
-        return L.marker(point,{interactive:false,keyboard:false,title:end?"终点":"起点",
+    function marker(point,end,stop) {
+        return L.marker(point,{interactive:false,keyboard:false,title:stop?"下一站":end?"终点":"起点",
             icon:L.divIcon({className:"route-pin "+(end?"finish":"start"),iconSize:[24,24],
-                iconAnchor:[12,12],html:"<span>"+(trim?(end?"终":"起"):"")+"</span>"})}).addTo(map);
+                iconAnchor:[12,12],html:"<span>"+(stop?"站":trim?(end?"终":"起"):"")+"</span>"})}).addTo(map);
     }
     function newLine(points) {
         var dark = query.get("theme") === "dark";
@@ -850,6 +853,7 @@
     // During a drag only two indices cross the WebView boundary. The full track stays in this map.
     var trimRuns=[], trimCount=0, trimLine, trimHalo, trimRange, trimFrame, trimBounds, trimFitRequested=false;
     var trimFocus=null, trimFocusRequest=0, trimHint="", trimHintTimer;
+    var trimStopPicker=false, trimStopIndex=null, trimLinks=[];
     function trimPoint(path,index) {
         var i=Math.floor(index), a=path[i], b=path[Math.min(i+1,path.length-1)], f=index-i;
         return [a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f];
@@ -909,9 +913,27 @@
             },330);
         });
     }
+    function trimAt(index) {
+        var run=Number.isFinite(index) && trimRuns.find(function(r){return index>=r.offset && index<=r.offset+r.path.length-1;});
+        return run ? trimPoint(run.path,index-run.offset) : null;
+    }
+    function paintStop() {
+        var stop=trimAt(trimStopIndex);
+        if(stop){
+            if(!startPin)startPin=marker(stop,true,true);
+            else startPin.setLatLng(stop);
+            if(trimFocus!==null){
+                takeCamera();
+                centerVisible(stop,Math.max(17,map.getZoom()));
+            }
+        } else if(startPin){map.removeLayer(startPin);startPin=null;}
+        trimFocus=null;
+    }
     function paintTrim() {
         trimFrame=null;
         if(!trimCount || !trimRange || !hostActive)return;
+        // A waypoint edits a single marker. Never repaint the whole GPX on a mileage keystroke.
+        if(trimStopPicker && trimBounds && trimBounds.isValid()){paintStop();return;}
         var max=trimCount-1, lo=Math.min(max,Math.max(0,trimRange[0])), hi=Math.min(max,Math.max(lo,trimRange[1]));
         var selected=[], a, b;
         trimBounds=L.latLngBounds([]);
@@ -926,19 +948,30 @@
         });
         if(!a)return;
         trimHalo.setLatLngs(selected);trimLine.setLatLngs(selected);
+        if(trimStopPicker){paintStop();return;}
         if(!startPin){startPin=marker(a,false);endPin=marker(b,true);}
         startPin.setLatLng(a);endPin.setLatLng(b);
         if(trimFocus!==null) {
-            var run=trimRuns.find(function(r){return trimFocus>=r.offset && trimFocus<=r.offset+r.path.length-1;});
-            if(run) {
+            var target=trimAt(trimFocus);
+            if(target) {
                 takeCamera();
-                centerVisible(trimPoint(run.path,trimFocus-run.offset),Math.max(17,map.getZoom()));
+                centerVisible(target,Math.max(17,map.getZoom()));
             }
             trimFocus=null;
         } else if(trimFitRequested && fit()) trimFitRequested=false;
     }
-    window.setTrimRange=function(from,to,fitSelection,focus,request) {
+    window.setTrimRange=function(from,to,fitSelection,focus,request,stopPicker) {
         cancelTap();
+        if(trimStopPicker!==!!stopPicker){
+            if(startPin){map.removeLayer(startPin);startPin=null;}
+            if(endPin){map.removeLayer(endPin);endPin=null;}
+            trimStopPicker=!!stopPicker;
+            // Trimming opens a verified group of pause joins. A stop can be set on a whole
+            // multi-part GPX, whose separate lines need not be connected at all.
+            trimLinks.forEach(function(link){if(trimStopPicker)link.remove();else link.addTo(map);});
+            trimBounds=null;trimFocus=null;trimFocusRequest=0;
+        }
+        trimStopIndex=focus;
         if(Number.isFinite(focus) && request && request!==trimFocusRequest) {
             trimFocusRequest=request;trimFocus=focus;
         }
@@ -1018,7 +1051,9 @@
             if(trim) {
                 if(trimRuns.length) {
                     var previous=trimRuns[trimRuns.length-1].path;
-                    L.polyline([previous[previous.length-1],run[0]],{color:"#788681",weight:3,dashArray:"3 6",interactive:false}).addTo(map);
+                    var link=L.polyline([previous[previous.length-1],run[0]],{color:"#788681",weight:3,dashArray:"3 6",interactive:false});
+                    trimLinks.push(link);
+                    if(!trimStopPicker)link.addTo(map);
                 }
                 trimRuns.push({path:run,offset:trimCount});trimCount+=run.length;
                 L.polyline(run,{color:query.get("theme")==="dark"?"#a2aba7":"#77837f",opacity:.68,weight:3,interactive:false}).addTo(map);
@@ -1207,7 +1242,7 @@
     }
     loadTerrain();
     loadTerrainCoverage();
-    loadPacks(function() {
+    function startWithPacks() {
         applyPreference();packsReady=true;
         if(mode==="area") {
             var p=packs.find(function(item){return item.id===query.get("pack");});
@@ -1238,5 +1273,6 @@
             else liveLayerFallback=setTimeout(startLiveLayer,750);
         } else if(terrainLibrary || mode==="terrain-select")setLayer(false);
         else loadRoute();
-    });
+    }
+    loadPacks(startWithPacks);
 })();

@@ -21,14 +21,14 @@ class RouteScoresTest {
         assertNull(CourseStandings(listOf(latest,fake,short)).reference)
     }
 
-    @Test fun standingsUseElapsedNotActiveTimeAndPreserveSubsecondDirection() {
+    @Test fun standingsUseElapsedTimeAndAvoidOverstatingSubsecondGaps() {
         val old = pass(100_000)
         val slow = pass(200_000,53)
         val stop = slow.copy(result=slow.result.copy(ridingMs=35_000))
         val standings = CourseStandings(listOf(stop,old))
         assertEquals(old,standings.best)
         assertEquals(old,standings.reference)
-        assertEquals("快了 不到 1 秒",passDifference(10_000,10_260))
+        assertEquals("相差不到 1 秒",passDifference(10_000,10_260))
         assertEquals("用时相同",passDifference(100,100))
         assertEquals("慢了 01:06",passDifference(166_300,100_000))
         assertEquals("02:23",scoreTime(142_857))

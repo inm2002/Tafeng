@@ -29,29 +29,16 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.io.IOException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlin.math.*
 
-/** A cache read only. Opening a course or the climb page never starts a transfer. */
+/** Local sources only. Opening a course or the climb page never starts a transfer. */
 @Composable internal fun cachedProfile(course: BikeCourse?, inspection: TerrainInspection? = null): TerrainProfile? {
     if (course == null) return null
-    val checkedPlan = inspection?.plan
-    if (inspection != null && (checkedPlan?.cachedBytes ?: 0L) == 0L) return null
     val context = LocalContext.current.applicationContext
     val revision by TerrainElevationStore.revision.collectAsState()
-    return key(course, revision, checkedPlan) {
+    return key(course.profileKey, revision, inspection?.plan) {
         val profile by produceState<TerrainProfile?>(null) {
-            val store = TerrainElevationStore(context)
-            if (checkedPlan != null || withContext(Dispatchers.IO) { store.hasCachedTiles() }) {
-                try {
-                    val plan = checkedPlan ?: store.inspect(course)
-                    if (plan.cachedBytes > 0) value = store.profile(plan).takeIf { it.totalAscentM != null }
-                } catch (_: IOException) {
-                    value = null
-                }
-            }
+            value = TerrainElevationStore(context).localProfile(course, inspection?.plan, inspectIfNeeded = inspection == null)
         }
         profile
     }
@@ -68,7 +55,8 @@ import kotlin.math.*
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Label(if (profile.coverage >= .99999) "预计爬升" else "已覆盖路段爬升 · $coverage%")
+                    val label = if (profile.coverage >= .99999) "预计爬升" else "已覆盖路段爬升 · $coverage%"
+                    Label(if (profile.fromGpx) "GPX · $label" else label)
                     Text("$gain m", color = rc.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 }
                 if (profile.climbs.isNotEmpty()) TextButton(onClick = { expanded = !expanded }) {
@@ -144,8 +132,8 @@ internal fun plannedClimb(profile: TerrainProfile, progress: CourseProgress): Pl
         "预计还需爬升 " + gain.roundToInt() + " m")
 }
 
-@Composable internal fun rememberPlannedClimb(course: BikeCourse?, progress: CourseProgress): PlannedClimb? {
-    val profile = cachedProfile(course) ?: return null
+@Composable internal fun rememberPlannedClimb(profile: TerrainProfile?, progress: CourseProgress): PlannedClimb? {
+    if (profile == null) return null
     return remember(profile, progress.remainingM, progress.state) { plannedClimb(profile, progress) }
 }
 

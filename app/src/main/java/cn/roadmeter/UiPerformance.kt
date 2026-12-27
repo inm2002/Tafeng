@@ -35,7 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 }
 
 /** Inline deliberately: a separately skippable tracing child would undercount its parent's commits. */
-@Composable internal inline fun ObserveUiComposition(section:String) {
+@Composable internal fun ObserveUiComposition(section:String) {
     val monitor=rememberCompositionMonitor() ?: return
     val began=monitor.beginComposition()
     SideEffect {monitor.endComposition(section,began)}

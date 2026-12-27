@@ -391,7 +391,13 @@ internal fun courseStatusText(progress:CourseProgress) = when(progress.state) {
             if(chosenPass!=null)CoursePassReport(store,chosenPass,closePass,route=!segmentPage)
             else {BackHandler(onBack=closePass);Column {SettingsHeader("历次成绩",closePass);Page {Label(if(history.error)"无法读取成绩。" else if(history.rows==null)"正在读取成绩…" else "找不到这一趟记录。")}}}
         } else {
-            if(supplies)details?.let { SupplySheet(it,0.0,onMaps={supplies=false;mapsPage=true}){supplies=false} }
+            if(supplies && entry!=null)details?.let { course ->
+                val location=if(selectedHere && riding)
+                    supplyPosition(course.distanceM,progress,Engine.get(context).live.navigationFixReady){null} else null
+                val from=rememberSaveable { location?.meters ?: 0.0 }
+                SupplySheet(course,from,location,onMaps={supplies=false;mapsPage=true},guidance=guidance,
+                    previewKey=entry.id,previewDuringRide=riding){supplies=false}
+            }
             val route=details.takeUnless {segmentPage}
             val terrain=rememberTerrainInspection(route,detailId)
             val profile=cachedProfile(route,terrain)
@@ -651,7 +657,8 @@ private fun RidingNotice.compactText():String = when {
     val maneuver=progress.maneuver
     val meters=progress.nextCueM?.let { if(it>30) (it/10).roundToInt()*10 else it.roundToInt() }
     val text=when {
-        rideState!="recording" -> "导航已暂停"
+        rideState=="autoPaused" -> "自动暂停"
+        rideState!="recording" -> "骑行已暂停"
         progress.state==CourseState.WAITING -> "等待可靠定位"
         meters!=null && cueName!=null -> if(maneuver!=null) "$meters 米" else "$meters 米 · $cueName"
         else -> courseStatusText(progress)

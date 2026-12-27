@@ -12,7 +12,7 @@ import android.hardware.SensorManager
 import android.location.LocationManager
 import android.os.BatteryManager
 import android.os.Build
-import android.provider.Settings
+import androidx.core.location.LocationManagerCompat
 
 internal enum class CapabilityState { READY, UNSUPPORTED, UNAVAILABLE, MISSING_PERMISSION, DISABLED }
 
@@ -59,6 +59,10 @@ internal fun capabilityBatteryLevel(level: Int, scale: Int): Int? =
 internal fun capabilityBatteryTemperature(tenths: Int): Double? =
     tenths.takeUnless { it == Int.MIN_VALUE }?.div(10.0)?.takeIf { it in -20.0..80.0 }
 
+/** Android 8–11 still require the location switch to discover BLE devices. */
+internal fun LocationManager?.legacyBleLocationEnabled(): Boolean? =
+    this?.let { runCatching { LocationManagerCompat.isLocationEnabled(it) }.getOrNull() }
+
 /** One system snapshot. Does not register listeners, acquire location, scan BLE, or contact a server. */
 @SuppressLint("MissingPermission")
 internal fun readDeviceCapabilities(context: Context): DeviceCapabilities {
@@ -75,10 +79,7 @@ internal fun readDeviceCapabilities(context: Context): DeviceCapabilities {
     val adapterAvailable = if (adapter.isSuccess) adapter.getOrNull() != null else null
     val bluetoothEnabled = if (!modern || granted(permission.BLUETOOTH_CONNECT))
         runCatching { adapter.getOrNull()?.isEnabled }.getOrNull() else null
-    val legacyLocationEnabled = if (modern) null else runCatching {
-        if (Build.VERSION.SDK_INT >= 28) locations?.isLocationEnabled
-        else Settings.Secure.getInt(app.contentResolver, Settings.Secure.LOCATION_MODE, 0) != Settings.Secure.LOCATION_MODE_OFF
-    }.getOrNull()
+    val legacyLocationEnabled = if (modern) null else locations.legacyBleLocationEnabled()
     val sensors = app.getSystemService(SensorManager::class.java)
     fun sensorAvailable(type: Int): Boolean? = runCatching { sensors?.let { it.getDefaultSensor(type) != null } }.getOrNull()
     // Query the sticky system report once; a null receiver never subscribes to broadcasts.

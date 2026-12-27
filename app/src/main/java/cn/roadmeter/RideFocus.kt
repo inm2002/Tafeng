@@ -1,5 +1,6 @@
 package cn.roadmeter
 
+import android.app.Application
 import android.app.AutomaticZenRule
 import android.app.NotificationManager
 import android.app.KeyguardManager
@@ -22,18 +23,18 @@ internal data class FocusSnapshot(
 )
 
 /** Own automatic rule, scoped to a visible meter. While active its effects are still device-wide. */
-internal class RideFocus private constructor(context: Context) {
+internal class RideFocus private constructor(private val app: Application) {
     companion object {
         @Volatile private var instance: RideFocus? = null
         fun get(context: Context): RideFocus = instance ?: synchronized(this) {
-            instance ?: RideFocus(context.applicationContext).also { instance = it }
+            instance ?: RideFocus(context.applicationContext as Application).also { instance = it }
         }
     }
 
-    private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    private val owner = ComponentName(app, RideFocusConditionService::class.java)
+    private val legacyOwner = ComponentName(app, RideFocusConditionService::class.java)
+    private val settingsActivity = ComponentName(app, MainActivity::class.java)
     internal val conditionId: Uri = Uri.Builder().scheme(Condition.SCHEME)
         .authority(app.packageName).appendPath("ride-focus").build()
     private val session = RideFocusSession()
@@ -186,8 +187,8 @@ internal class RideFocus private constructor(context: Context) {
                 if(!manager.updateAutomaticZenRule(id,rule))throw IllegalStateException("Rule unavailable")
                 success=true;return@attempt
             }
-            val rule = AutomaticZenRule("踏风 · 骑行免打扰", owner, conditionId,
-                NotificationManager.INTERRUPTION_FILTER_PRIORITY, false).apply { zenPolicy = buildPolicy() }
+            val rule = AutomaticZenRule("踏风 · 骑行免打扰", null, settingsActivity, conditionId,
+                buildPolicy(), NotificationManager.INTERRUPTION_FILTER_PRIORITY, false)
             val id = manager.addAutomaticZenRule(rule)
             if (id.isNullOrBlank()) throw IllegalStateException("System returned no rule ID")
             rememberRule(id)
@@ -251,7 +252,9 @@ internal class RideFocus private constructor(context: Context) {
         }
     }
 
-    private fun isOurRule(rule: AutomaticZenRule): Boolean = rule.owner == owner && rule.conditionId == conditionId
+    private fun isOurRule(rule: AutomaticZenRule): Boolean =
+        rule.conditionId == conditionId && (rule.owner == legacyOwner ||
+            (Build.VERSION.SDK_INT >= 29 && rule.owner == null && rule.configurationActivity == settingsActivity))
     private fun rememberRule(id: String?) {
         ruleId = id
         prefs.edit().apply { if (id == null) remove("rideFocusRuleId") else putString("rideFocusRuleId", id) }.apply()
@@ -296,10 +299,14 @@ internal class RideFocus private constructor(context: Context) {
     @RequiresApi(29)
     private fun deactivateRule(id: String, rule: AutomaticZenRule) {
         // First clear the condition so the following activation is a new automatic cycle.
-        manager.setAutomaticZenRuleState(id, condition(false))
-        if (rule.isEnabled) {
-            rule.isEnabled = false
-            if (!manager.updateAutomaticZenRule(id, rule)) throw IllegalStateException("Rule unavailable")
+        try {
+            manager.setAutomaticZenRuleState(id, condition(false))
+        } finally {
+            // Still disable our own rule if the platform rejected the condition update.
+            if (rule.isEnabled) {
+                rule.isEnabled = false
+                if (!manager.updateAutomaticZenRule(id, rule)) throw IllegalStateException("Rule unavailable")
+            }
         }
     }
 

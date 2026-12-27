@@ -31,7 +31,9 @@ data class Live(
     val estimateMissing:String?=null,val heightMissing:String?=null,
     val recordingError:String?=null,
     val operationPending: Boolean = false,
-    val lapMovingMs:Long?=null
+    val lapMovingMs:Long?=null,
+    val pausedMotion:Boolean=false,
+    val endurance:PhoneEndurance?=null
 ) {
     val gpsStatus get()=gps.label
 }

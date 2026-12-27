@@ -125,8 +125,8 @@ import kotlinx.coroutines.withContext
                 Text("标记问题",Modifier.weight(1f),color=rc.ink,fontSize=17.sp,fontWeight=FontWeight.SemiBold)
                 TextButton(onClick={
                     markRideIssue(e,live,note)
-                    feedback="已标记 "+dateText(System.currentTimeMillis(),"HH:mm:ss")
-                },enabled=!clearing) { Text("标记此刻") }
+                    feedback="已记录问题时间 "+dateText(System.currentTimeMillis(),"HH:mm:ss")
+                },enabled=!clearing) { Text("标记问题") }
             }
             OutlinedTextField(note,{note=it.take(2000)},Modifier.fillMaxWidth(),label={Text("问题备注（可选）")},
                 placeholder={Text("例如，重新踩踏后功率仍为空")},shape=RoadShape.control,minLines=1,maxLines=4)

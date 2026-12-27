@@ -27,7 +27,13 @@ internal enum class RoadIcon {
 /** Pass null for decorative icons next to text; standalone controls supply an accessible label. */
 @Composable internal fun RoadSymbol(
     icon:RoadIcon,
-    color:Color=rc.ink,
+    modifier:Modifier=Modifier,
+    contentDescription:String?=null
+) = RoadSymbol(icon,rc.ink,modifier,contentDescription)
+
+@Composable internal fun RoadSymbol(
+    icon:RoadIcon,
+    color:Color,
     modifier:Modifier=Modifier,
     contentDescription:String?=null
 ) {

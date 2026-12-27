@@ -21,7 +21,7 @@ internal data class MapRegion(val slug: String, val name: String, val approximat
     fun downloadBytes(roadCached: Boolean) = if (roadCached) poiBytes else bundleBytes
 }
 
-internal const val mapSpaceReserve = 16L * 1024 * 1024
+internal const val mapSpaceReserve = importReserveBytes
 
 internal fun neededMapSpace(bytes:Long, sharedVolume:Boolean):Long {
     val copies=if(sharedVolume) 2 else 1
@@ -112,7 +112,9 @@ internal class MapPackDownloads(private val app: Context) {
     val heldForRetry get() = prefs.getBoolean("retry",false)
     val cachedForInstall get() = prefs.getBoolean("cached",false)
 
-    fun holdForRetry(cached: Boolean) { prefs.edit().putBoolean("retry",true).putBoolean("cached",cached).commit() }
+    // Called on the import IO dispatcher. Report durability failures before the UI offers a retry.
+    fun holdForRetry(cached: Boolean): Boolean =
+        prefs.edit().putBoolean("retry",true).putBoolean("cached",cached).commit()
 
     fun diskSpace(): MapDiskSpace {
         val external = app.getExternalFilesDir("map-downloads") ?: throw IOException("下载存储暂不可用。")
@@ -121,7 +123,7 @@ internal class MapPackDownloads(private val app: Context) {
         val shared = try { volumes.getUuidForPath(external) == volumes.getUuidForPath(internal) }
             catch (_: IOException) { true } // Treat an unidentified volume conservatively.
             catch (_: RuntimeException) { true }
-        return MapDiskSpace(external.usableSpace,internal.usableSpace,shared)
+        return MapDiskSpace(external.freeImportBytes(),internal.freeImportBytes(),shared)
     }
 
     /** Persist the hand-off before freeing the large, now redundant system download. */
@@ -161,12 +163,13 @@ internal class MapPackDownloads(private val app: Context) {
         val id = manager.enqueue(request)
         if (!prefs.edit().clear().putString("region", region.slug).putLong("id", id).putBoolean("mirror",mirror)
                 .putString("poiOwner",owner).commit()) {
-            manager.remove(id)
+            runCatching { manager.remove(id) }
             val restore=prefs.edit().clear()
-            if(previousRegion!=null && previous>=0) restore.putString("region",previousRegion.slug).putLong("id",previous)
+            // A committed road map awaiting its landmark transfer has an owner but no id yet.
+            if(previousRegion!=null && (previous>=0 || previousOwner!=null)) restore.putString("region",previousRegion.slug).putLong("id",previous)
                 .putBoolean("mirror",previousMirror).putBoolean("retry",previousRetry).putBoolean("cached",previousCached)
                 .putString("poiOwner",previousOwner)
-            restore.commit()
+            if (!restore.commit()) throw IOException("无法恢复之前的下载任务，请释放空间后重试。")
             throw IOException("无法保存下载任务，请检查手机空间。")
         }
         if (previous >= 0) runCatching { manager.remove(previous) }
@@ -198,9 +201,9 @@ internal class MapPackDownloads(private val app: Context) {
         }
     }
 
-    fun clear() {
+    fun clear(): Boolean {
         val id = prefs.getLong("id", -1)
         if (id >= 0) runCatching { manager.remove(id) }
-        prefs.edit().clear().commit()
+        return prefs.edit().clear().commit()
     }
 }

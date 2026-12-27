@@ -54,17 +54,17 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
 }
 @Composable internal fun Label(text:String,modifier:Modifier=Modifier,color:Color=rc.muted) =
     Text(text,modifier,color=color,fontSize=13.sp,fontWeight=FontWeight.Medium)
-@Composable internal fun Digits(text:String,size:Int,color:Color=rc.ink,modifier:Modifier=Modifier) =
+@Composable internal fun Digits(text:String,size:Int,modifier:Modifier=Modifier,color:Color=rc.ink) =
     Text(text,modifier,color=color,fontSize=size.sp,lineHeight=(size+3).sp,fontWeight=FontWeight.Bold,
         fontFamily=FontFamily.SansSerif,maxLines=1,softWrap=false,letterSpacing=(-0.4).sp,
         style=androidx.compose.ui.text.TextStyle(fontFeatureSettings="tnum"))
-@Composable internal fun Panel(m:Modifier=Modifier,content:@Composable ColumnScope.()->Unit) {
-    Column(m.fillMaxWidth().clip(round).background(rc.surface).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp),content=content)
+@Composable internal fun Panel(modifier:Modifier=Modifier,content:@Composable ColumnScope.()->Unit) {
+    Column(modifier.fillMaxWidth().clip(round).background(rc.surface).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp),content=content)
 }
-@Composable internal fun Action(text:String,onClick:()->Unit,m:Modifier=Modifier,primary:Boolean=false) {
+@Composable internal fun Action(text:String,onClick:()->Unit,modifier:Modifier=Modifier,primary:Boolean=false) {
     val bg=if(primary) rc.green else rc.surface
     val fg=if(primary) rc.onGreen else rc.ink
-    Box(m.heightIn(min=48.dp).clip(RoadShape.control).background(bg)
+    Box(modifier.heightIn(min=48.dp).clip(RoadShape.control).background(bg)
         .border(1.dp,if(primary) bg else rc.line,RoadShape.control)
         .clickable(role=Role.Button,onClick=onClick).padding(horizontal=10.dp,vertical=8.dp),contentAlignment=Alignment.Center) {
         Text(text,color=fg,fontSize=15.sp,fontWeight=FontWeight.Bold,maxLines=1)
@@ -81,8 +81,8 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=18.dp,vertical=18.dp),
         verticalArrangement=Arrangement.spacedBy(16.dp),content=content)
 }
-@Composable internal fun Choices(items:List<String>, current:Int, changed:(Int)->Unit, m:Modifier=Modifier) {
-    Row(m.fillMaxWidth().clip(RoadShape.control).background(rc.surface).selectableGroup().padding(3.dp)) {
+@Composable internal fun Choices(items:List<String>, current:Int, changed:(Int)->Unit, modifier:Modifier=Modifier) {
+    Row(modifier.fillMaxWidth().clip(RoadShape.control).background(rc.surface).selectableGroup().padding(3.dp)) {
         items.forEachIndexed { i,label ->
             val sel=i==current
             Box(Modifier.weight(1f).heightIn(min=48.dp).clip(RoadShape.small)
@@ -193,6 +193,12 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
     fun openTab(next:Int) { tabs.select(next) }
     fun hasRootDialog()=editProfile || activity.incomingCourse!=null || creatingDemo || demoError!=null
     val rootDialogOpen=hasRootDialog()
+    if (activity.focusSettingsRequested && !rootDialogOpen) {
+        LaunchedEffect(Unit) {
+            openPanel("focus")
+            activity.focusSettingsOpened()
+        }
+    }
     SideEffect {
         observeHome=live.state=="idle" && panel==null && detail==null && tab==0
         observeRealtime=live.state!="idle" || panel in setOf("prepare","prepareDevices","gnss","weather") ||
@@ -238,7 +244,7 @@ internal fun gradeText(v:Double?) = if(v!=null && v>=0.05) "+" + decimal(v) else
     }
     val history=journal.rides
     val historyFailed=journal.read==JournalRead.Failed
-    LaunchedEffect(refresh,live.state) {
+    LaunchedEffect(refresh,live.state,BackupTransfers.restored) {
         if(live.state=="idle") {
             val request=refresh
             try {

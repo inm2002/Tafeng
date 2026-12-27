@@ -30,7 +30,8 @@ data class BatterySummary(
     val estimatedRemainingMinutes: Long?,
     val gapCount: Int,
     /** Time actually admitted to the rate calculation, excluding unknown/charging/gauge jumps. */
-    val rateObservationMs: Long = 0L
+    val rateObservationMs: Long = 0L,
+    val currentRunDropPerHour: Double? = null
 )
 
 internal const val BATTERY_SAMPLE_INTERVAL_MS = 60_000L
@@ -53,62 +54,93 @@ internal fun batterySampleAt(samples:List<BatterySample>, elapsedMs:Long):Batter
     return if(elapsedMs-left.rideElapsedMs<=right.rideElapsedMs-elapsedMs) left else right
 }
 
+/** Both historical reports and live recording use exactly the same interval accounting. */
+fun summarizeBattery(samples: List<BatterySample>): BatterySummary = BatteryAccumulator(samples).summary()
+
 /**
- * Integrates known adjacent observation intervals only. A discharge run uses net start/end loss,
- * rather than summing every downward step, so a 80→79→80→79 gauge wobble counts once.
+ * Keep the last observation and the open discharge run. A summary is read-only, so
+ * a gauge wobble 80→79→80→79 counts once even when the UI reads after each step.
  */
-fun summarizeBattery(samples: List<BatterySample>): BatterySummary {
-    var observed = 0L; var unplugged = 0L; var plugged = 0L; var charging = 0L; var screen = 0L
-    var gaps = 0; var loss = 0; var rateTime = 0L
-    var runStart: Int? = null; var runEnd: Int? = null; var runMs = 0L
-    var recentLoss = 0; var recentMs = 0L
-    fun finishRun() {
-        if (runStart != null && runEnd != null) {
-            val net = (runStart!! - runEnd!!).coerceAtLeast(0)
-            loss += net; rateTime += runMs
-            recentLoss = net; recentMs = runMs
-        } else { recentLoss = 0; recentMs = 0L }
-        runStart = null; runEnd = null; runMs = 0
+internal class BatteryAccumulator(samples: List<BatterySample> = emptyList()) {
+    private var last: BatterySample? = null
+    private var count = 0
+    private var firstLevel: Int? = null
+    private var peakTemperature: Double? = null
+    private var observedMs = 0L
+    private var unpluggedMs = 0L
+    private var pluggedMs = 0L
+    private var chargingMs = 0L
+    private var screenMs = 0L
+    private var gaps = 0
+    private var completedLoss = 0
+    private var completedMs = 0L
+    private var runStart: Int? = null
+    private var runMs = 0L
+
+    init { samples.forEach(::add) }
+
+    private val BatterySample.level get() = levelPercent?.takeIf { it in 0..100 }
+
+    fun add(sample: BatterySample) {
+        val prior = last
+        if (prior == null) firstLevel = sample.level else interval(prior, sample)
+        last = sample
+        count++
+        sample.temperatureC?.takeIf { it in -20.0..80.0 }?.let {
+            peakTemperature = maxOf(peakTemperature ?: it, it)
+        }
     }
-    for (i in 1 until samples.size) {
-        val a = samples[i - 1]; val b = samples[i]
+
+    private fun interval(a: BatterySample, b: BatterySample) {
         if (!connectedBatterySamples(a, b)) {
-            finishRun(); recentLoss = 0; recentMs = 0; gaps++; continue
+            gaps++
+            endRun(a.level)
+            return
         }
+        // A state change at b applies from b onwards, never to this interval.
         val dt = b.monotonicMs - a.monotonicMs
-        observed += dt
-        // State transitions are observed at b; a is the state throughout the preceding interval.
-        if (a.screenOn) screen += dt
-        if (a.plugged == true) plugged += dt
-        if (a.charging == true) charging += dt
-        if (a.plugged == false) unplugged += dt
-        val from = a.levelPercent?.takeIf { it in 0..100 }
-        val to = b.levelPercent?.takeIf { it in 0..100 }
-        // Coarse gauges can wobble by 1%; bigger jumps are excluded rather than turned into rates.
-        val valid = a.plugged == false && b.plugged == false && a.charging == false && b.charging == false &&
-            from != null && to != null && kotlin.math.abs(to - from) <= 2
-        if (valid) {
+        observedMs += dt
+        if (a.screenOn) screenMs += dt
+        if (a.plugged == true) pluggedMs += dt
+        if (a.plugged == false) unpluggedMs += dt
+        if (a.charging == true) chargingMs += dt
+        val from = a.level
+        val to = b.level
+        if (a.plugged == false && b.plugged == false && a.charging == false && b.charging == false &&
+            from != null && to != null && kotlin.math.abs(to - from) <= 2) {
             if (runStart == null) runStart = from
-            runEnd = to; runMs += dt
-        } else {
-            finishRun(); recentLoss = 0; recentMs = 0
-        }
+            runMs += dt
+        } else endRun(from)
     }
-    // Only the run reaching the current sample can support a remaining-time estimate.
-    if (runStart != null) finishRun() else { recentLoss = 0; recentMs = 0 }
-    val rate = if (rateTime >= BATTERY_RATE_MIN_MS && loss >= 3) loss * 3_600_000.0 / rateTime else null
-    val last = samples.lastOrNull()
-    val current = last?.levelPercent?.takeIf { it in 0..100 }
-    val remaining = if (last?.plugged == false && last.charging == false && current != null &&
-        recentMs >= BATTERY_RATE_MIN_MS && recentLoss >= 3) {
-        // Round down to 15-minute steps; coarse battery percentages cannot justify minute precision.
-        ((current.toDouble() * recentMs / recentLoss / 60_000L).toLong() / 15L * 15L).takeIf { it in 15..1440 }
-    } else null
-    return BatterySummary(samples.size,
-        samples.firstOrNull()?.levelPercent?.takeIf { it in 0..100 }, current,
-        loss, observed, unplugged, plugged, charging, screen,
-        samples.mapNotNull { it.temperatureC?.takeIf { t -> t.isFinite() && t in -20.0..80.0 } }.maxOrNull(),
-        rate, remaining, gaps, rateTime)
+
+    private fun runLoss(level: Int?): Int {
+        val start = runStart ?: return 0
+        return (start - checkNotNull(level)).coerceAtLeast(0)
+    }
+
+    private fun endRun(level: Int?) {
+        completedLoss += runLoss(level)
+        completedMs += runMs
+        runStart = null
+        runMs = 0
+    }
+
+    private fun hourlyRate(loss: Int, ms: Long): Double? =
+        if (ms >= BATTERY_RATE_MIN_MS && loss >= 3) loss * 3_600_000.0 / ms else null
+
+    fun summary(): BatterySummary {
+        val level = last?.level
+        val recentLoss = runLoss(level)
+        val loss = completedLoss + recentLoss
+        val rateMs = completedMs + runMs
+        val recentRate = hourlyRate(recentLoss, runMs)
+        // Only the uninterrupted run reaching the current reading supports a forecast.
+        val remaining = if (recentRate != null && level != null) {
+            ((level.toDouble() * runMs / recentLoss / 60_000L).toLong() / 15L * 15L).takeIf { it in 15..1440 }
+        } else null
+        return BatterySummary(count, firstLevel, level, loss, observedMs, unpluggedMs, pluggedMs,
+            chargingMs, screenMs, peakTemperature, hourlyRate(loss, rateMs), remaining, gaps, rateMs, recentRate)
+    }
 }
 
 internal data class BatteryRideAnalysis(val ride:Ride,val summary:BatterySummary)

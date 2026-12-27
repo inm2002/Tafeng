@@ -165,7 +165,7 @@ internal data class HistorySegments(val attempts: List<SegmentResult>, val phase
                     Text(kind.title, fontSize = 13.sp, color = rc.ink)
                 }
                 Text(distance?.let(::courseDistanceLabel) ?: "—", Modifier.weight(1f), fontSize=14.sp, color=rc.ink)
-                ReportNumber(clockText(duration / 1000), 15, rc.ink, Modifier.weight(.8f))
+                ReportNumber(clockText(duration / 1000), 15, Modifier.weight(.8f))
             }
         }
         if (expanded) {

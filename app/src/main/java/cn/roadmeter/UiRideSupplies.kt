@@ -1,11 +1,13 @@
 package cn.roadmeter
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -19,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -32,7 +35,7 @@ import kotlin.math.roundToInt
                 Text(label,color=rc.green,fontWeight=FontWeight.SemiBold)
             }
         }
-        Action("沿途补给",RoadIcon.Water,supplies)
+        Action("补给与途经点",RoadIcon.Water,supplies)
         if(scores) {
             VerticalDivider(Modifier.height(20.dp),color=rc.line)
             Action("历次成绩",RoadIcon.History,history)
@@ -59,21 +62,48 @@ internal fun supplyPosition(distanceM: Double, progress: CourseProgress?, fixRea
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun SupplySheet(course:BikeCourse, fromM:Double, position:SupplyPosition?=null,
-                                    onMaps:(()->Unit)?=null, close:()->Unit) {
+                                    onMaps:(()->Unit)?=null, guidance:RideCourse?=null,
+                                    previewKey:String?=null, previewDuringRide:Boolean=false, close:()->Unit) {
     val context=LocalContext.current.applicationContext
+    val activeKey=guidance?.selected?.collectAsState()?.value?.key
+    val routeKey=previewKey ?: activeKey
+    val target=guidance?.nextStop?.target?.collectAsState()?.value
+    val plan=target?.takeIf { it.routeKey==routeKey }
+    val canPlan=guidance!=null && routeKey!=null && (!previewDuringRide || routeKey==activeKey)
+    var editing by rememberSaveable(routeKey) { mutableStateOf(false) }
     var page by rememberSaveable(course,fromM){ mutableIntStateOf(0) }
     val start=fromM + page * SUPPLY_WINDOW_M
     val end=minOf(start+SUPPLY_WINDOW_M,course.distanceM)
     // Keep the query anchored while moving. Refresh distances, not the database, on each fix.
     val origin=if(position!=null) "前方" else "距起点"
     val offset=position?.meters ?: 0.0
+    val list=key(page) { rememberLazyListState() }
+    val scope=rememberCoroutineScope()
+    fun save(stop:NextStop) {
+        if(guidance?.planStop(stop,course)==true) {
+            editing=false
+            scope.launch { list.scrollToItem(0) }
+            Toast.makeText(context,if(activeKey==routeKey) "已设为下一站" else "选用这份路书后提醒",Toast.LENGTH_SHORT).show()
+        } else Toast.makeText(context,"路线或位置已变化，请重新选择",Toast.LENGTH_SHORT).show()
+    }
+    val editorOpen=editing && canPlan
     ModalBottomSheet(onDismissRequest=close,containerColor=rc.bg,shape=RoadShape.sheet,
         sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
         Row(Modifier.fillMaxWidth().padding(start=18.dp,end=8.dp),verticalAlignment=Alignment.CenterVertically) {
-            Text("沿途补给",Modifier.weight(1f),color=rc.ink,fontSize=20.sp,fontWeight=FontWeight.Bold)
+            if(editorOpen) IconButton(onClick={editing=false}) { RoadSymbol(RoadIcon.ChevronLeft,contentDescription="返回补给与途经点") }
+            Text(if(editorOpen) "自定义途经点" else "补给与途经点",Modifier.weight(1f),color=rc.ink,fontSize=18.sp,fontWeight=FontWeight.Bold)
+            if(canPlan && !editorOpen) TextButton(onClick={editing=true},modifier=Modifier.heightIn(min=48.dp)) {
+                RoadSymbol(RoadIcon.Plus,rc.green,Modifier.size(18.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("自定义途经点",color=rc.green)
+            }
             IconButton(onClick=close){RoadSymbol(RoadIcon.Close,contentDescription="关闭")}
         }
         if(position?.stale==true) Label("按上次在路线上的位置显示",Modifier.padding(horizontal=18.dp),color=rc.warning)
+        if(editorOpen && routeKey!=null) {
+            NextStopEditor(course,routeKey,offset,target!=null,::save)
+            return@ModalBottomSheet
+        }
         if(page>0 || end<course.distanceM) {
             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.SpaceBetween) {
@@ -88,8 +118,11 @@ internal fun supplyPosition(distanceM: Double, progress: CourseProgress?, fixRea
             }
             val data=results
             var selected by remember { mutableStateOf<SupplyStop?>(null) }
-            LazyColumn(contentPadding=PaddingValues(start=16.dp,end=16.dp,top=8.dp,bottom=24.dp),
+            LazyColumn(state=list,contentPadding=PaddingValues(start=16.dp,end=16.dp,top=8.dp,bottom=24.dp),
                 verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                if(plan!=null && canPlan) item(key="next-stop") {
+                    NextStopRow(plan,position) { guidance.nextStop.select(null) }
+                }
                 when {
                     data==null -> item { Label("正在查找沿途补给…") }
                     data.failed && data.stops.isEmpty() -> item { Label("暂时无法读取这段路线的补给信息。") }
@@ -102,13 +135,29 @@ internal fun supplyPosition(distanceM: Double, progress: CourseProgress?, fixRea
                     else -> {
                         item {
                             val date=data.dateMs?.let { " · "+dateText(it,"yyyy年M月") }.orEmpty()
-                            Label("离线地图$date　营业与供水情况请以现场为准")
+                            val source=if(data.mapOnly) "底图地点" else "离线地图"
+                            Label("$source$date　营业与供水情况请以现场为准")
                         }
                         if(data.failed)item { Label("部分地图读取失败，结果可能不完整。") }
                         val stops=data.stops.filter {it.aheadM+start>=offset}
-                        if(stops.isEmpty())item { Label("地图中未找到距这段路线 250 米内的补给点。") }
+                        if(stops.isEmpty())item { Label("地图中未找到距这段路线 ${SUPPLY_RADIUS_M.toInt()} 米内的补给点。") }
                         items(stops,key={"${it.point}:${it.kind}"}) { stop ->
-                            SupplyRow(stop,course,origin,stop.aheadM+start-offset,selected==stop) {
+                            val distance=stop.aheadM+start-offset
+                            val existing=plan?.takeIf { it.segment==stop.segment && it.name==stop.name &&
+                                kotlin.math.abs(it.atM-stop.aheadM-start)<1 && it.offsetM!=null }
+                            val action=when {
+                                !canPlan -> null
+                                existing!=null -> "已设为下一站"
+                                distance<NEXT_STOP_MIN_AHEAD_M -> "已在附近"
+                                target!=null -> "替换下一站"
+                                else -> "设为下一站"
+                            }
+                            SupplyRow(stop,course,origin,distance,selected==stop,action,
+                                enabled=existing==null && distance>=NEXT_STOP_MIN_AHEAD_M,
+                                choose={
+                                    if(routeKey!=null)save(NextStop(routeKey,course.distanceM,
+                                        (start+stop.aheadM).coerceAtMost(course.distanceM),stop.segment,stop.name,stop.offsetM))
+                                }) {
                                 selected=if(selected==stop)null else stop
                             }
                         }
@@ -127,7 +176,8 @@ private val SupplyKind.icon get()=when(this) {
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable private fun SupplyRow(stop:SupplyStop,course:BikeCourse,origin:String,distance:Double,open:Boolean,toggle:()->Unit) {
+@Composable private fun SupplyRow(stop:SupplyStop,course:BikeCourse,origin:String,distance:Double,open:Boolean,
+                                  action:String?,enabled:Boolean,choose:()->Unit,toggle:()->Unit) {
     val reveal=remember { BringIntoViewRequester() }
     LaunchedEffect(open) {
         if(open) {
@@ -144,7 +194,7 @@ private val SupplyKind.icon get()=when(this) {
                     Text(stop.name,color=rc.ink,fontSize=16.sp,fontWeight=FontWeight.SemiBold,
                         maxLines=2,overflow=TextOverflow.Ellipsis)
                     val kind=if(stop.kind==stop.name) "" else stop.kind+" · "
-                    Caption(kind+if(stop.offsetM<10) "路线旁" else "距路线约 ${stop.offsetM.roundToInt()} 米",13,rc.muted)
+                    Caption(kind+supplyOffsetLabel(stop.offsetM),13,rc.muted)
                 }
                 Column(horizontalAlignment=Alignment.End) {
                     Caption(origin,12,rc.muted)
@@ -152,7 +202,14 @@ private val SupplyKind.icon get()=when(this) {
                 }
                 RoadSymbol(if(open)RoadIcon.ChevronUp else RoadIcon.ChevronDown,rc.muted,Modifier.size(16.dp))
             }
-            if(open) MapSurface("full",course.segments,Modifier.fillMaxWidth().height(232.dp),focus=stop.point,supplyPin=true)
+            if(open) {
+                MapSurface("full",course.segments,Modifier.fillMaxWidth().height(212.dp),focus=stop.point,supplyPin=true)
+                if(action!=null) TextButton(onClick=choose,enabled=enabled,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
+                    RoadSymbol(RoadIcon.Flag,LocalContentColor.current,Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(action)
+                }
+            }
         }
     }
 }

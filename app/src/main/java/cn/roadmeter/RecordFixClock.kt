@@ -1,8 +1,7 @@
 package cn.roadmeter
 
 internal val TrackFix<*>.reliableMotionForTiming:Boolean
-    get() = speedMps != null && speedMps > 1.0 && speedMps <= 40.0 &&
-        speedErrorMps != null && speedErrorMps in 0.0..1.0
+    get() = reliableMovingSpeedMps != null
 
 /** Select real GNSS measurement timestamps for the recording path. The display can use every fix.
  * [timeMs] is elapsed realtime after the caller's freshness and segment-start checks. */

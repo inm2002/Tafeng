@@ -646,7 +646,7 @@ private data class HomeSensorInfo(
         style=TextStyle(fontFeatureSettings="tnum"),maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis)
 }
 
-@Composable private fun HomeGlyph(kind:String,color:Color,modifier:Modifier=Modifier.size(22.dp)) {
+@Composable private fun HomeGlyph(kind:String,color:Color,modifier:Modifier=Modifier) {
     val icon=when(kind) {
         "next"->RoadIcon.ChevronRight
         "previous"->RoadIcon.ChevronLeft
@@ -656,5 +656,5 @@ private data class HomeSensorInfo(
         "weather"->RoadIcon.Cloud
         else->RoadIcon.Power
     }
-    RoadSymbol(icon,color,modifier)
+    RoadSymbol(icon,color,modifier.size(22.dp))
 }

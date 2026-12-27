@@ -42,9 +42,16 @@ import java.io.IOException
     val active by engine.course.selected.collectAsState()
     val manager=engine.course.segments
     val targetId by manager.selectedChallenge.collectAsState()
-    val start=rideStart(canRecord,gps.access,readiness,active!=null,targetId!=null)
+    val prompts=LocalContext.current.getSharedPreferences("localPrompts",Context.MODE_PRIVATE)
+    var askedLocation by rememberSaveable { mutableStateOf(prompts.getBoolean("askedRideLocation",false)) }
+    val requestLocation:()->Unit = {
+        askedLocation=true
+        prompts.edit().putBoolean("askedRideLocation",true).apply()
+        onPermission()
+    }
+    val start=rideStart(canRecord,gps.access,readiness,active!=null,targetId!=null,firstLocationRequest=!askedLocation)
     val primary=when(start.action) {
-        StartAction.PERMISSION -> onPermission
+        StartAction.PERMISSION -> requestLocation
         StartAction.LOCATION_SETTINGS -> onLocationSettings
         StartAction.DEVICES -> onDevices
         StartAction.RECORD -> onStart
@@ -68,7 +75,7 @@ import java.io.IOException
             Column(Modifier.weight(1f,fill=false).verticalScroll(scroll)) {
                 PreparationCourse(active,manager,targetId,gps,onCourses,engine.course::clear)
                 HorizontalDivider(Modifier.padding(start=38.dp),color=rc.line)
-                PreparationLocation(gps,readiness.gpsReady,onPermission,onLocationSettings,onGnss)
+                PreparationLocation(gps,readiness.gpsReady,requestLocation,onLocationSettings,onGnss)
                 HorizontalDivider(Modifier.padding(start=38.dp),color=rc.line)
                 PreparationSensors(engine,live,prefs,powerName,heartName,readiness,onDevices,retrySensors)
             }
@@ -139,6 +146,8 @@ import java.io.IOException
                     value=withContext(Dispatchers.Default) {courseStampGeometry(course.course.segments)}
                 }
             }
+            val start=course.course.segments.first().first()
+            val showNavigation=(courseStartDistance(gps,start) ?: 0.0)>=200
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).clickable(role=Role.Button,onClickLabel="更换路书",onClick=choose)
                     .heightIn(min=74.dp).padding(vertical=10.dp),
@@ -148,8 +157,8 @@ import java.io.IOException
                         Text(course.entry.name,color=rc.ink,fontSize=16.sp,fontWeight=FontWeight.SemiBold,
                             maxLines=2,overflow=TextOverflow.Ellipsis)
                         val distance=courseDistanceLabel(course.entry.distanceM)
-                        val hint=courseStartHint(gps,course.course.segments.first().first())
-                        if(hint==null)Label("$distance · 更换路书")
+                        val hint=courseStartHint(gps,start)
+                        if(hint==null || showNavigation)Label("$distance · 更换路书")
                         else BoxWithConstraints {
                             val separator=if(maxWidth.value/LocalDensity.current.fontScale<195f)"\n" else " · "
                             Label(distance+separator+hint)
@@ -159,6 +168,7 @@ import java.io.IOException
                 }
                 IconButton(onClick=clear) {RoadSymbol(RoadIcon.Close,rc.muted,Modifier.size(20.dp),"取消路书")}
             }
+            if(showNavigation) CourseNavigationLink(course.course,false,null,startDistance=courseStartHint(gps,start)) {}
             key(course) { RidePreparationRoads(course.course,course.entry.id) }
         }
         target?.let { segment ->
@@ -177,6 +187,19 @@ import java.io.IOException
     }
 }
 
+@Composable internal fun PreparationStartLink(distance:String,app:CyclingApp,open:()->Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoadShape.control)
+        .clickable(role=Role.Button,onClickLabel="导航到起点",onClick=open)
+        .heightIn(min=48.dp).padding(horizontal=6.dp),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+        RoadSymbol(RoadIcon.Location,rc.green,Modifier.size(19.dp))
+        Text(distance,Modifier.weight(1f),color=rc.muted,fontSize=14.sp)
+        Text(if(app==CyclingApp.Native)"高德去起点" else "高德网页版去起点",
+            color=rc.green,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+        RoadSymbol(RoadIcon.ChevronRight,rc.green,Modifier.size(17.dp))
+    }
+}
+
 @Composable private fun PreparationLocation(gps:GnssDetail,ready:Boolean,onPermission:()->Unit,
     onLocationSettings:()->Unit,onGnss:()->Unit) {
     val open=when(gps.access) {
@@ -192,7 +215,7 @@ import java.io.IOException
     val accuracy=gnssAccuracyMeters(gps.fix?.accuracy.takeIf { gps.freshFix })
     val detail=when {
         ready->accuracy?.let {"精度约 ±$it m"} ?: "可记录路线"
-        gps.access==GpsAccess.NO_PERMISSION->"允许精确位置以记录路线"
+        gps.access==GpsAccess.NO_PERMISSION->"用于记录路线和速度"
         gps.access==GpsAccess.DISABLED->"打开定位设置"
         gps.access==GpsAccess.NO_PROVIDER->"可使用蓝牙传感器记录功率或心率"
         gps.access==GpsAccess.UNAVAILABLE->"检查手机定位服务，或稍后重试"

@@ -24,10 +24,12 @@ internal fun rideReadiness(gps:GnssDetail,powerSelected:Boolean,heartSelected:Bo
 }
 
 /** Riders can join mid-course. This is a straight-line reference, never a navigation instruction. */
-internal fun courseStartHint(gps:GnssDetail,start:RoutePoint):String? {
+internal fun courseStartDistance(gps:GnssDetail,start:RoutePoint):Double? {
     val fix=gps.readyFix() ?: return null
-    val meters=1000*weatherDistanceKm(fix.lat,fix.lon,start.lat,start.lon)
-    if(!meters.isFinite()) return null
+    return (1000*weatherDistanceKm(fix.lat,fix.lon,start.lat,start.lon)).takeIf { it.isFinite() }
+}
+internal fun courseStartHint(gps:GnssDetail,start:RoutePoint):String? {
+    val meters=courseStartDistance(gps,start) ?: return null
     if(meters<=50.0)return "已在起点附近"
     val rounded=(meters/10).roundToInt()*10.0
     val distance=if(rounded>=100_000)"${(rounded/1000).roundToInt()} km" else courseDistanceLabel(rounded)
@@ -51,10 +53,12 @@ internal data class RideStart(val action:StartAction, val label:String, val hint
 
 /** The foreground service decides whether we can start. Permissions are not sensor readings. */
 internal fun rideStart(canRecord:Boolean,access:GpsAccess,readiness:RideReadiness,
-    hasCourse:Boolean=false,hasTarget:Boolean=false):RideStart {
-    if(!canRecord)return when(access) {
+    hasCourse:Boolean=false,hasTarget:Boolean=false,firstLocationRequest:Boolean=false):RideStart {
+    // Older Android versions allow a connected-device service even without a paired sensor.
+    val requestLocation = firstLocationRequest && access==GpsAccess.NO_PERMISSION && readiness.reportingSensors==null
+    if(!canRecord || requestLocation)return when(access) {
         GpsAccess.NO_PERMISSION ->
-            RideStart(StartAction.PERMISSION,"允许精确位置","记录路线和速度需要精确位置权限")
+            RideStart(StartAction.PERMISSION,"允许精确位置",null)
         GpsAccess.NO_PROVIDER ->
             RideStart(StartAction.DEVICES,"连接骑行设备","这台设备没有卫星定位，可使用蓝牙传感器记录")
         else ->

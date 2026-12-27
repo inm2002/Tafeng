@@ -10,6 +10,7 @@ import kotlin.math.roundToInt
 /** The instruments and map must agree about which instruction is visible and when it expires. */
 internal class DashboardGuidance(
     val course: BikeCourse?,
+    val terrain: TerrainProfile?,
     val courseKey: String?,
     val progress: CourseProgress?,
     val climbProgress: CourseProgress,
@@ -32,6 +33,7 @@ internal fun rememberDashboardGuidance(
 ): DashboardGuidance {
     val display = rememberNavigationDisplay(preferences)
     val selectedCourse by course.selected.collectAsState()
+    val terrain by course.terrain.collectAsState()
     val progress by course.progress.collectAsState()
     val segmentStatus by course.segments.status.collectAsState()
     val prompt by course.turnPrompt.collectAsState()
@@ -99,6 +101,7 @@ internal fun rememberDashboardGuidance(
     val noClimb = remember { CourseProgress() }
     return DashboardGuidance(
         course = selectedCourse?.course,
+        terrain = terrain?.forCourse(selectedCourse?.course),
         courseKey = selectedCourse?.key,
         progress = progress.takeIf { selectedCourse != null },
         climbProgress = if (tracking) progress else noClimb,

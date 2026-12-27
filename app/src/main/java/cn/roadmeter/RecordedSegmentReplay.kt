@@ -32,6 +32,8 @@ internal class RecordedSegmentReplay(private val matchers:List<SegmentMatcher>,p
                                      private val allowStopCheck:Boolean=false) {
     private val results=List(matchers.size) { mutableListOf<SegmentResult>() }
     private val continued=BooleanArray(matchers.size)
+    // Shared by all normal courses in this replay. Timed segments always require a gate crossing.
+    private val terminalStop = if (allowStopCheck) RouteTerminalStop() else null
     private var eventIndex=0
     private var running=true
     private var lastEvent=Long.MIN_VALUE
@@ -47,6 +49,7 @@ internal class RecordedSegmentReplay(private val matchers:List<SegmentMatcher>,p
         lastEvent=e.timeMs
         if(e.reason=="finish") { endedAt=e.timeMs;return }
         running=e.running
+        if (running || e.reason == "interrupted") terminalStop?.reset()
         for((i,m) in matchers.withIndex()) {
             if(e.running) continued[i]=m.resume(e.timeMs)
             else {
@@ -78,7 +81,11 @@ internal class RecordedSegmentReplay(private val matchers:List<SegmentMatcher>,p
         val lon=s.lon
         val point=if(lat!=null && lon!=null && lat in -90.0..90.0 && lon in -180.0..180.0 &&
             (accuracy==null || accuracy in 0.0..25.0)) RoutePoint(lat,lon) else null
-        if(point!=null && lastFix?.let { time<=it }==true)return
+        if(point!=null && lastFix?.let { time<=it }==true) {
+            terminalStop?.reset()
+            return
+        }
+        terminalStop?.observe(s, point)
         for((i,m) in matchers.withIndex()) {
             if(point!=null && priorBlock!=null && s.segment!=priorBlock && !continued[i])m.interrupt("记录不连续")
             m.expire(time)
@@ -95,9 +102,81 @@ internal class RecordedSegmentReplay(private val matchers:List<SegmentMatcher>,p
     fun finish():List<List<SegmentResult>> {
         while(eventIndex<events.size)transition(events[eventIndex++])
         for((i,m) in matchers.withIndex()) {
+            terminalStop?.complete(m,lastEvent)?.let(results[i]::add)
             m.interrupt("骑行结束")
             m.takeInterruption()?.let(results[i]::add)
         }
         return results.map { passes -> passes.sortedBy { it.start } }
+    }
+}
+
+/**
+ * A fix can be rounded to just before the finish line even when the rider stops
+ * exactly there. Require a fresh approach followed by one uninterrupted final stop.
+ * Retain constant space, including for a long wait before saving.
+ */
+private class RouteTerminalStop {
+    private val approach = ArrayDeque<RoutePoint>(4)
+    private var firstStop: RoutePoint? = null
+    private var arrival = 0L
+    private var odometer = 0.0
+    private var last: Sample? = null
+    private var observed = 0L
+    private var emptySlot = false
+    private var observations = 0
+
+    fun reset() {
+        approach.clear()
+        firstStop = null
+        last = null
+        emptySlot = false
+        observations = 0
+    }
+
+    fun observe(sample: Sample, point: RoutePoint?) {
+        val time = sample.fixObservedMs
+        val speed = sample.speedKmh
+        val accuracy = sample.horizontalAccuracyM
+        // An empty recorder tick between two fresh GNSS observations supplies no
+        // evidence. Allow one only before stopping, without extending the fix clock.
+        val previous = last
+        if (point == null && sample.lat == null && sample.lon == null && time == null &&
+            speed == null && accuracy == null && previous != null && !emptySlot && firstStop == null &&
+            sample.segment == previous.segment && sample.distanceM == previous.distanceM &&
+            sample.timeMs - observed in 1L..2500L) {
+            emptySlot = true
+            return
+        }
+        if (point == null || time == null || sample.timeMs - time !in 0L..2000L ||
+            speed == null || speed !in 0.0..80.0 || accuracy == null || accuracy !in 0.0..8.0 ||
+            !sample.distanceM.isFinite()) return reset()
+        if (previous != null && (previous.segment != sample.segment || time - observed !in 1L..2500L)) reset()
+        emptySlot = false
+        if (speed > 1.5) {
+            if (firstStop != null) approach.clear()
+            if (approach.size == 4) approach.removeFirst()
+            approach.addLast(point)
+            firstStop = null
+            observations = 0
+        } else {
+            if (approach.size < 2) return reset()
+            val anchor = firstStop
+            if (anchor == null) {
+                firstStop = point
+                arrival = time
+                odometer = sample.distanceM
+            } else if (sample.distanceM - odometer !in 0.0..1.0 ||
+                weatherDistanceKm(anchor.lat, anchor.lon, point.lat, point.lon) > .001) return reset()
+            observations++
+        }
+        last = sample
+        observed = time
+    }
+
+    fun complete(matcher: SegmentMatcher, lastEvent: Long): SegmentResult? {
+        val stop = firstStop ?: return null
+        val final = last ?: return null
+        if (observations < 4 || observed - arrival < 4000L || lastEvent - observed !in 0L..3000L) return null
+        return matcher.completeStoppedRoute(approach, stop, arrival, final)
     }
 }

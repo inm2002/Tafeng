@@ -67,7 +67,7 @@ internal inline fun launchGpxPicker(context: Context, launch: () -> Unit) {
                 withContext(Dispatchers.IO) {
                     val course = currentMaker()
                     val out = checkNotNull(context.contentResolver.openOutputStream(uri, "wt")) { "这个位置不能写入" }
-                    out.use { CourseGpx.write(course, it) }
+                    out.use { CourseGpx.writeWithElevations(course, it) }
                 }
                 "GPX 路书已保存"
             } catch (cancel: CancellationException) {
@@ -192,8 +192,15 @@ private fun shareableCourse(context: Context, course: BikeCourse): Uri {
         saving = true
         scope.launch {
             try {
-                val entry = withContext(Dispatchers.IO) { guidance.library.save(route) }
-                if (select) guidance.select(entry, route)
+                val library = guidance.library
+                if (select) {
+                    val (entry, selected) = withContext(Dispatchers.IO) {
+                        library.saveForNavigation(route) { id -> library.loadForNavigation(context, id) }
+                    }
+                    guidance.select(entry, selected)
+                } else {
+                    withContext(Dispatchers.IO) { library.save(route) }
+                }
                 Toast.makeText(context, if (select) "已选为本次路书" else "已存入路线库", Toast.LENGTH_SHORT).show()
                 close()
             } catch (cancel: CancellationException) {

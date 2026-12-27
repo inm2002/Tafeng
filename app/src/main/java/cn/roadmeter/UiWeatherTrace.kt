@@ -60,7 +60,7 @@ import kotlin.math.*
             Column(Modifier.weight(1f)) {
                 Caption("平均风速",12,rc.muted)
                 Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                    ReportNumber(decimal(chart.wind.average.takeIf {chart.wind.count>0},1),25,rc.ink)
+                    ReportNumber(decimal(chart.wind.average.takeIf {chart.wind.count>0},1),25)
                     Caption("m/s",12,rc.muted,Modifier.padding(bottom=4.dp))
                 }
             }

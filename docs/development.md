@@ -31,17 +31,26 @@ adb install -r app/build/outputs/apk/preview/app-preview.apk
 | 需要查看 | 位置 |
 | --- | --- |
 | 骑行生命周期、实时读数 | `app/src/main/java/cn/roadmeter/Engine.kt`、同目录的 `Live.kt` |
+| 电量采样会话、增量统计与续航 | `RideBattery.kt`、`BatteryUsage.kt` |
+| 骑行天气刷新、来源切换和配额 | `RideWeather.kt`、`WeatherRepository.kt`、`WeatherProviderSettings.kt` |
+| 免打扰规则、码表可见性与系统设置入口 | `RideFocus.kt`、`RideFocusSession.kt`、`MainActivity.kt`。旧版规则仍引用 `RideFocusConditionService.kt` |
 | GPS 信号、运动观测与每秒采样 | `GpsSignal.kt`、`RideLocation.kt`、`RecordingTimeline.kt`、`RideSampling.kt` |
 | 写入顺序、检查点和数据库事务 | `RecordingWrites.kt`、`Store.kt`、`RideSegments.kt` |
 | 码表读数、导航提示和结束确认 | `DashboardLayout.kt`、`DashboardGuidance.kt`、`RideEndAction.kt`、`UiRide.kt` |
 | 传感器配对、授权恢复与报文 | `MainTabNavigation.kt`、`UiSensorSetup.kt`、`Ble.kt`、`BleMeasurements.kt` |
 | 轨迹回放、曲线与区间分析 | 同目录下的 `RouteReplay.kt`、`TrainingAnalysis.kt` 和 `UiComparison*.kt` |
 | 一级导航、返回路径和底栏 | `MainTabNavigation.kt`、`Ui.kt` |
-| 骑行路网规划、路书导航、外部导航交接 | `BicycleRouting.kt`、`CourseNavigator.kt`、`CourseNavigation.kt` |
+| 骑行路网规划、外部导航交接 | `BicycleRouting.kt`、`CourseNavigation.kt` |
+| 路线几何、里程查找、沿途搜索 | `CourseGeometry.kt` |
+| 跟骑进度、偏航、回线与到达 | `CourseNavigator.kt` |
+| 路书提示定位、转向推断与指令识别 | `CourseCues.kt`、`CourseManeuver.kt` |
+| 赛段匹配与计时门判定 | `SegmentMatcher.kt` |
 | GPX 文件操作、分享预览和隐私裁切 | `CourseFileActions.kt`、`UiRouteShare.kt`、`SharedRoute.kt` |
 | 离线高程、坡段和海拔剖面 | `TerrainElevationStore.kt`、`TerrainElevation.kt`、`UiCourseTerrain.kt` |
 | 地图图层、手势与底图来源切换 | `UiMapLayers.kt`、`RideMap.kt`、`app/src/main/assets/map/map-policy.js` |
-| 地区包下载、导入、覆盖范围与重叠区域用图 | `UiOfflineMaps.kt`、`OfflineMaps.kt` |
+| 地图首次加载、前后台状态同步与资源请求 | `MapRenderBridge.kt`、`RideMapResources.kt`、`app/src/main/assets/map/ride.js` |
+| 地区包下载、导入、覆盖范围与重叠区域用图 | `UiOfflineMaps.kt`、`OfflineMaps.kt`、`MbtilesArchive.kt` |
+| 地图与地名库的暂存、容量与完整性检查 | `MapArchiveInstall.kt`、`RegionLandmarks.kt` |
 | 模拟外设、电脑语音工具 | `sensor-sim/`、`tools/voicepack/` |
 
 ## 提交前检查

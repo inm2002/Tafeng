@@ -18,7 +18,7 @@ internal data class RideNotificationContent(val text:String, val chronometerStar
 
 internal fun rideNotificationTitle(live:Live, progress:CourseProgress?):String {
     live.autoPauseHint?.let { return "自动暂停 · $it" }
-    if(live.state=="paused")return "骑行已暂停"
+    if(live.state=="paused")return if(live.pausedMotion)"仍在暂停 · 未记录这段骑行" else "骑行已暂停"
     return if(live.state=="recording" && progress!=null)courseStatusText(progress) else "正在记录骑行"
 }
 
@@ -98,6 +98,7 @@ internal object RideNotificationCommand {
 class RideService : Service() {
     internal companion object { const val REFRESH_TYPES="cn.roadmeter.REFRESH_TYPES" }
     private val engine by lazy { Engine.get(this) }
+    private val blockedByRepair by lazy { BackupTransfers.needsRepair(this) }
     private val manager by lazy { getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
     private val focus by lazy { RideFocus.get(this) }
     private val lock by lazy {
@@ -119,6 +120,8 @@ class RideService : Service() {
     private var preparedCourse:String?=null
     private val settings by lazy { getSharedPreferences("settings",MODE_PRIVATE) }
     private val sensorAlerts = RideSensorAlerts()
+    private val riderNotices = RiderNotices()
+    private var speakingNotice: RiderNotice? = null
     private var voice:RideVoice?=null
     private val takeSpeaker: () -> RideVoice? = { voice.also { voice = null } }
     private val update: ()->Unit = {
@@ -167,7 +170,27 @@ class RideService : Service() {
                 engine.voiceEvents.next(now, { settings.getBoolean(it.setting, true) }, engine.ble::stillDisconnected) else null
             val alertAttempt = if (direction == null && segment == null && event == null && voice?.isBusy != true)
                 sensorAlerts.next(now) else null
+            val previousNotice = engine.riderNotice.value
+            val selected = guidance.selected.value
+            val notice = riderNotices.update(engine.live,selected?.key,currentProgress,
+                guidance.nextStop.notice.value,now,direction!=null || segment!=null || guidance.externalGuidance ||
+                    guidance.segments.notices.value.any { it.fresh(now) },
+                guidance.terrain.value?.forCourse(selected?.course), selected?.navigator?.matchedSegment)
+            engine.riderNotice.value = notice
+            if (notice?.type==RiderNoticeType.Stop) guidance.nextStop.markDelivered(now)
+            if (speakingNotice != null && (speakingNotice != notice || !recording && state!="paused" ||
+                speakingNotice?.type==RiderNoticeType.Stop && !navEnabled || !enabledForNotice(speakingNotice))) {
+                voice?.stop()
+                speakingNotice=null
+            }
+            val riderSpeech = if (direction==null && segment==null && event==null && alertAttempt==null &&
+                voice?.isBusy!=true && !guidance.externalGuidance) {
+                riderNotices.takeVoice(notice,engine.live.rideId,settings.getBoolean(rideEventVoiceKey,true),navEnabled) {
+                    guidance.nextStop.takeVoice(now)
+                }
+            } else null
             if(direction!=null) {
+                speakingNotice=null
                 milestoneSpeaking=false
                 val speaker=voice ?: RideVoice(this,"ride").also { voice=it }
                 val progress=guidance.progress.value
@@ -202,6 +225,15 @@ class RideService : Service() {
                     if (outcome == VoicePlayback.Finished || outcome == VoicePlayback.Stopped || outcome == VoicePlayback.Failed)
                         log.event("voice", "sensor_alert_playback", mapOf("event" to alert.event, "outcome" to outcome.name))
                 })
+            } else if(riderSpeech!=null) {
+                val speaker=voice ?: RideVoice(this,"ride").also {voice=it}
+                navSpeaking=false
+                milestoneSpeaking=false
+                speakingNotice=notice
+                speaker.say(riderSpeech,onPlayback={ outcome ->
+                    if(outcome in setOf(VoicePlayback.Stopped,VoicePlayback.Failed,VoicePlayback.Finished) &&
+                        speakingNotice==notice) speakingNotice=null
+                })
             } else if(message!=null && !guidance.externalGuidance) {
                 val speaker=voice ?: RideVoice(this,"ride").also { voice=it }
                 if(!speaker.isBusy) {navSpeaking=false;milestoneSpeaking=true;speaker.say(message)}
@@ -211,7 +243,8 @@ class RideService : Service() {
             if(state in setOf("recording","paused","autoPaused")) {
                 val progress=guidance.progress.value.takeIf {recording && guidance.selected.value!=null}
                 val pauseHint=engine.live.autoPauseHint
-                val changed=lastState!=state || lastPauseHint!=pauseHint
+                val changed=lastState!=state || lastPauseHint!=pauseHint ||
+                    notice?.notificationTitle!=previousNotice?.notificationTitle
                 lastState=state
                 lastPauseHint=pauseHint
                 notificationRefresh.update(now,changed,progress,direction!=null) {
@@ -222,8 +255,12 @@ class RideService : Service() {
             }
         }
     }
+    private fun enabledForNotice(notice:RiderNotice?) =
+        notice?.type==RiderNoticeType.Stop || settings.getBoolean(rideEventVoiceKey,true)
+
     override fun onCreate() {
         super.onCreate()
+        if(blockedByRepair)return
         Diagnostics.get(this).event("service","created")
         manager.createNotificationChannel(NotificationChannel("ride","骑行记录",NotificationManager.IMPORTANCE_LOW))
         engine.addListener(update)
@@ -231,6 +268,7 @@ class RideService : Service() {
     }
     override fun onBind(intent:Intent?): IBinder?=null
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
+        if(blockedByRepair) { stopSelf(startId);return START_NOT_STICKY }
         Diagnostics.get(this).event("service","command",mapOf("action" to intent?.action,"flags" to flags,"id" to startId))
         if(engine.live.state !in setOf("recording","paused","autoPaused")) {
             focus.syncRide(false)
@@ -240,7 +278,7 @@ class RideService : Service() {
             val action=intent?.action
             if(RideNotificationCommand.needsPromotion(started,action)) {
                 val mask=engine.serviceTypes()
-                if(mask==0) throw SecurityException("missing source")
+                if(!engine.canStartService(mask)) throw SecurityException("missing source")
                 if(Build.VERSION.SDK_INT>=29) startForeground(501,notification(),mask)
                 else startForeground(501,notification())
                 activeTypes=mask
@@ -284,7 +322,8 @@ class RideService : Service() {
         RideNotificationCommand.target(live)?.let { controlIntent.data=Uri.parse(it) }
         val action=PendingIntent.getService(this,11,controlIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val title=rideNotificationTitle(live,engine.course.progress.value.takeIf { engine.course.selected.value!=null })
+        val title=engine.riderNotice.value?.takeIf {live.state=="recording"}?.notificationTitle ?:
+            rideNotificationTitle(live,engine.course.progress.value.takeIf { engine.course.selected.value!=null })
         val content=rideNotificationContent(live,engine.displayActiveMs(SystemClock.elapsedRealtime()),System.currentTimeMillis())
         return Notification.Builder(this,"ride")
             .setSmallIcon(R.drawable.ic_meter).setContentTitle(title).setContentText(content.text)
@@ -295,8 +334,10 @@ class RideService : Service() {
             .build()
     }
     override fun onDestroy() {
+        if(blockedByRepair) { super.onDestroy();return }
         Diagnostics.get(this).event("service","destroyed")
         started=false; engine.removeListener(update)
+        engine.riderNotice.value=null
         if(engine.takeServiceSpeaker === takeSpeaker) engine.takeServiceSpeaker = null
         focus.syncRide(false)
         voice?.close();voice=null

@@ -95,8 +95,9 @@ internal fun rideDirection(live:Live, progress:CourseProgress?, turn:TurnHint?=n
         live.autoPauseHint?.let {
             return RideDirection(RoadIcon.Pause,"自动暂停",it,warning=live.gps.needsAttention,gps=!live.navigationFixReady)
         }
-        return RideDirection(RoadIcon.Pause,if(progress!=null)"导航已暂停" else "骑行已暂停",
-            if(live.state=="recovery")"请先恢复骑行" else null)
+        if(live.state=="paused" && live.pausedMotion)
+            return pauseMotionNotice.direction
+        return RideDirection(RoadIcon.Pause,"骑行已暂停",if(live.state=="recovery")"请先恢复骑行" else null)
     }
     if(progress?.state==CourseState.ARRIVED)return RideDirection(RoadIcon.Flag,"已到达终点","骑行仍在记录")
     gpsDirection(live.gps)?.let { return it }
@@ -287,9 +288,9 @@ internal fun fitTurnRoad(detail:String,maneuver:CourseManeuver?,compact:Boolean,
 @Composable internal fun RideDirectionsCard(
     live:Live, progress:CourseProgress?, locked:Boolean, onCourses:(()->Unit)?, modifier:Modifier=Modifier,
     turn:TurnHint?=null, segment:SegmentNotice?=null, deviation:DeviationPhase?=null,
-    compact:Boolean=false, dismiss:()->Unit={}, onGnss:(()->Unit)?=null
+    compact:Boolean=false, dismiss:()->Unit={}, onGnss:(()->Unit)?=null, riderNotice:RiderNotice?=null
 ) {
-    val direction=rideDirection(live,progress,turn,segment,deviation)
+    val direction=riderNotice?.direction ?: rideDirection(live,progress,turn,segment,deviation)
     val open=if(direction.gps) onGnss ?: onCourses else onCourses
     val label=if(direction.gps && onGnss!=null)"查看卫星定位" else "打开路书导航"
     val turnColor=rc.accent

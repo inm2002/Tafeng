@@ -13,8 +13,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Passive frame callbacks; a one-second foreground heartbeat. No per-frame disk I/O or forced redraw. */
-internal class PerformanceMonitor(context:Context,private val log:DiagnosticSink) {
-    private val app=context.applicationContext
+internal class PerformanceMonitor(appContext:Context,private val log:DiagnosticSink) {
+    private val app=appContext.applicationContext
     private val power=app.getSystemService(PowerManager::class.java)
     private val thread=HandlerThread("Ride-performance",android.os.Process.THREAD_PRIORITY_BACKGROUND).apply {start()}
     private val worker=Handler(thread.looper)

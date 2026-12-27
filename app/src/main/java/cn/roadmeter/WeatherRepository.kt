@@ -135,7 +135,7 @@ class WeatherRepository(context: Context) {
                 router.reset();lastManualMs=Long.MIN_VALUE;lastFailureMs=Long.MIN_VALUE;lastFallback=null
             }
             lastRevision=config.revision
-            val interval=if(config.configured && riding) config.intervalMinutes else 15
+            val interval = config.refreshIntervalMinutes(riding)
             if(!force && !changed && cached!=null && (cached.source==preferred || lastFallback!=null) &&
                 !cached.needsRefresh(lat,lon,now,interval,riding))
                 return@withLock WeatherResult(cached,WeatherStatus.CACHED,fallbackReason=lastFallback)

@@ -39,6 +39,16 @@ class BicycleRoutingTest {
         assertThrows(IOException::class.java){validateBicyclePath(a,p(3),a,a,listOf(a,a),0.0)}
         assertThrows(IOException::class.java){validateBicyclePath(a,p(3),a,p(3),listOf(a,p(3)),Double.NaN)}
     }
+    @Test fun longRoadNamesSurvivePlanningAndDirectionsWithoutSplittingWords() {
+        val street = "Heathcote Expressway/Te Aratai College Cycleway"
+        val cue = bicycleManeuver("turn", "right", street)
+        assertEquals("右转进入$street", cue)
+        assertEquals(street, CourseManeuver.parse(cue)?.detail)
+        val prefix = "向左急转进入"
+        val fits = "道".repeat(256 - prefix.length - 2) + "𠮷"
+        assertEquals(prefix + fits, bicycleManeuver("turn", "sharp left", fits))
+        assertEquals("向左急转", bicycleManeuver("turn", "sharp left", "大" + fits))
+    }
     @Test fun spokenManeuversKeepRoadsForksRoundaboutExitsAndSkipEndpoints() {
         assertEquals("右转进入滨河路",bicycleManeuver("turn","right","滨河路"))
         assertEquals("岔路口靠左",bicycleManeuver("fork","slight left",""))

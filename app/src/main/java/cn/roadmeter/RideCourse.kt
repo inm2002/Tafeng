@@ -7,6 +7,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+// BikeCourse owns the lazy distance and elevation caches for the whole track.
+private fun BikeCourse.withTitle(title: String) = if (name == title) this else copy(name = title)
+
 internal class ChosenCourse(val entry:CourseEntry,val course:BikeCourse,val navigator:CourseNavigator,
                             private val source:TemporaryRoute?=null) {
     val key get()=source?.key ?: entry.id
@@ -14,7 +17,7 @@ internal class ChosenCourse(val entry:CourseEntry,val course:BikeCourse,val navi
     val returning get()=source as? ReturnRoute
     val diagnosticRevision by lazy { segmentReviewKey(entry,course) }
     fun withDetails(details:CourseEntry) =
-        ChosenCourse(details.copy(distanceM=entry.distanceM),course.copy(name=details.name),navigator,source)
+        ChosenCourse(details.copy(distanceM=entry.distanceM),course.withTitle(details.name),navigator,source)
 }
 
 /** A route and a personal segment can have the same content ID in separate libraries. */
@@ -45,6 +48,7 @@ internal class RideCourse(private val context:Context, recoveredRideId:Long?, pr
     private val turnValue=MutableStateFlow<TurnPrompt?>(null)
     val turnPrompt=turnValue.asStateFlow()
     val selected=selectedValue.asStateFlow()
+    val terrain=scope.rideTerrain(selected,TerrainElevationStore(context.applicationContext))
     val progress=progressValue.asStateFlow()
     val spoken=MutableStateFlow(prefs.getBoolean("spoken",true))
     val voiceStatus=MutableStateFlow("")
@@ -52,11 +56,27 @@ internal class RideCourse(private val context:Context, recoveredRideId:Long?, pr
         set(value) {
             if(field==value)return
             field=value
+            if(value) nextStop.interrupt()
             if(diagnostics.enabled)routeEvent("external_guidance",mapOf("enabled" to value))
         }
     private var lastFixMs=0L
     private var rideId=recoveredRideId
     private var rideStart=recoveredRideId?.let(store::ride)?.startMs
+    val nextStop = NextStopTracker { stop -> prefs.writeNextStop(rideId, stop) }
+
+    /** A preview can stage a plan. During a ride only the currently followed course may arm it. */
+    fun planStop(stop: NextStop, course: BikeCourse): Boolean {
+        if (!stop.validFor(stop.routeKey, course) || stop.atM < NEXT_STOP_MIN_AHEAD_M) return false
+        if (rideId != null) {
+            val active = selectedValue.value ?: return false
+            if (!stop.validFor(active.key, active.course)) return false
+            val progress = progressValue.value
+            if (progress.state == CourseState.ARRIVED ||
+                progress.remainingM?.let { stop.atM - (stop.lengthM - it) < NEXT_STOP_MIN_AHEAD_M } == true) return false
+        }
+        nextStop.select(stop)
+        return true
+    }
     private fun routeEvent(action:String,fields:Map<String,Any?>,chosen:ChosenCourse?=selectedValue.value) {
         val id=rideId ?: return
         val start=rideStart ?: return
@@ -100,12 +120,24 @@ internal class RideCourse(private val context:Context, recoveredRideId:Long?, pr
                 val restored=withContext(Dispatchers.IO) { runCatching { restore(id,recoveredRideId) }.getOrNull() }
                 if(token==revision) {
                     if(restored==null || restored.returning?.belongsTo(rideId,rideStart)==false) clear()
-                    else { selectedValue.value=restored;captureSelection("route_restored") }
+                    else {
+                        selectedValue.value=restored
+                        nextStop.select(prefs.recoveredNextStop(recoveredRideId,restored))
+                        captureSelection("route_restored")
+                    }
                 }
             } }
+        } else if (recoveredRideId != null) {
+            // A free ride still owns its recording. Keep the binding for a return
+            // route or a course selected after resuming, even on the first launch.
+            if (id != null || previous != recoveredRideId) {
+                prefs.edit().remove("course").putLong("rideId", recoveredRideId).apply()
+            }
+            prefs.writeNextStop(recoveredRideId, null)
         } else if (id != null || previous >= 0) finish()
     }
     private fun applySelection(chosen:ChosenCourse) {
+        nextStop.bind(chosen.key,chosen.course)
         turnPrompts.reset();turnValue.value=null
         lastFixMs=0;progressValue.value=CourseProgress()
         selectedValue.value=chosen
@@ -117,10 +149,13 @@ internal class RideCourse(private val context:Context, recoveredRideId:Long?, pr
         loader?.cancel()
         val navigator=withContext(Dispatchers.Default) { CourseNavigator(course) }
         selectionWrites.withLock {
-            val current = withContext(Dispatchers.IO) { library.get(entry.id) }
-                ?: throw java.io.IOException("这条路书已移除。")
+            val chosen = withContext(Dispatchers.IO) {
+                val current = library.get(entry.id) ?: throw java.io.IOException("这条路书已移除。")
+                val selected = course.withTitle(current.name)
+                ChosenCourse(current.copy(distanceM = selected.distanceM), selected, navigator)
+            }
             if(token!=revision)return
-            applySelection(ChosenCourse(current.copy(distanceM=course.distanceM),course.copy(name=current.name),navigator))
+            applySelection(chosen)
         }
     }
     suspend fun selectRecorded(source:RecordedRoute,prepared:Lazy<BikeCourse>,stillHere:()->Boolean):Boolean {
@@ -186,6 +221,7 @@ internal class RideCourse(private val context:Context, recoveredRideId:Long?, pr
                     if (segments.pendingChallenge == id) segments.pendingChallenge = null
                     segments.refresh()
                 } else if (selectedValue.value?.entry?.id == id) clear()
+                else if (nextStop.target.value?.routeKey == id) nextStop.select(null)
                 true
             } finally { removing=null }
         }
@@ -193,11 +229,14 @@ internal class RideCourse(private val context:Context, recoveredRideId:Long?, pr
     fun bindRide(id:Long,startMs:Long?=null) {
         // Restart can reuse a library route, never a trace from the discarded outing.
         if(selectedValue.value?.returning!=null) clear()
+        if (rideId != null || selectedValue.value?.key != nextStop.target.value?.routeKey) nextStop.select(null)
         rideId=id;rideStart=startMs ?: store.ride(id)?.startMs
+        prefs.writeNextStop(id, nextStop.target.value)
         turnPrompts.reset();selectedValue.value?.navigator?.reset();prefs.edit().putLong("rideId",id).apply()
         resume();captureSelection("route_bound")
     }
     fun resume() {
+        nextStop.interrupt()
         turnValue.value=null
         lastFixMs=0
         val navigator=selectedValue.value?.navigator
@@ -205,6 +244,7 @@ internal class RideCourse(private val context:Context, recoveredRideId:Long?, pr
         progressValue.value=navigator?.progress ?: CourseProgress()
     }
     fun clear() {
+        nextStop.select(null)
         if(diagnostics.enabled)routeEvent("route_cleared",mapOf("lastState" to progressValue.value.state.name))
         revision++;loader?.cancel();lastFixMs=0
         turnPrompts.reset();turnValue.value=null
@@ -229,7 +269,7 @@ internal class RideCourse(private val context:Context, recoveredRideId:Long?, pr
             }
         } else if(fixMs>lastFixMs) {
             lastFixMs=fixMs
-            val progress=navigator.update(lat,lon,accuracy,fixMs)
+            val progress=navigator.update(lat,lon,accuracy,fixMs,speedKmh)
             val previous=progressValue.value
             if(previous.state!=progress.state || previous.confirmingRejoin!=progress.confirmingRejoin ||
                 previous.rejoinApproach!=progress.rejoinApproach) {
@@ -248,6 +288,8 @@ internal class RideCourse(private val context:Context, recoveredRideId:Long?, pr
                 "speedKmh" to speedKmh,"fixElapsedMs" to fixMs,"displayUntilElapsedMs" to next.untilMs))
             val active=turnValue.value
             if(next!=null || active?.isCurrent(progress,now)!=true) turnValue.value=next
+            nextStop.update(progress, navigator.matchedSegment, accuracy, fixMs, now, speedKmh,
+                externalGuidance || turnValue.value != null)
         }
     }
 }

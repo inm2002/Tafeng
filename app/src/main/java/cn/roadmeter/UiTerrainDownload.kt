@@ -114,7 +114,7 @@ internal data class TerrainInspection(val plan: TerrainPlan? = null, val error: 
     val app=LocalContext.current.applicationContext
     val store=remember(app) { TerrainElevationStore(app) }
     val revision by TerrainElevationStore.revision.collectAsState()
-    return key(course,courseId) {
+    return key(course?.profileKey,courseId) {
         val result by produceState(TerrainInspection(),revision) {
             value=TerrainInspection()
             if(course!=null) {

@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.*
             SettingItem.Maps to if(offline)"离线优先" else "在线优先",
             SettingItem.Navigation to "转弯与偏航",
             SettingItem.Weather to provider,
+            SettingItem.Backup to "换机迁移",
             SettingItem.Feedback to if(debugEnabled)"调试已开启" else "诊断与日志",
             SettingItem.About to version
         )
@@ -100,6 +101,7 @@ import androidx.compose.ui.unit.*
             SettingItem.Weather -> open(SettingsArea.Weather)
             SettingItem.Capabilities -> capabilities()
             SettingItem.Battery -> battery()
+            SettingItem.Backup -> open(SettingsArea.Backup)
             SettingItem.Feedback -> diagnostics()
             SettingItem.About -> open(SettingsArea.About)
             SettingItem.Pause,SettingItem.Screen -> Unit

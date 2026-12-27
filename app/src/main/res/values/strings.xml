@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">踏风</string>
+    <string name="ride_focus_rule_type">骑行免打扰</string>
 </resources>

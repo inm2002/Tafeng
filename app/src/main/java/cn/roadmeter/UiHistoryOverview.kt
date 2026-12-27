@@ -34,7 +34,7 @@ import kotlinx.coroutines.withContext
 /** Compact report content; the page owns the single map behind the draggable sheet. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun HistoryOverview(data:TrainingReview,cache:ReportTraceCache,attempt:HistoryAttempt?=null,
-                                        onScores:(()->Unit)?=null) {
+                                        onScores:(()->Unit)?=null, highlights:@Composable ()->Unit={}) {
     val ride=data.ride
     val distanceKm = if (attempt == null) ride.recordedDistanceKm else attempt.distanceKm
     val showTimer = attempt == null && distanceKm == null
@@ -70,13 +70,13 @@ import kotlinx.coroutines.withContext
                     Row(Modifier.align(Alignment.CenterVertically),verticalAlignment=Alignment.Bottom,
                         horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                         if(distanceKm!=null) {
-                            ReportNumber(decimal(distanceKm,2),36,rc.ink,Modifier.weight(1f,fill=false))
+                            ReportNumber(decimal(distanceKm,2),36,Modifier.weight(1f,fill=false))
                             Text("km",Modifier.padding(bottom=7.dp),color=rc.muted,fontSize=13.sp)
                         } else if (showTimer) {
-                            ReportNumber(clockText(ride.movingSec),30,rc.ink)
+                            ReportNumber(clockText(ride.movingSec),30)
                         } else Text("距离未记录",color=rc.ink,fontSize=22.sp,fontWeight=FontWeight.SemiBold)
                     }
-                    if(onScores!=null) ScoreShortcut("历次成绩",onScores)
+                    if(onScores!=null) ScoreShortcut(if (attempt == null) "同路线对比" else "历次成绩", onScores)
                 }
             }
             if (attempt != null) {
@@ -107,11 +107,12 @@ import kotlinx.coroutines.withContext
                 else -> null
             }
             if (note!=null) Text(note,color=rc.muted,fontSize=12.sp,lineHeight=18.sp)
+            highlights()
         }
     }
 }
 
-@Composable private fun HistoryOverviewGrid(values:List<OverviewValue>) {
+@Composable internal fun HistoryOverviewGrid(values:List<OverviewValue>) {
     val scale=LocalDensity.current.fontScale
     val density=LocalDensity.current
     val measurer=rememberTextMeasurer()
@@ -137,13 +138,13 @@ import kotlinx.coroutines.withContext
     }
 }
 
-private data class OverviewValue(val label:String,val value:String,val unit:String,val duration:Boolean=false,val note:String?=null)
+internal data class OverviewValue(val label:String,val value:String,val unit:String,val duration:Boolean=false,val note:String?=null)
 
 @Composable private fun HistoryOverviewValue(value:OverviewValue,modifier:Modifier) {
     Column(modifier,verticalArrangement=Arrangement.spacedBy(2.dp)) {
         Text(value.label,color=rc.muted,fontSize=11.sp,lineHeight=15.sp)
         Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-            ReportNumber(value.value,if(value.duration)18 else 21,rc.ink,Modifier.alignByBaseline())
+            ReportNumber(value.value,if(value.duration)18 else 21,Modifier.alignByBaseline())
             if(value.value!="—" && value.unit.isNotEmpty())Text(value.unit,color=rc.muted,fontSize=10.sp,lineHeight=12.sp,modifier=Modifier.alignByBaseline())
         }
         value.note?.let { Text(it,color=rc.muted,fontSize=11.sp,lineHeight=15.sp) }

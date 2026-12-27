@@ -128,7 +128,7 @@ class CourseRejoinTest {
         assertEquals(120.0,nav.progress.remainingM!!,.2)
     }
 
-    @Test fun anotherDetourOntoTheOriginalApproachRestoresItsUpcomingTurn() {
+    private fun rejoinedOnExit(): CourseNavigator {
         val junction=p(150.0,0.0)
         val route=route(p(150.0,-130.0),junction,p(300.0,0.0))
             .copy(cues=listOf(CourseCue(junction,"右转")))
@@ -139,6 +139,41 @@ class CourseRejoinTest {
         for(t in 7..22)nav.at(p(90.0+(t-6)*5,0.0),t)
         assertEquals(CourseState.ON_ROUTE,nav.progress.state)
         assertNull(nav.progress.nextCueId)
+        return nav
+    }
+
+    @Test fun resumingBeforeTheSameTurnRestoresItUntilTheJunction() {
+        val nav = rejoinedOnExit()
+        nav.resume()
+        for (t in 50..64) {
+            val fix = nav.at(p(150.0, -60.0 + (t - 50) * 4), t)
+            assertEquals(CourseState.ON_ROUTE, fix.state)
+            assertEquals("fix $t", CourseTurn.RIGHT, fix.maneuver?.turn)
+        }
+    }
+
+    @Test fun ridingBackToTheApproachRestoresTheTurnWithoutPausing() {
+        val nav = rejoinedOnExit()
+        for (t in 23..27) nav.at(p(170.0 - (t - 22) * 4, 0.0), t)
+        for (t in 28..42) nav.at(p(150.0, -(t - 27) * 4.0), t)
+        for (t in 43..56) {
+            val fix = nav.at(p(150.0, -60.0 + (t - 42) * 4), t)
+            assertEquals("fix $t", CourseTurn.RIGHT, fix.maneuver?.turn)
+        }
+    }
+
+    @Test fun resumingWithOnlyJunctionJitterStillSuppressesThePassedTurn() {
+        val nav = rejoinedOnExit()
+        nav.resume()
+        for (t in 50..55) {
+            val fix = nav.at(p(150.0, if (t % 2 == 0) -4.0 else -1.0), t)
+            assertEquals(CourseState.ON_ROUTE, fix.state)
+            assertNull(fix.nextCueId)
+        }
+    }
+
+    @Test fun anotherDetourOntoTheOriginalApproachRestoresItsUpcomingTurn() {
+        val nav = rejoinedOnExit()
         nav.at(p(210.0,-70.0),30)
         assertEquals(CourseState.OFF_ROUTE,nav.at(p(212.0,-70.0),34).state)
         for(t in 50..57)nav.at(p(150.0,-75.0+(t-50)*4),t)

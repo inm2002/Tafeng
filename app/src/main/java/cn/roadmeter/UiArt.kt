@@ -42,9 +42,9 @@ import androidx.compose.ui.unit.dp
         },color=if(active) rc.ink else rc.muted,modifier=Modifier.size(21.dp))
     }
 }
-@Composable internal fun Sparkline(values:List<Double>,m:Modifier) {
+@Composable internal fun Sparkline(values:List<Double>,modifier:Modifier) {
     val color=rc.green
-    Canvas(m) {
+    Canvas(modifier) {
         val low=values.minOrNull() ?: return@Canvas
         val high=values.maxOrNull() ?: return@Canvas
         val path=Path()

@@ -29,6 +29,23 @@ class ReturnRouteTest {
         assertEquals(listOf(a, b, c), outbound.segments.single())
     }
 
+    @Test fun reverseDropsFreeFormDirectionsEvenWhenTheyContainPlaceNames() {
+        val places = listOf("River Bank", "Hilltop Café", "山顶咖啡店", "补水点")
+        val instructions = listOf("Keep left", "Slight right", "Left at the bank", "Finish here",
+            "Finish!", "终点线。", "Right onto Left Bank", "到终点咖啡店后右转", "过路口后靠左")
+        val cues = (places + instructions).map { CourseCue(b, it) }
+        val reversed = track.copy(cues = cues).reversedRoute("返程")
+        assertEquals(places.reversed(), reversed.cues.map { it.name })
+    }
+
+    @Test fun reverseDropsExplicitExitsWithoutGuessingAtLandmarks() {
+        val exits = listOf("1st Exit", "2nd exit", "23rd EXIT.", "第2个出口", "第 3 个出口！", "Take the 4th exit")
+        val places = listOf("2nd exit café", "第2个出口咖啡店", "Exit 2", "12nd exit")
+        val cues = (exits + places).map { CourseCue(b, it) }
+        val reversed = track.copy(cues = cues).reversedRoute("返程")
+        assertEquals(places.reversed(), reversed.cues.map { it.name })
+    }
+
     @Test fun reverseMapsOnlyVerifiedPauseBoundariesAndNeverDrawsMissingRoads() {
         val legs = listOf(listOf(a, b), listOf(b, c), listOf(RoutePoint(2.0, 2.0), RoutePoint(2.0, 2.001)))
         val outbound = BikeCourse("断点", legs, pauseJoins = mapOf(1 to 20_000L, 2 to 15_000L))

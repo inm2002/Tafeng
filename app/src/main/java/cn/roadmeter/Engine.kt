@@ -1,6 +1,7 @@
 package cn.roadmeter
 
 import android.Manifest
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -21,18 +22,17 @@ import kotlinx.coroutines.*
 internal fun needsRideLocationType(riding:Boolean, visible:Boolean, requestedTypes:Int) =
     riding && visible && (requestedTypes and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) == 0
 
-class Engine private constructor(private val app: Context) {
+class Engine private constructor(private val app: Application) {
     companion object {
         private const val WRITE_ERROR="写入失败，已暂停。检查可用空间后再继续或保存。"
         private const val CREATE_ERROR="创建新记录失败，请检查手机剩余空间后重试。"
         @Volatile private var instance: Engine?=null
         fun get(context: Context): Engine = instance ?: synchronized(this) {
-            instance ?: Engine(context.applicationContext).also { instance=it }
+            instance ?: Engine(context.applicationContext as Application).also { instance=it }
         }
     }
     val store=Store(app)
     internal val diagnostics=Diagnostics.get(app)
-    private var placeJob:Job?=null
     private val listeners=linkedSetOf<()->Unit>()
     private val handler=Handler(Looper.getMainLooper())
     private val writer = RecordingWriteQueue(
@@ -48,6 +48,7 @@ class Engine private constructor(private val app: Context) {
         if(diagnostics.enabled && checkpoint!=null) logDebugConfiguration("settings_changed")
     }
     internal val voiceEvents = RideEventQueue()
+    internal val riderNotice = kotlinx.coroutines.flow.MutableStateFlow<RiderNotice?>(null)
     internal var takeServiceSpeaker: (() -> RideVoice?)? = null
     private var endingVoice: RideVoice? = null
     private val releaseEndingVoice = Runnable {
@@ -56,30 +57,6 @@ class Engine private constructor(private val app: Context) {
         voice?.close()
     }
     private val engineScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
-    private val weatherRepository=WeatherRepository(app)
-    private var weatherConfig=weatherRepository.settings.config()
-    private var weatherQuotaNotice:String?=null
-    private var weatherQuotaRideNotice:String?=null
-    private fun updateWeatherQuota() {
-        val usage=if(weatherConfig.configured) weatherRepository.settings.usage() else null
-        weatherQuotaNotice=usage?.notice
-        weatherQuotaRideNotice=usage?.rideNotice
-    }
-    private var checkWeatherSource=true
-    // SharedPreferences holds listeners weakly. Keep the registration for this process-wide engine.
-    private val weatherConfigRegistration=weatherRepository.settings.observeConfig {
-        handler.post {
-            weatherConfig=weatherRepository.settings.config()
-            updateWeatherQuota()
-            nextAutoWeatherMs=0;checkWeatherSource=true
-            if(capturing) refreshWeather(false)
-            publish()
-        }
-    }
-    private var weatherSnapshot=weatherRepository.cached()
-    private var weatherLoading=false
-    private var weatherMessage=if(weatherSnapshot==null) "等待定位" else "已缓存天气 · 等待定位"
-    private var nextAutoWeatherMs=0L
     var live=Live()
         private set
     val ble=Ble(app) { publish() }
@@ -122,6 +99,7 @@ class Engine private constructor(private val app: Context) {
     private var ticking=false
     private var error: String?=null
     private val autoPauseDetector=AutoPauseDetector()
+    private val pauseMotion=ManualPauseMotion()
     private var lapSums=checkpoint?.let { store.lapSums(it) } ?: LongArray(4)
     private var totals=checkpoint?.let { store.rideTotals(it.id) } ?: RideTotals()
     private var trends=checkpoint?.let { store.restoreTrends(it) } ?: RideTrends()
@@ -146,126 +124,19 @@ class Engine private constructor(private val app: Context) {
         distance+=step; ascent+=gain; if(gap) {segment++; powerModel.reset()}
     }
     private val sampling = RideSampling(location, ble, diagnostics)
-    private val batterySamples=mutableListOf<BatterySample>()
-    private var batteryUsage:BatterySummary?=null
-    private val batteryRecorder=BatteryRecorder(app) { sample ->
-        val id=checkpoint?.id
-        if(id!=null && inRide()) {
-            batterySamples.add(sample)
-            batteryUsage=summarizeBattery(batterySamples)
-            writer.execute {
-                try { store.saveBattery(id,sample) }
-                catch(e:RuntimeException) { diagnostics.event("battery","write_failed",mapOf("rideId" to id,"type" to e.javaClass.simpleName)) }
-            }
-            diagnostics.event("battery","sample",mapOf("rideId" to id,"rideElapsedMs" to sample.rideElapsedMs,
-                "sampleMonotonicMs" to sample.monotonicMs,"batterySession" to sample.session,
-                "levelPercent" to sample.levelPercent,"temperatureC" to sample.temperatureC,
-                "plugged" to sample.plugged,"charging" to sample.charging,"screenOn" to sample.screenOn,
-                "powerSave" to sample.powerSave,"currentMa" to sample.currentMa,"scope" to "whole_phone"))
-            publish()
-        }
-    }
+    private val weather = RideWeather(app, engineScope, handler, location, ::inRide, { capturing }, ::publish)
+    private val battery = RideBattery(app, engineScope, store, writer, diagnostics, ::publish)
+
     private fun beginBatteryRecording() {
-        runCatching {
-            batteryRecorder.start { elapsed+if(inRide()) (SystemClock.elapsedRealtime()-lastClock).coerceAtLeast(0L) else 0L }
-        }.onFailure {
-            batteryRecorder.stop(false)
-            diagnostics.event("battery","unavailable",mapOf("type" to it.javaClass.simpleName))
-        }
+        val id = checkNotNull(checkpoint).id
+        battery.start(id, settings.getLong("batteryHistoryAfterMs", 0L), ::currentElapsedMs)
     }
+
     internal fun gnssDetail() = location.diagnostics()
     internal fun showSatelliteDetail(visible: Boolean) = location.showSatelliteDetail(visible)
     internal fun physicsProfile()=if(checkpoint!=null) rideProfile else riderProfile(settings)
-    private fun enrichWeatherPlace(snapshot:WeatherSnapshot?) {
-        if(snapshot==null || !snapshot.placeLabel.isNullOrBlank() || !has(Manifest.permission.ACCESS_FINE_LOCATION))return
-        if(placeJob?.isActive==true)return
-        // Publish the job before it can complete synchronously or notify listeners.
-        val job=engineScope.launch(start=CoroutineStart.LAZY) {
-            try {
-                drainLatestWeatherPlace(
-                    current={weatherSnapshot},
-                    allowed={has(Manifest.permission.ACCESS_FINE_LOCATION)},
-                    enrich={weatherRepository.enrichPlace(it)},
-                    apply={enriched ->
-                        weatherSnapshot=enriched
-                        diagnostics.event("weather","place",mapOf("place" to enriched.placeLabel,"source" to enriched.placeSource,
-                            "lat" to enriched.lat,"lon" to enriched.lon,"forecastAt" to enriched.current.timeMs))
-                        publish()
-                    },
-                    failure={error -> diagnostics.event("weather","place-error",mapOf("type" to error.javaClass.simpleName))}
-                )
-            } finally {
-                placeJob=null
-            }
-        }
-        placeJob=job
-        job.start()
-    }
-    private fun applicableWeather():WeatherHour? {
-        if(!has(Manifest.permission.ACCESS_FINE_LOCATION))return null
-        val lat=location.lat ?: return null
-        val lon=location.lon ?: return null
-        return weatherSnapshot?.takeIf { it.freshFor(lat,lon) }?.current
-    }
-    internal fun refreshWeather(force:Boolean=true) {
-        if(weatherLoading)return
-        if(!has(Manifest.permission.ACCESS_FINE_LOCATION)) {
-            weatherMessage="需要精确定位以获取附近天气"
-            if(force)publish()
-            return
-        }
-        val lat=location.lat; val lon=location.lon
-        if(lat==null || lon==null) {
-            weatherMessage=if(weatherSnapshot==null) "等待精确定位" else "已缓存天气 · 等待定位"
-            if(force)publish()
-            return
-        }
-        val now=SystemClock.elapsedRealtime()
-        if(!force && now<nextAutoWeatherMs)return
-        val riding=inRide()
-        val interval=if(riding && weatherConfig.configured) weatherConfig.intervalMinutes else 15
-        if(!force && !checkWeatherSource && weatherSnapshot?.needsRefresh(lat,lon,intervalMinutes=interval,riding=riding)==false)return
-        val revision=weatherConfig.revision
-        checkWeatherSource=false
-        nextAutoWeatherMs=maxOf(nextAutoWeatherMs,now+60_000L);weatherLoading=true;weatherMessage="正在更新天气"
-        diagnostics.event("weather","refresh",mapOf("manual" to force,"lat" to lat,"lon" to lon))
-        engineScope.launch {
-            try {
-                val result=weatherRepository.refresh(lat,lon,force,riding)
-                if(weatherRepository.settings.config().revision!=revision || result.error=="config_changed") {
-                    checkWeatherSource=true;nextAutoWeatherMs=0
-                    return@launch
-                }
-                weatherSnapshot=result.snapshot
-                updateWeatherQuota()
-                if(result.status==WeatherStatus.STALE || result.status==WeatherStatus.UNAVAILABLE)
-                    nextAutoWeatherMs=SystemClock.elapsedRealtime()+5*60_000L
-                else if(riding && result.snapshot!=null && result.status!=WeatherStatus.RATE_LIMITED) {
-                    val age=(System.currentTimeMillis()-result.snapshot.fetchedAtMs).coerceAtLeast(0)
-                    nextAutoWeatherMs=SystemClock.elapsedRealtime()+(interval*60_000L-age).coerceIn(1_000L,interval*60_000L)
-                }
-                diagnostics.event("weather","result",mapOf("status" to result.status.name,"error" to result.error,
-                    "source" to result.snapshot?.source,"fallback" to result.fallbackReason,
-                    "forecastAt" to result.snapshot?.current?.timeMs,"fetchedAt" to result.snapshot?.fetchedAtMs))
-                weatherMessage=if(result.fallbackReason!=null && result.status in setOf(WeatherStatus.FRESH,WeatherStatus.CACHED)) when(result.fallbackReason) {
-                    "budget" -> "和风额度已用完 · 当前使用 Open-Meteo"
-                    "http_401","http_403","invalid_key","credential_unavailable" -> "请检查和风配置 · 当前使用 Open-Meteo"
-                    else -> "和风暂不可用 · 当前使用 Open-Meteo"
-                } else when(result.status) {
-                    WeatherStatus.FRESH -> if(result.snapshot?.source=="和风天气") "附近天气实况" else "附近天气预报"
-                    WeatherStatus.CACHED -> "已保存的附近天气"
-                    WeatherStatus.RATE_LIMITED -> "刚刚刷新过，请稍后再试"
-                    WeatherStatus.STALE -> weatherUnavailableText(result.error, cached = true)
-                    WeatherStatus.INVALID_LOCATION -> "等待精确定位"
-                    WeatherStatus.UNAVAILABLE -> weatherUnavailableText(result.error, cached = false)
-                }
-            } catch(_:Exception) { weatherMessage="天气暂不可用 · 可稍后重试" }
-            finally {
-                weatherLoading=false;publish();enrichWeatherPlace(weatherSnapshot)
-                if(checkWeatherSource && capturing) handler.post { refreshWeather(false) }
-            }
-        }
-    }
+    internal fun refreshWeather(force: Boolean = true) = weather.refresh(force)
+
     internal fun refreshActiveLocation() {
         if(!capturing) return
         location.start(full=inRide() || previewFull)
@@ -300,7 +171,7 @@ class Engine private constructor(private val app: Context) {
             }
             val t=SystemClock.elapsedRealtime()
             updateClock(t)
-            if(inRide()) batteryRecorder.tick(t)
+            if(inRide()) battery.tick(t)
             // Resolve a skipped moving fix before taking the checkpoint. onFix may change ride state.
             if(state=="recording" && recordingClock.due(elapsed))location.finishRecordingWindow(t)
             autoPause()
@@ -316,7 +187,7 @@ class Engine private constructor(private val app: Context) {
                 val slot=if(state=="recording") recordingClock.take(elapsed) else null
                 val sample = slot?.let {
                     sampling.capture(next, it, t, segmentStartMs, powerModel, rideProfile,
-                        applicableWeather(), weatherSnapshot?.source)
+                        weather.applicable(), weather.snapshot?.source)
                 }
                 trends.advance(next.elapsedMs/1000)
                 val results = if (sample == null) emptyList() else course.segments.sample(sample,location.accuracyM)
@@ -346,7 +217,7 @@ class Engine private constructor(private val app: Context) {
                 "powerAgeMs" to ble.powerAtMs?.let { t-it },"hrAgeMs" to ble.hrAtMs?.let { t-it },
                 "fixAgeMs" to location.fixAtMs.takeIf { it>0 }?.let { t-it },"weatherApplicable" to live.weatherApplicable))
             if(ticking) {
-                val current=elapsed+(SystemClock.elapsedRealtime()-lastClock).coerceAtLeast(0)
+                val current = currentElapsedMs()
                 val delay=if(state=="recording") recordingClock.delayMs(current)
                     else if(inRide()) 1000L-current%1000 else 1000L
                 handler.postDelayed(this,delay)
@@ -365,15 +236,7 @@ class Engine private constructor(private val app: Context) {
         diagnostics.setRide(checkpoint?.id,checkpoint?.start)
         diagnostics.event("ride","engine_open",mapOf("state" to state,"recoveredId" to checkpoint?.id))
         if(checkpoint!=null) logDebugConfiguration("engine_recovered")
-        engineScope.launch {
-            val cached=weatherRepository.loadCached()
-            if(weatherSnapshot==null && cached!=null) {
-                weatherSnapshot=cached;weatherMessage="缓存天气 · 等待当前位置"
-            }
-            updateWeatherQuota()
-            publish()
-            enrichWeatherPlace(weatherSnapshot)
-        }
+        weather.loadCached()
         val c=checkpoint
         if(c!=null && c.state=="recording") {
             trends.pauseAt(c.elapsedMs/1000)
@@ -442,13 +305,15 @@ class Engine private constructor(private val app: Context) {
         publish()
     }
     private fun inRide()=state=="recording" || state=="paused" || state=="autoPaused"
+    private fun currentElapsedMs(): Long =
+        if (inRide()) elapsed + (SystemClock.elapsedRealtime() - lastClock).coerceAtLeast(0L) else elapsed
+
     internal fun displayActiveMs(now:Long):Long =
         if(state=="recording" && !stoppingRecording) active+(now-lastClock).coerceAtLeast(0L) else active
 
     internal fun nextSampleInMs(): Long? {
         if (state != "recording" || stoppingRecording) return null
-        val now = elapsed + (SystemClock.elapsedRealtime() - lastClock).coerceAtLeast(0L)
-        return recordingClock.delayMs(now)
+        return recordingClock.delayMs(currentElapsedMs())
     }
 
     private fun updateClock(t:Long=SystemClock.elapsedRealtime()) {
@@ -530,7 +395,7 @@ class Engine private constructor(private val app: Context) {
         val c=writes.committed ?: return
         diagnostics.event("storage","write_failed",mapOf("rideId" to c.id,"error" to failure.toString()))
         course.segments.interruptForRecovery()
-        batteryRecorder.stop(false)
+        battery.stop(false)
         checkpoint=c; state="recovery"; elapsed=c.elapsedMs; active=c.activeMs
         distance=c.distance; ascent=c.ascent; segment=c.segment; climbData=c.hasClimbData || ascent>0.0
         error=WRITE_ERROR
@@ -548,7 +413,11 @@ class Engine private constructor(private val app: Context) {
         publish()
     }
     private fun has(permission:String)=app.checkSelfPermission(permission)==PackageManager.PERMISSION_GRANTED
+    // Android 8–9 use the untyped startForeground() overload.
+    internal fun canStartService(mask: Int = serviceTypes()) = mask != 0 || Build.VERSION.SDK_INT < 29
+
     internal fun serviceTypes(): Int {
+        if (Build.VERSION.SDK_INT < 29) return 0
         val lm=app.getSystemService(LocationManager::class.java)
         val enabled=runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)
         var mask=0
@@ -562,7 +431,7 @@ class Engine private constructor(private val app: Context) {
     }
     private fun canLaunch(): Boolean {
         error=null
-        if(serviceTypes()==0) {
+        if(!canStartService()) {
             error="请开启精确定位或允许连接附近设备"; publish(); return false
         }
         return true
@@ -572,7 +441,7 @@ class Engine private constructor(private val app: Context) {
     private fun launchRecordingService() {
         try {
             val mask=serviceTypes()
-            if(mask==0) throw SecurityException("missing source")
+            if(!canStartService(mask)) throw SecurityException("missing source")
             app.startForegroundService(Intent(app,RideService::class.java))
             requestedServiceTypes=mask
         } catch(_:RuntimeException) {
@@ -587,7 +456,7 @@ class Engine private constructor(private val app: Context) {
         diagnostics.event("service","start_failed",mapOf("state" to state))
         if(inRide()) {
             updateClock()
-            batteryRecorder.stop()
+            battery.stop()
             val event=if(state=="recording") RideEvent(updated().last,false,"interrupted") else null
             if(event!=null) trends.pauseAt(elapsed/1000)
             saveBoundary(updated().copy(state="recovery"), event) {
@@ -626,7 +495,7 @@ class Engine private constructor(private val app: Context) {
     fun restart() {
         if (writer.pending || state != "paused") return
         val id = checkpoint?.id ?: return
-        batteryRecorder.stop(false)
+        battery.stop(false)
         afterWrites {
             startRecord(id)
             if (state == "paused") beginBatteryRecording()
@@ -670,7 +539,7 @@ class Engine private constructor(private val app: Context) {
         stopEndingVoice()
         voiceEvents.clear()
         queueVoice(RideVoiceEvent.Start)
-        batterySamples.clear(); batteryUsage=null
+        battery.reset()
         beginBatteryRecording()
         totals=RideTotals(); trends=RideTrends()
         lapSums=LongArray(4); clearRecentPower(); autoPauseDetector.reset()
@@ -706,8 +575,7 @@ class Engine private constructor(private val app: Context) {
             if(!canLaunch()) return
             elapsed=c.elapsedMs+(System.currentTimeMillis()-c.last).coerceAtLeast(0L)
             lastClock=SystemClock.elapsedRealtime()
-            batterySamples.clear(); batterySamples.addAll(previous)
-            batteryUsage=summarizeBattery(batterySamples)
+            battery.reset(previous)
         }
         changeRunning("recording") {
             beginBatteryRecording()
@@ -746,6 +614,10 @@ class Engine private constructor(private val app: Context) {
         // Provider callbacks normally do this as soon as GPS is enabled. Keep a fallback
         // for providers that deliver a fix without first reporting the state change.
         if(checkLocationOnFix && appForeground && inRide()) refreshLocationType()
+        if (state == "paused" && !stoppingRecording && !writer.pending) {
+            pauseMotion.accept(SystemClock.elapsedRealtime(),location.fixAtMs,location.speedKmh,
+                location.accuracyM.takeIf {location.status is GpsSignal.Fix},location.lat,location.lon)
+        }
         if (state == "recording" && location.hasTerrainFix) climbData = true
         if(inRide()) autoPause()
         if(!stoppingRecording && state=="recording" && location.fixAtMs>=segmentStartMs)
@@ -822,7 +694,7 @@ class Engine private constructor(private val app: Context) {
         if (writer.pending) return
         diagnostics.event("operation","finish",mapOf("state" to state))
         if(checkpoint==null) return
-        updateClock(); batteryRecorder.stop()
+        updateClock(); battery.stop()
         if(state=="recovery" && !persistInterruption()) { publish();return }
         val c=updated()
         val event=if(state=="recording") RideEvent(c.last,false,"finish") else null
@@ -867,7 +739,7 @@ class Engine private constructor(private val app: Context) {
         if (writer.pending || (state != "paused" && state != "recovery")) return
         diagnostics.event("operation","discard",mapOf("state" to state))
         val c = checkpoint ?: return
-        batteryRecorder.stop(false)
+        battery.stop(false)
         var removed = false
         afterWrites(persist = { removed = store.discard(c) }) {
             if (removed) {
@@ -882,7 +754,7 @@ class Engine private constructor(private val app: Context) {
     private fun reset() {
         voiceEvents.clear()
         course.segments.end();course.finish()
-        batteryRecorder.stop(false); batterySamples.clear(); batteryUsage=null
+        battery.reset()
         diagnostics.setRide(null)
         writes=RecordingWrites(null)
         checkpoint=null; rideProfile=null; state="idle"; elapsed=0; active=0; distance=0.0; ascent=0.0
@@ -916,10 +788,10 @@ class Engine private constructor(private val app: Context) {
             now-stamp in 0L until 3000L && recentPower.peekLast()?.first!=stamp)
             recentPower.addLast(stamp to watts)
         power3s=if(recentPower.isEmpty()) null else (recentPower.sumOf {it.second.toDouble()}/recentPower.size).roundToInt()
-        val weather=applicableWeather()
-        val wind=windComponents(location.speedKmh,location.headingDegrees,weather?.windSpeedMps,weather?.windFromDegrees)
+        val currentWeather = weather.applicable()
+        val wind=windComponents(location.speedKmh,location.headingDegrees,currentWeather?.windSpeedMps,currentWeather?.windFromDegrees)
         val profile=physicsProfile()
-        val estimate=sampling.resistance(weather,profile)
+        val estimate=sampling.resistance(currentWeather,profile)
         val displaySpeed=location.displaySpeedKmh(now)
         // A GPS fix can arrive between recorder ticks. Pair its distance with the current
         // active clock without advancing the persistent checkpoint or counting pauses.
@@ -929,6 +801,7 @@ class Engine private constructor(private val app: Context) {
         val speedChanged=live.speedObservedMs!=location.displayObservedMs || live.speedKmh!=displaySpeed
         val newReading=speedChanged || generated!=live.estimateGeneratedMs || live.fixMeasurementMs!=location.fixAtMs || live.powerPacketMs!=ble.powerAtMs ||
             live.cadencePacketMs!=ble.cadenceAtMs || live.hr!=ble.hr
+        if(state!="paused" || live.state!="paused" || live.rideId!=c?.id)pauseMotion.reset()
         live=Live(state,c?.id,c?.start ?: 0L,elapsed/1000,active/1000,distance,ascent,
             displaySpeed,location.grade,location.altitude,ble.power,
             power3s.takeIf { ble.power!=null },
@@ -944,12 +817,13 @@ class Engine private constructor(private val app: Context) {
             rideAvgEstimate=totals.avgEstimate,ridePeakEstimate=totals.peakEstimate,
             recentSpeedSeries=if(c==null) emptyList() else trends.speedSeries,
             pressureHpa=location.pressureHpa,hasBarometer=location.hasBarometer,headingDeg=location.headingDegrees,
-            weather=weatherSnapshot,weatherStatus=weatherMessage,
-            weatherRefreshing=weatherLoading,headwindMps=wind?.headwindMps,estimatedPowerW=estimate?.steadyPowerWatts,weatherApplicable=weather!=null,
+            weather=weather.snapshot,weatherStatus=weather.message,
+            weatherRefreshing=weather.loading,headwindMps=wind?.headwindMps,estimatedPowerW=estimate?.steadyPowerWatts,weatherApplicable=currentWeather!=null,
             estimate3=short, estimate30=powerModel.long.takeIf { state=="recording" },hasClimbData=climbData,personalFactor=powerModel.factor!=RidePowerEstimate.defaultFactor,
             estimatedWithStandardDensity=estimate?.usedStandardDensity==true,
-            battery=batteryRecorder.latest.takeIf { inRide() },batteryUsage=batteryUsage,weatherQuotaNotice=weatherQuotaNotice,
-            weatherQuotaRideNotice=weatherQuotaRideNotice,
+            battery=battery.latest,batteryUsage=battery.usage,endurance=battery.endurance(now),
+            weatherQuotaNotice=weather.quotaNotice,
+            weatherQuotaRideNotice=weather.quotaRideNotice,
             cadencePacketMs=ble.cadenceAtMs,powerPacketMs=ble.powerAtMs,fixMeasurementMs=location.fixAtMs,
             fixReceivedMs=location.fixReceivedMs,publishedMs=now,
             fixPublishedMs=if(live.fixMeasurementMs==location.fixAtMs)live.fixPublishedMs else now,
@@ -960,7 +834,7 @@ class Engine private constructor(private val app: Context) {
             estimateGeneratedMs=generated,estimatePublishedMs=if(generated!=null && generated!=live.estimateGeneratedMs)now else live.estimatePublishedMs,
             estimateMissing=if(profile==null)"profile_missing" else powerModel.missingReason ?: location.gradeMissingReason.takeIf {powerModel.instant==null},
             heightMissing=location.heightMissingReason.takeUnless {location.hasTerrainFix},
-            operationPending=writer.pending,
+            operationPending=writer.pending,pausedMotion=pauseMotion.visible(now),
             recordingError=error.takeIf { c!=null },recordedSpeedKmh=location.speedKmh,speedObservedMs=location.displayObservedMs,
             speedReceivedMs=location.displayReceivedMs,speedPublishedMs=if(speedChanged)now else live.speedPublishedMs)
         notifyListeners(newReading)

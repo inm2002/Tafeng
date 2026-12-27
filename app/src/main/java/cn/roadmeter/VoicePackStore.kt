@@ -162,13 +162,11 @@ internal class VoicePackStore(context:Context) {
                 val payload=File(staging,"payload").apply {mkdirs()}
                 try {
                     require(uri.scheme in setOf("content","file")) {"请选择本地语音包文件"}
-                    if(directory.usableSpace<32L*1024*1024)throw VoicePackException("pack_space","存储空间不足，请先释放空间")
                     app.contentResolver.openAssetFileDescriptor(uri,"r")?.use { descriptor ->
                         val total=descriptor.length.takeIf {it>=0}
                         if(total!=null && total>VOICE_PACK_MAX_BYTES)throw VoicePackException("pack_invalid","语音包不能超过 256 MB")
-                        if(total!=null && directory.usableSpace<total+16L*1024*1024)throw VoicePackException("pack_space","存储空间不足，请先释放空间")
                         updates.trySend(VoicePackImportProgress(VoicePackImportPhase.Reading,0,total))
-                        descriptor.createInputStream().use {input ->VoicePackArchive.copy(input,archive,check) {bytes ->
+                        descriptor.createInputStream().use {input ->VoicePackArchive.copy(input,archive,check,total) {bytes ->
                             updates.trySend(VoicePackImportProgress(VoicePackImportPhase.Reading,bytes,total))
                         }}
                     } ?: throw VoicePackException("pack_invalid","无法打开语音包，请重新选择文件")

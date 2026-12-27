@@ -6,7 +6,6 @@ import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
-import java.util.UUID
 
 // The optional part must not leave an itinerary waiting indefinitely on a stalled connection.
 internal class LandmarkProgress(private val clock: () -> Long) {
@@ -40,33 +39,9 @@ internal suspend fun MapPackDownloads.fetchLandmarks(
 internal suspend fun stageLandmarks(
     root: File, expected: Long?, input: () -> InputStream?, validate: (File) -> Boolean, publish: (File) -> Unit
 ) {
-    val stage = File(root, ".import-" + UUID.randomUUID())
-    if (!stage.mkdir()) throw IOException("无法准备地名文件")
-    try {
-        val file = File(stage, MapsforgePoi.FILE_NAME)
-        val limit = root.usableSpace - mapSpaceReserve
-        if (expected != null && expected !in 1..limit) throw IOException("地名文件所需空间不足")
-        var copied = 0L
-        val source = input() ?: throw IOException("无法打开地名文件")
-        source.use { stream ->
-            file.outputStream().use { out ->
-                val buffer = ByteArray(128 * 1024)
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val n = stream.read(buffer)
-                    if (n < 0) break
-                    copied += n
-                    if (copied > (expected ?: limit)) throw IOException("地名文件大小异常")
-                    out.write(buffer, 0, n)
-                }
-                out.fd.sync()
-            }
-        }
-        if (copied == 0L || (expected != null && copied != expected) || !validate(file))
-            throw IOException("地名文件不完整或不匹配")
+    stageMapFile(root, MapPart.LANDMARKS, expected, input) { _, file ->
+        if (!validate(file)) throw IOException("地名文件不完整或不匹配")
         currentCoroutineContext().ensureActive()
         publish(file)
-    } finally {
-        stage.deleteRecursively()
     }
 }

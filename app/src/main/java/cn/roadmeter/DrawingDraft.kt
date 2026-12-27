@@ -62,7 +62,7 @@ internal data class DrawingDraft(
         val pointCount = if (legs.isEmpty()) path.size else geometry.size + path.size - 1
         require(pointCount + cueCount <= 100_000) { "路线过长，请撤销最后一点或分开保存。" }
         require(cueCount <= 2000) { "转向点过多，请分开保存路线。" }
-        require(cues.all { it.name.length in 1..256 && validWeatherCoordinates(it.point.lat,it.point.lon) }) { "转向信息无效，请重试。" }
+        require(cues.all { it.name.length in 1..maxCourseNameLength && validWeatherCoordinates(it.point.lat,it.point.lon) }) { "转向信息无效，请重试。" }
         return copy(legs=legs + DrawingLeg(path,routed,cues), pending=null)
     }
 }

@@ -35,6 +35,7 @@ internal enum class SettingsArea(val title:String) {
     Weather("天气数据源"),
     Voice("语音播报"),
     Navigation("导航与赛段弹窗"),
+    Backup("备份与恢复"),
     About("关于踏风")
 }
 
@@ -62,6 +63,7 @@ internal fun Modifier.onSettingsEnter(action:()->Unit) = onPreviewKeyEvent { eve
             current == SettingsArea.Weather -> WeatherSettingsScreen {changeArea(null)}
             current == SettingsArea.Layout -> DashboardLayoutEditor(p,onSaved={changeArea(null)},close={changeArea(null)})
             current == SettingsArea.About -> AboutScreen { changeArea(null) }
+            current == SettingsArea.Backup -> LocalBackupScreen { changeArea(null) }
             else -> key(current) {
                 SettingsFrame(current.title, { changeArea(null) }) {
                     Page {

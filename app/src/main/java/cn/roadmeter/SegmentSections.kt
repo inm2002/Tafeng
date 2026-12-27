@@ -137,12 +137,13 @@ internal class SegmentSelection(private val group: BikeCourse) {
     fun selected(name: String, from: Double, to: Double): BikeCourse {
         val lines = mutableListOf<List<RoutePoint>>()
         val pauses = mutableMapOf<Int, Long>()
-        group.segments.forEachIndexed { i, _ ->
+        group.segments.forEachIndexed { i, line ->
             val low = maxOf(from, offsets[i].toDouble())
             val high = minOf(to, offsets[i + 1] - 1.0)
             if (high > low) {
                 if (lines.isNotEmpty()) group.pauseJoins[i]?.let { pauses[lines.size] = it }
-                lines.add(slice.section(low, high))
+                val path = slice.section(low, high)
+                lines.add(if (line is ElevatedLine) line.clipped(path, low - offsets[i], high - offsets[i]) else path)
             }
         }
         return BikeCourse(name, lines, pauseJoins = pauses)

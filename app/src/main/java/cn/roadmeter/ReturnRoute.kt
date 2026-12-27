@@ -5,12 +5,16 @@ private val directionNote = Regex(
     RegexOption.IGNORE_CASE
 )
 
+private fun CourseCue.outboundOnly(): Boolean =
+    CourseManeuver.parse(name) != null || CourseManeuver.standaloneExit(name) != null ||
+        directionNote.containsMatchIn(name)
+
 /** The navigator derives turns again from the reversed geometry. A waypoint may
  * also contain free-form instructions which the standard GPX parser didn't recognise. */
 internal fun BikeCourse.reversedRoute(title: String): BikeCourse = BikeCourse(
     name = title,
-    segments = segments.asReversed().map { it.reversed() },
-    cues = cues.asReversed().filterNot { CourseManeuver.parse(it.name) != null || directionNote.containsMatchIn(it.name) },
+    segments = segments.asReversed().map { it.reversedCourseLine() },
+    cues = cues.asReversed().filterNot { it.outboundOnly() },
     pauseJoins = pauseJoins.filterKeys { validPauseJoin(it) != null }.mapKeys { segments.size - it.key }
 )
 

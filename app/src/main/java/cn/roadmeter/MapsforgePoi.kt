@@ -1,6 +1,5 @@
 package cn.roadmeter
 
-import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import org.mapsforge.core.model.BoundingBox
 import org.mapsforge.core.model.LatLong
@@ -17,9 +16,7 @@ internal object MapsforgePoi {
     const val FILE_NAME = "landmarks.poi"
 
     fun open(file: File): Reader? = try {
-        if (!file.isFile) null else Reader(SQLiteDatabase.openDatabase(file.path, null,
-            SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
-            DatabaseErrorHandler { /* A damaged index must not delete the installed file. */ }))
+        if (!file.isFile) null else Reader(file.openMapDatabase())
     } catch (_: RuntimeException) { null }
 
     fun validate(file: File, pack: OfflineMapPack): Boolean = try {

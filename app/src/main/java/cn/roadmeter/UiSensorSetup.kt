@@ -86,11 +86,8 @@ private fun checkPhone(context: Context): PhoneCheck {
     val bluetooth = if (!hardware || modern && !permissionOk) null else try {
         context.getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == true
     } catch (_: SecurityException) { null }
-    val location = if (modern) null else {
-        val manager = context.getSystemService(LocationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 28) manager?.isLocationEnabled == true
-        else Settings.Secure.getInt(context.contentResolver, Settings.Secure.LOCATION_MODE, 0) != Settings.Secure.LOCATION_MODE_OFF
-    }
+    val location = if (modern) null else
+        context.getSystemService(LocationManager::class.java).legacyBleLocationEnabled() == true
     return PhoneCheck(hardware, permissionOk, bluetooth, location)
 }
 
@@ -203,7 +200,7 @@ internal fun DeviceScreen(ble: Ble, revision: Int, requestAccess: () -> Unit, ba
         Panel {
             Section(connectionTestTitle(working,sensor.status))
             Digits(if (valid) sensor.value.toString() + " " + unitFor(role) else "— " + unitFor(role), 31,
-                if (working) rc.green else rc.ink)
+                color=if (working) rc.green else rc.ink)
             if (role == "power" && valid && ble.cadence != null) ValueRow("踏频", ble.cadence.toString() + " rpm")
             if (!working) Label(if (role == "power") "转动曲柄唤醒功率计" else "检查心率设备是否贴合皮肤")
         }
@@ -307,7 +304,7 @@ internal fun DeviceScreen(ble: Ble, revision: Int, requestAccess: () -> Unit, ba
                                 RoadSymbol(icon, sensorAccent(icon))
                                 Text(reading.status.substringBefore(" · ").ifBlank {"等待连接"},color=rc.ink,fontSize=15.sp)
                             }
-                            Digits(reading.value?.let {"$it ${unitFor(role)}"} ?: "— ${unitFor(role)}",32,rc.ink)
+                            Digits(reading.value?.let {"$it ${unitFor(role)}"} ?: "— ${unitFor(role)}",32)
                             ValueRow("设备电量", reading.battery)
                             if(role=="power" && reading.value!=null && ble.cadence!=null)ValueRow("踏频","${ble.cadence} rpm")
                             if(reading.value==null)Label(if(role=="power")"转动曲柄唤醒功率计。" else "戴好心率带或臂带。使用手表时，请开启蓝牙心率广播。")
@@ -417,7 +414,7 @@ private fun sensorIcon(role:String) = if(role=="power") RoadIcon.Power else Road
         .clickable(role=Role.Button,onClickLabel="查看${title}详情",onClick=open)) {
         val stacked=maxWidth.value/LocalDensity.current.fontScale < 252f
         val metrics:@Composable ()->Unit={
-            reading.value?.let { Digits("$it ${unitFor(kind)}",20,rc.ink) }
+            reading.value?.let { Digits("$it ${unitFor(kind)}",20) }
             if(charge!=null) Label(if(low)"电量低 · $charge%" else "电量 $charge%",color=if(low)rc.warning else rc.muted)
         }
         Row(Modifier.fillMaxWidth().heightIn(min=76.dp).padding(vertical=12.dp),

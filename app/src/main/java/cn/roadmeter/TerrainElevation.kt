@@ -6,6 +6,7 @@ internal const val terrainSourceAttributionUrl = "https://github.com/tilezen/joe
 internal const val terrainTileLimit = 128
 internal const val terrainAreaTileLimit = 1024
 internal const val terrainTileByteLimit = 256 * 1024
+internal const val terrainRiseThresholdM = 3.0
 private const val terrainSpacingM = 30.0
 private const val terrainPointLimit = 30_000
 private const val terrainPixels = 4096 * 256
@@ -68,51 +69,57 @@ internal data class TerrainManifest(val points: List<TerrainPosition>, val tiles
 /** Keeps a pending save tied to this lifetime of its course, even if the content ID is reimported. */
 internal class TerrainSaveRequest
 
-/** Sample by chainage regardless of GPX vertex density. Separate tracks never acquire a connecting edge. */
-internal fun terrainManifest(course: BikeCourse): TerrainManifest {
-    val points = ArrayList<TerrainPosition>()
-    val tiles = LinkedHashSet<TerrainTile>()
-    fun rejected(reason: String) = TerrainManifest(emptyList(), emptySet(), reason)
-    fun add(distance: Double, segment: Int, lat: Double, lon: Double): Boolean {
-        val pixel = terrainPixel(lat, lon)
-        pixel?.visitPixels { tile, _, _, _ -> tiles += tile }
-        points += TerrainPosition(distance, segment, pixel)
-        return points.size <= terrainPointLimit && tiles.size <= terrainTileLimit
-    }
+/** Sample each source at the same distances. Edge i joins vertices i-1 and i of one segment. */
+internal fun sampleTerrainPath(
+    course: BikeCourse,
+    emit: (distanceM: Double, segment: Int, edge: Int, edgeM: Double, fraction: Double) -> Boolean
+): String? {
     val oversized = "路书范围过大，可截取一段路线下载高程。"
     var total = 0.0
+    var count = 0
     for ((segment, line) in course.segments.withIndex()) {
-        if (line.size < 2) continue
-        var hasEdge = false
+        var lastEdge = 0
+        var lastLength = 0.0
         var next = total + terrainSpacingM
         for (i in 1 until line.size) {
             val a = line[i - 1]
             val b = line[i]
             val distance = 1000 * weatherDistanceKm(a.lat, a.gpsLongitude(), b.lat, b.gpsLongitude())
-            if (!distance.isFinite()) return rejected("路书包含无效坐标。")
+            if (!distance.isFinite()) return "路书包含无效坐标。"
             if (distance == 0.0) continue
-            if (!hasEdge) {
-                if (!add(total, segment, a.lat, a.gpsLongitude())) return rejected(oversized)
-                hasEdge = true
-            }
+            if (lastEdge == 0 && (++count > terrainPointLimit || !emit(total, segment, i, distance, 0.0))) return oversized
             val end = total + distance
-            if (end > terrainPointLimit * terrainSpacingM) return rejected(oversized)
-            val longitudeDelta = ((b.gpsLongitude() - a.gpsLongitude() + 540) % 360) - 180
-            while (next < end && distance > 0) {
+            if (end > terrainPointLimit * terrainSpacingM) return oversized
+            while (next < end) {
                 val t = (next - total) / distance
-                if (!add(next, segment, a.lat + (b.lat - a.lat) * t, a.gpsLongitude() + longitudeDelta * t)) return rejected(oversized)
+                if (++count > terrainPointLimit || !emit(next, segment, i, distance, t)) return oversized
                 next += terrainSpacingM
             }
             total = end
+            lastEdge = i
+            lastLength = distance
         }
-        if (hasEdge && points.last().distanceM != total && !add(total, segment, line.last().lat, line.last().gpsLongitude())) return rejected(oversized)
+        if (lastEdge != 0 && (++count > terrainPointLimit || !emit(total, segment, lastEdge, lastLength, 1.0))) return oversized
     }
-    val issue = when {
-        points.size < 2 || total <= 0 -> "路书没有可分析的路线。"
-        tiles.isEmpty() -> "这条路线位于地形数据覆盖范围之外。"
-        else -> null
+    return if (count < 2 || total <= 0) "路书没有可分析的路线。" else null
+}
+
+internal fun terrainManifest(course: BikeCourse): TerrainManifest {
+    val points = ArrayList<TerrainPosition>()
+    val tiles = LinkedHashSet<TerrainTile>()
+    val issue = sampleTerrainPath(course) { distance, segment, edge, _, t ->
+        val line = course.segments[segment]
+        val a = line[edge - 1]
+        val b = line[edge]
+        val delta = ((b.gpsLongitude() - a.gpsLongitude() + 540) % 360) - 180
+        val pixel = if (t == 1.0) terrainPixel(b.lat, b.gpsLongitude())
+            else terrainPixel(a.lat + (b.lat - a.lat) * t, a.gpsLongitude() + delta * t)
+        pixel?.visitPixels { tile, _, _, _ -> tiles += tile }
+        points += TerrainPosition(distance, segment, pixel)
+        tiles.size <= terrainTileLimit
     }
-    return TerrainManifest(points, tiles, issue)
+    if (issue != null) return TerrainManifest(emptyList(), emptySet(), issue)
+    return TerrainManifest(points, tiles, if (tiles.isEmpty()) "这条路线位于地形数据覆盖范围之外。" else null)
 }
 
 internal data class TerrainPlan(val manifest: TerrainManifest, val missingTiles: Int, val cachedBytes: Long,
@@ -132,9 +139,21 @@ internal data class TerrainClimb(val startM: Double, val endM: Double, val gainM
 internal data class TerrainReading(val distanceM: Double, val elevationM: Double?, val gradePct: Double?, val climbNumber: Int?)
 internal class TerrainProfile(
     val samples: List<TerrainSample>, val totalAscentM: Double?, val coverage: Double, val climbs: List<TerrainClimb>,
-    private val rising: DoubleArray, private val covered: DoubleArray
+    private val rising: DoubleArray, private val covered: DoubleArray, val fromGpx: Boolean = false
 ) {
     fun currentClimb(distanceM: Double) = climbs.firstOrNull { distanceM >= it.startM && distanceM < it.endM }
+
+    /** A disconnected track can have the same mileage on both sides of a gap. */
+    fun climbAhead(at: Double, segment: Int): TerrainClimb? {
+        if (samples.isEmpty() || !at.isFinite() || samples[sampleIndex(at)].segment != segment) return null
+        val index = climbs.binarySearchBy(at) { it.startM }
+        if (index >= 0) return null
+        val insert = -index - 1
+        if (insert > 0 && at < climbs[insert - 1].endM) return null
+        val next = climbs.getOrNull(insert) ?: return null
+        if (samples[sampleIndex(next.startM)].segment != segment) return null
+        return next.takeIf { remainingAscentM(at, it.startM) != null }
+    }
 
     /** Read the plotted (smoothed) profile. Never interpolate across missing DEM cells or GPX track breaks. */
     fun readingAt(distanceM: Double): TerrainReading? {
@@ -196,7 +215,7 @@ internal fun terrainElevation(argb: Int): Double? {
 }
 
 /** Hysteresis rejects DEM ripple; broad summits or descents close a climb. Gaps split every calculation. */
-internal fun analyzeTerrain(raw: List<TerrainSample>): TerrainProfile {
+internal fun analyzeTerrain(raw: List<TerrainSample>, fromGpx: Boolean = false): TerrainProfile {
     val samples = raw.mapIndexed { i, cur ->
         val a = raw.getOrNull(i - 1)
         val b = raw.getOrNull(i + 1)
@@ -232,7 +251,7 @@ internal fun analyzeTerrain(raw: List<TerrainSample>): TerrainProfile {
             i++
             coverage[i] = samples[i].distanceM - samples[i - 1].distanceM
         }
-        runs(first, i, 3.0, Double.POSITIVE_INFINITY) { a, b ->
+        runs(first, i, terrainRiseThresholdM, Double.POSITIVE_INFINITY) { a, b ->
             var previousHigh = height(a)
             for (j in a + 1..b) {
                 val nextHigh = max(previousHigh, height(j))
@@ -255,5 +274,5 @@ internal fun analyzeTerrain(raw: List<TerrainSample>): TerrainProfile {
     val distance = samples.lastOrNull()?.distanceM ?: 0.0
     val measured = coverage.lastOrNull() ?: 0.0
     return TerrainProfile(samples, rises.lastOrNull()?.takeIf { measured > 0 },
-        if (distance > 0) (measured / distance).coerceIn(0.0, 1.0) else 0.0, climbs, rises, coverage)
+        if (distance > 0) (measured / distance).coerceIn(0.0, 1.0) else 0.0, climbs, rises, coverage, fromGpx)
 }

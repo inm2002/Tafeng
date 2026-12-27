@@ -25,9 +25,47 @@ internal data class CourseManeuver(
 ) {
     companion object {
         private val namedRoad = Regex("""^(向?[左右](?:急)?转)(?:进入|驶入|，进入)\s*(.+)$""")
-        private val englishRoad = Regex("""^(turn (?:sharp(?:ly)? )?(?:left|right)) (?:onto|on to) (.+)$""", RegexOption.IGNORE_CASE)
+        private val englishRoad = Regex("""^((?:turn (?:sharp(?:ly)? )?)?(?:left|right)) (?:onto|on to) (.+)$""", RegexOption.IGNORE_CASE)
         private val exitNumber = Regex("""^进入环岛[，,]\s*从第\s*(\d{1,2})\s*个出口驶出$""")
         private val englishExit = Regex("""^(?:at the roundabout,? )?take the (\d{1,2})(?:st|nd|rd|th) exit$""", RegexOption.IGNORE_CASE)
+        // A standalone ordinal does not establish the presence of a roundabout.
+        private val ordinalExit = Regex("""^([1-9]|[12]\d|30)(st|nd|rd|th)\s+exit$""", RegexOption.IGNORE_CASE)
+        private val numberedExit = Regex("""第\s*([1-9]|[12]\d|30)\s*个出口""")
+        private fun cueText(source: String) = source.trim().trimEnd('。', '.', '！', '!')
+
+        /** Placement and display must agree on which visit to a shared gate is the finish. */
+        fun finishLabel(source: String): String? =
+            when (cueText(source).lowercase(Locale.ROOT)) {
+                "finish", "终点" -> "终点"
+                "finish line", "终点线" -> "终点线"
+                else -> null
+            }
+
+        /** The ordinal applies to the outbound visit only, even without a known junction type. */
+        fun standaloneExit(source: String): Int? {
+            val name = cueText(source)
+            numberedExit.matchEntire(name)?.let { return it.groupValues[1].toInt() }
+            val match = ordinalExit.matchEntire(name) ?: return null
+            val number = match.groupValues[1].toInt()
+            val suffix = when (number) {
+                1, 21 -> "st"
+                2, 22 -> "nd"
+                3, 23 -> "rd"
+                else -> "th"
+            }
+            return number.takeIf { match.groupValues[2].equals(suffix, true) }
+        }
+
+        /** Format explicit cues only when building navigation. Leave source names and IDs intact. */
+        fun navigationName(source: String, atEnd: Boolean): String {
+            if (atEnd) finishLabel(source)?.let { return it }
+            val name = cueText(source)
+            // Some exporters cut the street name off at "Left onto ".
+            if (name.equals("left onto", true)) return "左转"
+            if (name.equals("right onto", true)) return "右转"
+            return standaloneExit(name)?.let { "第${it}个出口" } ?: source
+        }
+
         private val aliases = buildMap {
             CourseTurn.entries.forEach { value -> put(value.spoken, value); put(value.label, value) }
             fun aliasesOf(turn: CourseTurn, vararg names: String) = names.forEach { put(it, turn) }
@@ -46,7 +84,7 @@ internal data class CourseManeuver(
         }
 
         fun parse(text: String?): CourseManeuver? {
-            val name = text?.trim()?.trimEnd('。', '.','！','!') ?: return null
+            val name = cueText(text ?: return null)
             aliases[name.lowercase(Locale.ROOT)]?.let { return CourseManeuver(it) }
             val exit = (exitNumber.matchEntire(name) ?: englishExit.matchEntire(name))
                 ?.groupValues?.get(1)?.toIntOrNull()

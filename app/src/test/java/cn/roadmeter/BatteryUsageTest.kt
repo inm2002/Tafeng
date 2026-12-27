@@ -20,6 +20,35 @@ class BatteryUsageTest {
         session, percent, temperature, plugged, charging, screen, false, -180.0)
     private fun steady(minutes: Int = 60) = (0..minutes).map { point(it, 80 - it / 10) }
 
+    @Test fun liveSummaryDoesNotCloseAnOngoingDischargeRun() {
+        val live = BatteryAccumulator()
+        steady(30).forEach(live::add)
+        val first = live.summary()
+        assertEquals(3, first.dischargePercent)
+        assertEquals(first, live.summary())
+        live.add(point(31, 78)) // The gauge reverses one percentage point.
+        assertEquals(2, live.summary().dischargePercent)
+        assertNull(live.summary().estimatedRemainingMinutes)
+        live.add(point(32, 77))
+        assertEquals(3, live.summary().dischargePercent)
+        assertEquals(32 * 60_000L, live.summary().rateObservationMs)
+        assertEquals(3, first.dischargePercent)
+    }
+
+    @Test fun recoveredReadingsAndLiveReadingsAgreeAcrossPowerAndSessionBoundaries() {
+        val before = steady(60)
+        val live = BatteryAccumulator(before)
+        val after = (61..95).map { point(it, 74 - (it - 61) / 10, session = "recovered") }
+        after.forEach(live::add)
+        assertEquals(1, live.summary().gapCount)
+        assertEquals(9, live.summary().dischargePercent) // 80→74 before recovery, then 74→71.
+        assertNotNull(live.summary().estimatedRemainingMinutes)
+        val plugged = point(96, 71, plugged = true, session = "recovered")
+        live.add(plugged)
+        assertNull(live.summary().estimatedRemainingMinutes)
+        assertEquals(summarizeBattery(before + after + plugged), live.summary())
+    }
+
     @Test fun emptyAndOldRidesHaveNoInventedReadings() {
         val result = summarizeBattery(emptyList())
         assertEquals(0, result.sampleCount)

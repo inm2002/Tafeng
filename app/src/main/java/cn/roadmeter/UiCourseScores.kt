@@ -145,7 +145,7 @@ internal fun LazyListScope.courseScores(store: Store, scores: List<CoursePass>?,
                     Column(Modifier.weight(1f)){
                         ScoreHeading(title,row==best)
                         Spacer(Modifier.height(5.dp))
-                        ReportNumber(scoreTime(row.durationMs),if(row.durationMs>=3599500)23 else 28,rc.ink)
+                        ReportNumber(scoreTime(row.durationMs),if(row.durationMs>=3599500)23 else 28)
                         Caption(dateText(row.result.start,"M月d日 HH:mm"),12,rc.muted)
                     }
                 }
@@ -173,7 +173,7 @@ internal fun LazyListScope.courseScores(store: Store, scores: List<CoursePass>?,
             Label(dateText(result.start,"yyyy/MM/dd HH:mm:ss"))
         }
         Column(horizontalAlignment=Alignment.End){
-            Text(scoreTime(row.durationMs),color=rc.ink,fontWeight=FontWeight.SemiBold,fontSize=16.sp)
+            Text(clockText(row.displaySeconds),color=rc.ink,fontWeight=FontWeight.SemiBold,fontSize=16.sp)
             when { !result.eligible->Caption("未完成",11,rc.warning)
                 row.simulated->Caption("模拟骑行",11,rc.muted)
                 best==result.end-result.start->Caption("个人最佳",11,rc.green,bold=true) }
@@ -226,7 +226,8 @@ private data class CoursePassReview(
         if(entire){
             var edits by remember {mutableIntStateOf(0)}
             val segments=rememberHistorySegments(loaded.activity,edits)
-            HistoryReport(loaded.activity,header,phases=segments?.phases.orEmpty(),
+            HistoryReport(loaded.activity,header,onScores=rememberMatchedRideComparison(store, loaded.activity),
+                phases=segments?.phases.orEmpty(),
                 batterySamples=loaded.batterySamples,onWarmupChanged={edits++})
         } else {
             val attempt=HistoryAttempt(row.result,row.number,loaded.distanceKm,route)

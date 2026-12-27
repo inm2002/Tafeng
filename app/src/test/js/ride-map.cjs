@@ -104,8 +104,9 @@ async function fixture(browser,query,{site=origin,packs=localPacks,landmarks={},
             return route.abort("aborted");
         }
         if(file==="packs.json"){
+            const snapshot=state.packs;
             if(liveStart.packs)await liveStart.packs;
-            return route.fulfill({json:state.packs});
+            return route.fulfill({json:snapshot});
         }
         if(file==="landmarks.json"){
             const json={},keys=(u.searchParams.get("tiles")||"").split(",");
@@ -715,13 +716,17 @@ async function liveMapStartup(browser){
     // A slow pack catalog must not delay the live trace or recenter it later.
     let releasePacks;
     const packs=new Promise(resolve=>{releasePacks=resolve;});
-    const fast=await liveFixture(browser,{region:"seaside",size,track:fix(),liveStart:{packs}});
+    const fast=await liveFixture(browser,{region:"seaside",size,track:fix(),packs:[],liveStart:{packs}});
     try {
         await fast.page.waitForSelector(".rider-dot",{timeout:3000});
         assert.equal(await fast.page.locator("#source").textContent(),"");
         assert.ok(await fast.page.evaluate(()=>testMap.getCenter().distanceTo([30.245,120.145])<2));
+        // Installation completed before the first (empty) catalog reached the page.
+        fast.state.packs=localPacks;
+        await fast.page.evaluate(()=>window.refreshMapCatalog());
     } finally {releasePacks();}
     await fast.page.waitForSelector(".leaflet-tile-loaded",{state:"attached"});
+    assert.ok(fast.state.localTiles.length>0);
     assert.ok(fast.state.localTiles.every(file=>file.startsWith("tiles/lake/")));
     assert.equal(fast.state.onlineTiles,0);
     assert.deepEqual(fast.errors,[]);await fast.page.close();
@@ -1126,6 +1131,19 @@ async function trimMapPicks(browser){
     assert.ok((await camera())[2]>=18,"refocusing must not zoom out");
     await page.evaluate(()=>setTrimRange(0,5,true,null,2));
     await page.waitForFunction(()=>testMap.getZoom()<18);
+    // The next-stop picker reuses the hit-test but marks only the selected visit.
+    await page.evaluate(()=>setTrimRange(0,5,false,null,0,true));
+    await page.waitForFunction(()=>!document.querySelector(".route-pin"));
+    await page.evaluate(()=>setTrimRange(0,5,false,4.75,1,true));
+    await page.waitForFunction(()=>testMap.getCenter().distanceTo([30.245,120.144])<2);
+    assert.equal(await page.locator(".route-pin span").textContent(),"站");
+    await page.evaluate(()=>setTrimRange(0,5,false,2,1,true));
+    await page.waitForFunction(()=>Object.values(testMap._layers).some(l=>l instanceof L.Marker &&
+        l.getLatLng().distanceTo([30.245,120.145])<2));
+    assert.equal(await page.locator(".route-pin").count(),1);
+    await page.evaluate(()=>setTrimRange(0,5,true));
+    await page.waitForFunction(()=>document.querySelectorAll(".route-pin").length===2);
+    assert.equal(await page.locator(".route-pin.finish span").textContent(),"终");
     assert.deepEqual(errors,[]);await page.close();
 
     const runs=[Array.from({length:8},(_,i)=>[30.245,i%2?120.145:120.143]),[[30.245,120.14524],[30.245,120.147]]];
@@ -1142,6 +1160,9 @@ async function trimMapPicks(browser){
     assert.equal(dark.state.trimPicks.length,1,"the dashed pause gap is not selectable");
     assert.ok(await dark.page.evaluate(()=>Object.values(testMap._layers).some(l=>l instanceof L.Polyline &&
         l.options.color==="#91d7ac" && !l.options.dashArray)));
+    await dark.page.evaluate(()=>setTrimRange(0,9,false,8.5,2,true));
+    await dark.page.waitForFunction(()=>testMap.getCenter().distanceTo([30.245,120.14612])<2);
+    assert.equal(await dark.page.locator(".route-pin span").textContent(),"站");
     assert.deepEqual(dark.errors,[]);await dark.page.close();
 }
 async function trimAcrossRecordedPause(browser){
@@ -1166,6 +1187,13 @@ async function trimAcrossRecordedPause(browser){
     await page.waitForFunction(()=>Object.values(testMap._layers).some(l=>l instanceof L.Polyline &&
         l.options.color==="#306b50" && l.getLatLngs().length===1));
     assert.equal((await lines())["#306b50"][0][0],120.1412);
+    await page.evaluate(()=>setTrimRange(0,3,false,2.5,0,true));
+    await page.waitForFunction(()=>document.querySelector(".route-pin span")?.textContent==="站");
+    assert.equal((await lines())["#788681"],undefined,"a whole GPX must not invent a road across an unknown gap");
+    assert.equal((await lines())["#306b50"].length,2);
+    await page.evaluate(()=>setTrimRange(0,3,true,null,0,false));
+    await page.waitForSelector(".route-pin.start");
+    assert.deepEqual((await lines())["#788681"],[120.141,120.1412]);
     assert.deepEqual(errors,[]);
     await page.close();
 }

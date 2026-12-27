@@ -1,5 +1,8 @@
 package cn.roadmeter
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,8 +62,9 @@ private fun metricSource(metric: TrainingMetric): String? = when (metric) {
         Row(Modifier.fillMaxWidth().heightIn(min=36.dp),verticalAlignment = Alignment.CenterVertically) {
             Spacer(Modifier.width(3.dp).height(16.dp).clip(RoadShape.small).background(color))
             if(onMetricSelected!=null && availableMetrics.size>1) Box(Modifier.weight(1f)) {
-                TextButton(onClick={choosingMetric=true},modifier=Modifier.heightIn(min=48.dp),shape=RoadShape.control,
-                    contentPadding=PaddingValues(horizontal=9.dp)) {
+                TextButton(onClick={choosingMetric=true},modifier=Modifier.heightIn(min=48.dp).semantics {
+                    if (selectorLabel!=null) contentDescription="$selectorLabel，${metric.label}，切换数据"
+                },shape=RoadShape.control,contentPadding=PaddingValues(horizontal=9.dp)) {
                     Text(metric.label,Modifier.weight(1f,fill=false),color=rc.ink,fontSize=17.sp,fontWeight=androidx.compose.ui.text.font.FontWeight.SemiBold)
                     Spacer(Modifier.width(7.dp))
                     RoadChevron(rc.muted,Modifier.size(18.dp))
@@ -141,7 +145,7 @@ private fun metricSource(metric: TrainingMetric): String? = when (metric) {
     Column(modifier,verticalArrangement=Arrangement.spacedBy(3.dp),horizontalAlignment=Alignment.CenterHorizontally) {
         Text(if(large)"$label · $unit" else label,color=rc.muted,fontSize=11.sp)
         Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-            ReportNumber(value,25,rc.ink)
+            ReportNumber(value,25)
             if(!large)Text(unit,color=rc.muted,fontSize=11.sp,modifier=Modifier.padding(bottom=3.dp))
         }
     }
@@ -175,7 +179,7 @@ private fun metricSource(metric: TrainingMetric): String? = when (metric) {
             }
             Column(Modifier.weight(1f)) {
                 Label("踩踏热量估算")
-                ReportNumber(decimal(energy.kcal,0),26,rc.ink)
+                ReportNumber(decimal(energy.kcal,0),26)
                 Label("kcal")
             }
         }
@@ -309,7 +313,7 @@ private fun metricSource(metric: TrainingMetric): String? = when (metric) {
                 Caption("踩踏热量估算",17,rc.ink,bold=true)
                 Caption("根据功率计记录的正向做功换算",11,rc.muted)
             }
-            ReportNumber(decimal(estimate.kcal,0),30,rc.green)
+            ReportNumber(decimal(estimate.kcal,0),30,color=rc.green)
             Caption(" kcal",12,rc.muted)
         }
         ReportNote("实测功率有效时长 ${clockText(estimate.coveredSeconds)} · 假设人体效率 22%")

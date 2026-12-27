@@ -2,6 +2,7 @@ package cn.roadmeter
 
 import android.Manifest.permission
 import android.app.AlertDialog
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
@@ -36,18 +37,24 @@ private object DiagnosticExportWork {
     var status by mutableStateOf("")
 }
 
-/** An explicit retry asks for sensor access only. Before Android 12 this needs location. */
-internal fun ridePermissions(action:String, sdk:Int, savedDevices:Boolean, granted:(String)->Boolean):List<String> = buildList {
-    val preparing = action=="ride" || action=="prepare"
-    if ((preparing || action=="gps" || sdk<31) && !granted(permission.ACCESS_FINE_LOCATION)) {
-        add(permission.ACCESS_COARSE_LOCATION)
-        add(permission.ACCESS_FINE_LOCATION)
+/** GPS, sensors and recording notifications have separate entry points. */
+// The caller passes SDK_INT. All newer permission strings are gated by sdk below,
+// which also lets RidePermissionsTest exercise each supported Android version.
+@android.annotation.SuppressLint("InlinedApi")
+internal fun ridePermissions(action:String, sdk:Int, granted:(String)->Boolean):List<String> = buildList {
+    val sensors = action in listOf("connect","sensors","retrySensors")
+    when {
+        action=="rideNotification" -> if(sdk>=33 && !granted(permission.POST_NOTIFICATIONS))
+            add(permission.POST_NOTIFICATIONS)
+        action=="gps" || sensors && sdk<31 -> if(!granted(permission.ACCESS_FINE_LOCATION)) {
+            add(permission.ACCESS_COARSE_LOCATION)
+            add(permission.ACCESS_FINE_LOCATION)
+        }
+        sensors && sdk>=31 -> {
+            if (!granted(permission.BLUETOOTH_SCAN)) add(permission.BLUETOOTH_SCAN)
+            if (!granted(permission.BLUETOOTH_CONNECT)) add(permission.BLUETOOTH_CONNECT)
+        }
     }
-    if (sdk>=31 && action!="gps" && (action!="prepare" || savedDevices)) {
-        if (!granted(permission.BLUETOOTH_SCAN)) add(permission.BLUETOOTH_SCAN)
-        if (!granted(permission.BLUETOOTH_CONNECT)) add(permission.BLUETOOTH_CONNECT)
-    }
-    if (preparing && sdk>=33 && !granted(permission.POST_NOTIFICATIONS)) add(permission.POST_NOTIFICATIONS)
 }
 
 class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceChangeListener {
@@ -59,10 +66,13 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
     private var pendingFit: FitExportTarget? = null
     internal var incomingCourse by mutableStateOf<Uri?>(null)
         private set
+    internal var focusSettingsRequested by mutableStateOf(false)
+        private set
     private var diagnosticOptions: DiagnosticExportOptions? = null
     internal val diagnosticExportBusy get() = DiagnosticExportWork.busy
     internal val diagnosticExportStatus get() = DiagnosticExportWork.status
     private var pageVisible = false
+    private var repairAtLaunch = false
     private var previewWanted = true
     private var previewFull = false
     private val liveChanged: () -> Unit = { updateWindow() }
@@ -74,11 +84,11 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
         else if (pageVisible) engine.refreshActiveLocation()
         // On Android 8–11 granting precise location also unlocks BLE preparation.
         if(engine.preparingRide)engine.refreshRidePreparation()
-        if (action == "ride" && engine.preparingRide) {
+        if (action == "rideNotification" && engine.preparingRide) {
             if (canStartRide()) engine.start()
             else permissionHelp("开始骑行需要定位或附近设备权限。")
         } else if (action == "gps" && !gpsGranted()) {
-            permissionHelp("卫星状态需要精确位置权限，请在位置权限中打开「使用精确位置」。")
+            permissionHelp("记录路线需要精确位置权限，请在位置权限中打开「使用精确位置」。")
         } else if (action == "connect" || action == "sensors" || (action == "retrySensors" && engine.preparingRide)) {
             if (!bleGranted()) {
                 permissionHelp(if (Build.VERSION.SDK_INT >= 31) "请在应用设置中允许「附近设备」，以搜索并连接传感器。"
@@ -120,9 +130,17 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
         ComparisonOrientation.restore(savedInstanceState)
         dashboardOrientation.restore(savedInstanceState)
         enableEdgeToEdge()
-        pendingAction = savedInstanceState?.getString("pendingAction")
+        // Repair recreates this Activity. Keep the import request until the library is ready.
         incomingCourse = if (savedInstanceState == null) sharedCourseUri(intent)
             else savedInstanceState.getString("incomingCourse")?.let(Uri::parse)
+        focusSettingsRequested = savedInstanceState?.getBoolean("focusSettingsRequested")
+            ?: intent.opensFocusSettings()
+        repairAtLaunch=BackupTransfers.needsRepair(this)
+        if(repairAtLaunch) {
+            setFullscreenReadyContent { BackupRepairScreen(this) }
+            return
+        }
+        pendingAction = savedInstanceState?.getString("pendingAction")
         if (savedInstanceState?.containsKey("exportId") == true && savedInstanceState.containsKey("exportStartMs")) {
             pendingFit = FitExportTarget(savedInstanceState.getLong("exportId"), savedInstanceState.getLong("exportStartMs"))
         }
@@ -138,18 +156,26 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
         }
         diagnosticLog.event("lifecycle","activity_create",mapOf("restored" to (savedInstanceState!=null)))
         RideFocus.get(this).reconcile()
-        setFullscreenReadyContent { RoadApp(this) }
+        setFullscreenReadyContent {
+            if(BackupTransfers.repairRequired) BackupRepairScreen(this) else RoadApp(this)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         sharedCourseUri(intent)?.let { incomingCourse = it }
+        if (intent.opensFocusSettings()) focusSettingsRequested = true
     }
 
+    private fun Intent.opensFocusSettings() =
+        Build.VERSION.SDK_INT >= 29 && action == NotificationManager.ACTION_AUTOMATIC_ZEN_RULE
+
+    internal fun focusSettingsOpened() { focusSettingsRequested = false }
     internal fun closeIncomingCourse() { incomingCourse = null }
 
     override fun onStart() {
         super.onStart()
+        if(repairAtLaunch)return
         pageVisible = true
         engine.setAppForeground(true)
         diagnosticLog.event("lifecycle","activity_start")
@@ -163,6 +189,7 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
     }
 
     override fun onStop() {
+        if(repairAtLaunch) { super.onStop();return }
         diagnosticLog.event("lifecycle","activity_stop",mapOf("changingConfiguration" to isChangingConfigurations))
         pageVisible = false
         if(!isChangingConfigurations) engine.setAppForeground(false)
@@ -173,7 +200,7 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
         super.onStop()
     }
 
-    override fun onResume() { super.onResume();engine.course.externalGuidance=false;diagnosticLog.event("lifecycle","activity_resume") }
+    override fun onResume() { super.onResume();if(repairAtLaunch)return;engine.course.externalGuidance=false;diagnosticLog.event("lifecycle","activity_resume") }
     override fun onPause() { RideFocus.get(this).setMeterVisible(false);diagnosticLog.event("lifecycle","activity_pause");super.onPause() }
     override fun onDestroy() {
         diagnosticLog.event("lifecycle","activity_destroy",mapOf("changingConfiguration" to isChangingConfigurations))
@@ -187,6 +214,7 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
         dashboardOrientation.save(outState)
         outState.putString("pendingAction", pendingAction)
         outState.putString("incomingCourse", incomingCourse?.toString())
+        outState.putBoolean("focusSettingsRequested", focusSettingsRequested)
         pendingFit?.let {
             outState.putLong("exportId", it.id)
             outState.putLong("exportStartMs", it.startMs)
@@ -266,13 +294,13 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
     }
 
     fun prepareRide() {
-        if(engine.beginRidePreparation())request("prepare")
-        else engine.refreshRidePreparation()
+        // Let riders choose a course before any runtime permission prompts.
+        if(!engine.beginRidePreparation()) engine.refreshRidePreparation()
     }
 
     fun cancelRidePreparation() {
         // Back returns to the same outing. Explicit cancellation and ending the ride clear it.
-        if(pendingAction=="prepare" || pendingAction=="ride" || pendingAction=="retrySensors")pendingAction=null
+        if(pendingAction in listOf("rideNotification","retrySensors"))pendingAction=null
         engine.endRidePreparation()
     }
 
@@ -287,24 +315,30 @@ class MainActivity : ComponentActivity(), SharedPreferences.OnSharedPreferenceCh
         catch(_:RuntimeException) {permissionHelp("请在手机设置中打开定位服务。")}
     }
 
-    internal fun canStartRide()=engine.serviceTypes()!=0
+    internal fun canStartRide()=engine.canStartService()
 
     fun startRide() {
         if (engine.live.state != "idle" || !engine.preparingRide) return
-        // Preparation already asked for permissions. Do not replay rejected prompts on every start.
-        if(canStartRide())engine.start()
+        if(pendingAction!=null)return
+        // Notification access is optional. Ask once at the first explicit start, never on page entry.
+        val prompts=getSharedPreferences("localPrompts",MODE_PRIVATE)
+        val canRecord = canStartRide()
+        if(Build.VERSION.SDK_INT>=33 && canRecord && !granted(permission.POST_NOTIFICATIONS) &&
+            !prompts.getBoolean("askedRideNotification",false)) {
+            prompts.edit().putBoolean("askedRideNotification",true).apply()
+            request("rideNotification")
+        } else if(canRecord)engine.start()
         else if (gpsGranted()) openLocationSettings()
         else permissionHelp("开始记录需要精确定位或附近设备权限；可以只连接传感器进行室内骑行。")
     }
 
     private fun request(action: String) {
         if (pendingAction != null) return
-        val wanted = ridePermissions(action,Build.VERSION.SDK_INT,engine.ble.hasSavedDevices,::granted)
+        val wanted = ridePermissions(action,Build.VERSION.SDK_INT,::granted)
         if (wanted.isEmpty()) {
             diagnosticLog.event("permission","already_granted",mapOf("action" to action))
             when(action) {
-                "ride" -> if(engine.preparingRide)engine.start()
-                "prepare" -> engine.refreshRidePreparation()
+                "rideNotification" -> if(engine.preparingRide)engine.start()
                 "connect" -> engine.ble.prepare()
                 "retrySensors" -> engine.retryRidePreparation()
             }

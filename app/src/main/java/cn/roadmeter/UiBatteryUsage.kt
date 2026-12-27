@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToLong
 
-@Composable internal fun BatteryUsageCard(samples:List<BatterySample>,live:Boolean=false) {
+@Composable internal fun BatteryUsageCard(samples:List<BatterySample>,live:Boolean=false,endurance:PhoneEndurance?=null,etaMinutes:Int?=null) {
     val summary=remember(samples) {summarizeBattery(samples)}
     var explain by remember {mutableStateOf(false)}
     val color=rc.green
@@ -47,13 +47,23 @@ import kotlin.math.roundToLong
             BatteryStat("亮屏时间",clockText(summary.screenOnMs/1000),Modifier.weight(1f))
         }
         if(live) {
-            val plugged=samples.lastOrNull()?.plugged==true
-            val estimate=summary.estimatedRemainingMinutes
+            val plugged=samples.lastOrNull()?.let { it.plugged==true || it.charging==true }==true
+            val margin=endurance?.margin(etaMinutes)
             Row(Modifier.fillMaxWidth().clip(RoadShape.control).background(color.copy(alpha=.07f)).padding(12.dp),
                 verticalAlignment=Alignment.CenterVertically) {
-                Text(if(plugged)"正在外接电源" else if(estimate!=null)"续航参考" else "正在积累用电数据",
-                    Modifier.weight(1f),color=rc.ink,fontSize=13.sp)
-                if(!plugged && estimate!=null)Text("约 "+batteryHours(estimate),color=color,fontSize=15.sp,fontWeight=FontWeight.SemiBold)
+                Text(when {
+                    plugged -> "正在外接电源"
+                    endurance==null -> "正在积累用电数据"
+                    endurance.fromHistory -> "历史续航参考"
+                    else -> "按本次耗电估算"
+                }, Modifier.weight(1f),color=rc.ink,fontSize=14.sp)
+                if(!plugged && endurance!=null)Text(endurance.durationLabel,color=color,fontSize=15.sp,fontWeight=FontWeight.SemiBold)
+            }
+            if(!plugged && margin!=null && etaMinutes!=null) {
+                val warning=margin!=FinishMargin.ENOUGH
+                Text("到终点约 "+batteryHours(etaMinutes.toLong())+" · "+margin.label,
+                    color=if(warning)rc.warning else rc.green,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+                if(warning) Label("可降低屏幕亮度或连接电源。")
             }
         }
         if(summary.pluggedMs>0 || summary.peakTemperatureC!=null) {
@@ -66,7 +76,7 @@ import kotlin.math.roundToLong
         if(summary.gapCount>0) Label("部分时段未记录")
     }
     if(explain)AlertDialog(onDismissRequest={explain=false},shape=RoadShape.sheet,title={Text("关于电池使用")},
-        text={Text("这里记录整部手机的电量变化，包含屏幕、定位和其他应用的影响。平均下降仅统计有效的未充电时段，至少积累 30 分钟且电量下降 3 个百分点后才显示。\n\n外接电源、异常跳变和采集间断分开处理；电池温度与天气气温不同。已观测 ${clockText(summary.observedMs/1000)}。续航按本段用电速度估算，会受亮度、温度和其他应用影响。")},
+        text={Text("这里记录整部手机的电量变化，包含屏幕、定位和其他应用的影响。平均下降仅统计有效的未充电时段，至少积累 30 分钟且电量下降 3 个百分点后才显示。\n\n外接电源、异常跳变和采集间断分开处理；电池温度与天气气温不同。已观测 ${clockText(summary.observedMs/1000)}。续航优先按本段耗电估算。数据不足时，参考近 90 天这部手机亮屏比例相近的骑行。亮度、温度、路况和停留时间都会影响结果。")},
         confirmButton={TextButton(onClick={explain=false}) {Text("知道了")}})
 }
 

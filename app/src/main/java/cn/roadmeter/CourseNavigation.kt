@@ -51,7 +51,8 @@ internal enum class CyclingApp(val label: String) {
 }
 
 @Composable internal fun CourseNavigationLink(
-    course: BikeCourse, riding: Boolean, progress: CourseProgress?, onNativeOpened: () -> Unit
+    course: BikeCourse, riding: Boolean, progress: CourseProgress?, startDistance:String?=null,
+    onNativeOpened: () -> Unit
 ) {
     val rejoin = progress?.takeIf { riding && it.state == CourseState.OFF_ROUTE }?.rejoinPoint
     val (point, target) = when {
@@ -75,7 +76,7 @@ internal enum class CyclingApp(val label: String) {
         lifecycle?.addObserver(observer)
         onDispose { lifecycle?.removeObserver(observer) }
     }
-    SettingLink(target.action, app.label, {
+    val open: () -> Unit = {
         val intent = when (app) {
             CyclingApp.Native -> amapCyclingIntent(point, target.label)
             CyclingApp.Web -> Intent(Intent.ACTION_VIEW, Uri.parse(cyclingWebUrl(point, target)))
@@ -88,5 +89,8 @@ internal enum class CyclingApp(val label: String) {
             app = CyclingApp.Web
             Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
-    }, RoadIcon.Location)
+    }
+    if(startDistance!=null && target==CourseDestination.Start) {
+        PreparationStartLink(startDistance,app,open)
+    } else SettingLink(target.action, app.label, open, RoadIcon.Location)
 }

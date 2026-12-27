@@ -15,7 +15,9 @@ import javax.crypto.spec.GCMParameterSpec
 internal data class WeatherProviderConfig(
     val host: String, val configured: Boolean, val revision: Long,
     val intervalMinutes: Int, val dailyLimit: Int, val monthlyLimit: Int
-)
+) {
+    fun refreshIntervalMinutes(riding: Boolean) = if (riding && configured) intervalMinutes else 15
+}
 
 internal class WeatherProviderSettings(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("weather_provider", Context.MODE_PRIVATE)

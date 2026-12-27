@@ -4,8 +4,11 @@ package cn.roadmeter
 internal fun scoreSeconds(ms:Long)=(ms+500L)/1000L
 
 internal data class CoursePass(val ride:Long,val activity:String,val result:SegmentResult,val number:Int?=null,
-                               val simulated:Boolean=false,val originMs:Long?=null) {
+                               val simulated:Boolean=false,val originMs:Long?=null,
+                               val wholeRideSeconds: Long? = null) {
     val durationMs get()=result.end-result.start
+    // History displays the recorded whole seconds. Interpolated timing gates round instead.
+    val displaySeconds get() = wholeRideSeconds ?: scoreSeconds(durationMs)
     fun title(name:String)=number?.let {"$name · 第 $it 趟"} ?: name
 }
 
@@ -63,14 +66,48 @@ internal class CourseStandings(rows: List<CoursePass>) {
     val latest = ranked.firstOrNull()
     // When the latest ride sets a record, compare it to the previous record.
     val reference = ranked.drop(1).minByOrNull { it.durationMs }
+
+    /** Entering from history anchors the actual ride, even when it isn't the latest. */
+    fun comparison(initialRide: Long?): Pair<CoursePass, CoursePass>? {
+        val selected = (if (initialRide == null) latest else ranked.find { it.ride == initialRide }) ?: return null
+        val other = ranked.asSequence().filter { it != selected }.minByOrNull { it.durationMs } ?: return null
+        return selected to other
+    }
 }
 
-internal fun Store.passMetrics(row: CoursePass): Ride? {
-    val source = ride(row.ride)?.takeIf { row.originMs == null || it.startMs == row.originMs } ?: return null
-    return passWindow(source, samples(row.ride), replayPauses(source, events(row.ride)), row.result).ride
+internal data class PassComparison(val left: Ride, val right: Ride, val curve: PassDistanceComparison?)
+
+private class RecordedPasses(val ride: Ride, val samples: List<Sample>, val pauses: List<ReplayPause>) {
+    private val distances by lazy(LazyThreadSafetyMode.NONE) { HistoryDistanceTrace(samples, pauses) }
+
+    fun window(row: CoursePass): PassWindow? {
+        if (row.originMs != null && row.originMs != ride.startMs) return null
+        // Comparing whole activities should reproduce the saved report, including its sensor
+        // averages and exact timer. Only an attempt between two timing gates needs clipping.
+        return if (row.wholeRideSeconds != null) PassWindow(ride, samples, pauses)
+        else passWindow(ride, samples, pauses, row.result, distances)
+    }
 }
 
-internal data class PassWindow(val ride: Ride, val samples: List<Sample>, val pauses: List<ReplayPause>)
+/** A pair of laps may share the same activity. Never retain full sample lists in the sheet. */
+internal fun Store.comparePasses(a: CoursePass, b: CoursePass): PassComparison? {
+    fun load(id: Long): RecordedPasses? {
+        val source = ride(id)?.takeIf { it.status == "saved" } ?: return null
+        val rows = samples(id)
+        val pauses = replayPauses(source, events(id))
+        if (ride(id)?.startMs != source.startMs) return null
+        return RecordedPasses(source, rows, pauses)
+    }
+    val first = load(a.ride) ?: return null
+    val left = first.window(a) ?: return null
+    val right = (if (a.ride == b.ride) first else load(b.ride))?.window(b) ?: return null
+    return PassComparison(left.ride, right.ride, PassDistanceComparison.of(left, right))
+}
+
+internal data class PassWindow(
+    val ride: Ride, val samples: List<Sample>, val pauses: List<ReplayPause>,
+    val startBracketed: Boolean = false, val endBracketed: Boolean = false
+)
 
 internal fun passWindow(original: Ride, samples: List<Sample>, events: List<ReplayPause>, result: SegmentResult,
     distances: HistoryDistanceTrace = HistoryDistanceTrace(samples, events)): PassWindow {
@@ -101,11 +138,19 @@ internal fun passWindow(original: Ride, samples: List<Sample>, events: List<Repl
         power.average().takeIf { it.isFinite() }, power.maxOrNull(),
         heart.average().takeIf { it.isFinite() }, heart.maxOrNull(), scoped.mapNotNull { it.speedKmh }.maxOrNull(), original.status,
         exactActiveMs = activeMs, isSimulated = original.isSimulated, title = result.name, ftpAtStart = original.ftpAtStart, hasClimbData = ascent != null)
-    return PassWindow(ride, scoped, pauses)
+    // Only a gate between two valid positions supports a fractional first or last step.
+    fun bracketed(right: Int): Boolean {
+        val a = samples.getOrNull(right - 1) ?: return false
+        val b = samples.getOrNull(right) ?: return false
+        return a.hasComparisonFix() && b.hasComparisonFix() && a.segment == b.segment &&
+            b.timeMs - a.timeMs in 1L..5000L &&
+            events.none { it.startMs < b.timeMs && (it.resumeMs ?: Long.MAX_VALUE) > a.timeMs }
+    }
+    return PassWindow(ride, scoped, pauses, bracketed(startIndex), bracketed(after))
 }
 
 /** Only differences within a continuous recorder segment are attributable to this attempt. */
-private fun segmentRecordedAscent(samples: List<Sample>): Double? {
+internal fun segmentRecordedAscent(samples: List<Sample>): Double? {
     var known = false
     var sum = 0.0
     var segment: Int? = null

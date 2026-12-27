@@ -90,6 +90,10 @@ class RidePreparationTest {
         val unpaired=rideReadiness(gps(access=GpsAccess.NO_PERMISSION),false,false,180,83)
         assertNull(unpaired.reportingSensors)
         assertEquals("仅计时",rideStart(true,GpsAccess.NO_PERMISSION,unpaired,true).label)
+        assertEquals(StartAction.PERMISSION,rideStart(true,GpsAccess.NO_PERMISSION,unpaired,
+            firstLocationRequest=true).action)
+        assertEquals("使用传感器开始",rideStart(true,GpsAccess.NO_PERMISSION,unpaired.copy(heartReady=true),
+            firstLocationRequest=true).label)
     }
 
     @Test fun startActionDescribesTheAvailableRecordingPath() {

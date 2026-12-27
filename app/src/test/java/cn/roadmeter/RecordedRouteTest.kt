@@ -70,6 +70,14 @@ class RecordedRouteTest {
         assertEquals("沿河骑行", route.name)
     }
 
+    @Test fun categoryEditKeepsDistanceAndProfileCaches() {
+        val selected = source.resolve({ ride }) { route }!!
+        val updated = selected.withDetails(selected.entry.copy(category = "周末"))
+        assertEquals("周末", updated.entry.category)
+        assertSame(selected.course, updated.course)
+        assertSame(selected.navigator, updated.navigator)
+    }
+
     @Test fun previousSelectionMustBeConfirmedAndCannotChangeDuringPreparation() {
         val same = source.resolve({ ride }) { route }!!
         val library = ChosenCourse(same.entry, same.course, same.navigator)

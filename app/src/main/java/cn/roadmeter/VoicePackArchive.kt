@@ -11,6 +11,9 @@ import java.util.zip.ZipFile
 
 /** Bounded ZIP reader, independent of Android. No archive entry is used as a destination unchecked. */
 internal object VoicePackArchive {
+    private fun spaceFor(folder: File) = ImportSpace(folder::freeImportBytes) {
+        throw VoicePackException("pack_space","存储空间不足，请先释放空间")
+    }
     private const val MANIFEST_LIMIT=2*1024*1024L
     private const val CLIP_LIMIT=VOICE_PACK_RATE*2L*30+65536
     private val audioPath=Regex("audio/[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\\.wav")
@@ -18,8 +21,11 @@ internal object VoicePackArchive {
     internal fun safePath(name:String):Boolean = name=="manifest.json" ||
         audioPath.matches(name) && ".." !in name
 
-    fun copy(source:InputStream,target:File,cancelled:()->Unit={},progress:(Long)->Unit={}):Long {
+    fun copy(source:InputStream,target:File,cancelled:()->Unit={},expected:Long?=null,progress:(Long)->Unit={}):Long {
         var bytes=0L
+        val space=spaceFor(target.absoluteFile.parentFile ?: throw VoicePackException("pack_space","无法创建语音包临时文件"))
+        // Unknown-length streams still need enough headroom to start importing.
+        space.checkSize(maxOf(importReserveBytes,expected ?: 0L))
         try {
             target.outputStream().use {out ->
                 val buffer=ByteArray(32768)
@@ -27,6 +33,7 @@ internal object VoicePackArchive {
                     cancelled();val n=source.read(buffer);if(n<0)break
                     bytes+=n
                     if(bytes>VOICE_PACK_MAX_BYTES)throw VoicePackException("pack_invalid","语音包不能超过 256 MB")
+                    space.beforeWrite(n)
                     out.write(buffer,0,n);progress(bytes)
                 }
             }
@@ -50,8 +57,10 @@ internal object VoicePackArchive {
             if(clipsByPath.size!=manifest.clips.size || clipsByPath.keys!=entries.filterNot {it.name=="manifest.json"}.map {it.name}.toSet())
                 throw VoicePackException("pack_invalid","语音包片段与清单不一致")
             val required=entries.sumOf {it.size}
-            if(root.usableSpace<required+16L*1024*1024)throw VoicePackException("pack_space","存储空间不足，请先释放空间")
+            val space=spaceFor(root)
+            space.checkSize(required)
             File(root,"audio").mkdirs()
+            space.beforeWrite(manifestBytes.size)
             File(root,"manifest.json").writeBytes(manifestBytes)
             var total=manifestBytes.size.toLong()
             for(entry in entries) {
@@ -68,6 +77,7 @@ internal object VoicePackArchive {
                             cancelled();val n=input.read(buffer);if(n<0)break
                             count+=n;total+=n
                             if(count>entry.size || count>CLIP_LIMIT || total>VOICE_PACK_MAX_BYTES)invalid()
+                            space.beforeWrite(n)
                             digest.update(buffer,0,n);out.write(buffer,0,n);progress(total)
                         }
                         if(count!=entry.size)invalid()
@@ -77,6 +87,7 @@ internal object VoicePackArchive {
                 if(hash!=clip.sha256)throw VoicePackException("pack_invalid","语音片段校验失败，请重新导入原始语音包")
                 if(VoicePackWav.inspect(file).frames!=clip.frames)throw VoicePackException("pack_invalid","语音片段时长与清单不一致")
             }
+            if (total != required) invalid()
             return manifest
         }
     }

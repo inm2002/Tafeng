@@ -10,24 +10,31 @@ class RidePermissionsTest {
 
     @Test fun retryOnlyAsksForTheMissingNearbyPermissionsOnAndroid12AndLater() {
         for (sdk in listOf(31,32,33,35)) {
-            assertEquals(nearby,ridePermissions("retrySensors",sdk,true) { false })
+            assertEquals(nearby,ridePermissions("retrySensors",sdk) { false })
             assertEquals(listOf(permission.BLUETOOTH_CONNECT),
-                ridePermissions("retrySensors",sdk,true) { it==permission.BLUETOOTH_SCAN })
-            assertTrue(ridePermissions("retrySensors",sdk,true) { it in nearby }.isEmpty())
+                ridePermissions("retrySensors",sdk) { it==permission.BLUETOOTH_SCAN })
+            assertTrue(ridePermissions("retrySensors",sdk) { it in nearby }.isEmpty())
         }
+    }
+
+    @Test fun notificationAtStartNeverRequestsLocationOrNearby() {
+        assertEquals(listOf(permission.POST_NOTIFICATIONS),ridePermissions("rideNotification",35){false})
+        assertTrue(ridePermissions("rideNotification",35){true}.isEmpty())
+        assertTrue(ridePermissions("rideNotification",30){false}.isEmpty())
     }
 
     @Test fun olderAndroidUsesLocationForBle() {
         for (sdk in listOf(26,29,30)) {
-            assertEquals(location,ridePermissions("retrySensors",sdk,true) { false })
-            assertTrue(ridePermissions("retrySensors",sdk,true) { it==permission.ACCESS_FINE_LOCATION }.isEmpty())
+            assertEquals(location,ridePermissions("retrySensors",sdk) { false })
+            assertTrue(ridePermissions("retrySensors",sdk) { it==permission.ACCESS_FINE_LOCATION }.isEmpty())
         }
     }
 
-    @Test fun preparationOnlyIncludesNearbyForSavedDevicesAndGpsNeverAsksForBle() {
-        assertEquals(location,ridePermissions("gps",35,true) { false })
-        assertEquals(location,ridePermissions("prepare",32,false) { false })
-        assertEquals(location + permission.POST_NOTIFICATIONS,ridePermissions("prepare",35,false) { false })
-        assertEquals(location + nearby + permission.POST_NOTIFICATIONS,ridePermissions("prepare",35,true) { false })
+    @Test fun openingPreparationDoesNotAskAndGpsOnlyIncludesLocation() {
+        for (sdk in listOf(26,30,31,33,35)) {
+            assertTrue(ridePermissions("prepare",sdk) { false }.isEmpty())
+            assertEquals(location,ridePermissions("gps",sdk) { false })
+            assertTrue(ridePermissions("gps",sdk) { it==permission.ACCESS_FINE_LOCATION }.isEmpty())
+        }
     }
 }
